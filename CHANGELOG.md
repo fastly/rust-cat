@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `VerificationOptions::now` sets the current time (Unix seconds) used by
+  `verify_claims` for the `exp` and `nbf` checks, so callers can inject a
+  clock. By default the system clock is used, as before.
+
 ### Changed
 
 - `Token::from_bytes` rejects malformed registered claims (RFC 8392 §3.1) with
@@ -44,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `..Default::default()` silently accepted expired and not-yet-valid tokens.
   To turn the checks off, set `verify_exp` and `verify_nbf` to `false`
   explicitly.
+- **BREAKING:** `VerificationOptions` has a new public field (`now`), so struct
+  literals must use `..VerificationOptions::new()` or the builder methods.
+  Avoid `..Default::default()`: the derived `Default` turns off the `exp` and
+  `nbf` checks, which `new()` turns on.
 
 ## [0.4.2] - 2026-12-02
 
