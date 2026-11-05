@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- ES256 verification accepts high-S signatures again; 0.4.1 rejected them.
+  COSE doesn't require low-S, and many signers emit unnormalized RFC 6979
+  output (the draft-ietf-moq-c4m-02 `token_es256` test vector is high-S).
+  Signing still produces low-S signatures. Because ECDSA signatures are
+  malleable — for a valid `(r, s)`, the pair `(r, n - s)` also verifies —
+  signature bytes are not a unique token identity, so use `cti` or a payload
+  hash for replay and deduplication keys.
+
 ## [0.4.1] - 2026-12-02
 
 ### Added
