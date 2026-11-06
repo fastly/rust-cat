@@ -163,3 +163,5 @@ mod tests_cose;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cbor_tags;

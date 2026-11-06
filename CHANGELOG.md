@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::now` sets the current time (Unix seconds) used by
   `verify_claims` for the `exp` and `nbf` checks, so callers can inject a
   clock. By default the system clock is used, as before.
+- `CborValue::Tag(u64, Box<CborValue>)`. CBOR tags (major type 6) are now decoded
+  and encoded anywhere in header and claim values. Previously, any token whose
+  claims contained a tag failed with an "Unsupported CBOR type" error. That
+  included every RFC 9164 tagged `catnip` claim, and the draft-ietf-moq-c4m-02
+  test vectors `token_hmac_full` and `composite_and`.
+- `catnip::NetworkIdentifier` (address, prefix, ASN, ASN range), with `parse`,
+  `prefix`, `to_cbor` and `from_cbor`, plus `catnip::from_identifiers` and
+  `catnip::parse` for reading a whole claim. `catnip::TAG_IPV4` (52) and
+  `catnip::TAG_IPV6` (54) are the RFC 9164 tags. `from_cbor` rejects a prefix
+  that is longer than its address, has host bits set, or whose address ends in
+  a zero byte (RFC 9164 §4.3), the RFC 9164 interface form, and a reversed ASN
+  range. `to_cbor` and `from_identifiers` reject entries that decoding would
+  reject: a prefix longer than its address or with host bits set, and a
+  reversed ASN range.
 
 ### Changed
 
@@ -53,6 +67,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `VerificationOptions` has a new public field (`now`), so struct
   literals must end in `..VerificationOptions::new()` or `..Default::default()`
   (which now match), or use the builder methods.
+- **BREAKING:** `catnip::create` and `catnip::single` now encode IP addresses and
+  prefixes as RFC 9164 tagged values (for example `52([8, h'0a'])` for
+  `10.0.0.0/8`), and ASNs as integers. This matches other CAT implementations
+  and the draft-ietf-moq-c4m-02 test vectors. Before, they emitted text strings
+  such as `"10.0.0.0/8"`. Both functions now return `Result`, because input is
+  parsed and validated. Prefix host bits are cleared.
+- **BREAKING:** `CborValue` is now `#[non_exhaustive]` and has the new `Tag`
+  variant.
+- The array and map decoders share one value decoder, so the same CBOR types
+  are accepted in both. Each tag counts toward the decoder's nesting limit, so
+  a long run of tags is rejected instead of overflowing the stack.
 
 ## [0.4.2] - 2026-12-02
 
