@@ -150,10 +150,9 @@ impl Algorithm {
 /// `verify_with_key` rejects any token whose header algorithm does not match
 /// the key's algorithm before running any cryptography.
 ///
-/// This prevents algorithm-confusion forgery. For example, an attacker who
-/// crafts a token with `alg = HmacSha256` and a MAC computed over the (public)
-/// ES256 verification key cannot have it accepted by a verifier that supplies a
-/// [`VerifyingKey::Es256`] key, because the algorithms do not match.
+/// This prevents algorithm-confusion forgery: a token declaring
+/// `alg = HmacSha256` with a MAC computed over the (public) ES256 key is
+/// rejected by a verifier that supplies a [`VerifyingKey::Es256`] key.
 ///
 /// # Example
 ///
@@ -164,8 +163,7 @@ impl Algorithm {
 /// let key = VerifyingKey::HmacSha256(secret);
 /// ```
 ///
-/// The [`Debug`] implementation never prints key material, so a
-/// `VerifyingKey` holding an HMAC secret is safe to log.
+/// The [`Debug`] implementation never prints key material.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum VerifyingKey<'a> {
@@ -186,27 +184,12 @@ impl VerifyingKey<'_> {
             VerifyingKey::Ps256(_) => Algorithm::Ps256,
         }
     }
-
-    /// The raw key material.
-    pub fn key_bytes(&self) -> &[u8] {
-        match self {
-            VerifyingKey::HmacSha256(k) | VerifyingKey::Es256(k) | VerifyingKey::Ps256(k) => k,
-        }
-    }
 }
 
-// Manual impl so the HMAC shared secret (and, for consistency, public key
-// bytes) never ends up in logs, panics, or other diagnostics.
+// Manual impl so an HMAC secret never ends up in logs or panic messages.
 impl fmt::Debug for VerifyingKey<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            VerifyingKey::HmacSha256(_) => "HmacSha256",
-            VerifyingKey::Es256(_) => "Es256",
-            VerifyingKey::Ps256(_) => "Ps256",
-        };
-        f.debug_tuple(name)
-            .field(&format_args!("<redacted>"))
-            .finish()
+        write!(f, "{:?}(<redacted>)", self.algorithm())
     }
 }
 

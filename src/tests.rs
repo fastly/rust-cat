@@ -1845,10 +1845,8 @@ fn test_es256_wrong_key_fails() {
         "Verification should fail with a non-matching public key"
     );
 
-    // Verifying against an unrelated but valid PS256 public key must also fail.
-    // Presenting it as an ES256 key (matching the token's declared algorithm)
-    // fails the cryptographic check; presenting it as a PS256 key fails the
-    // algorithm-binding check. Both must be rejected.
+    // An RSA public key must fail both as an ES256 key (crypto check) and as a
+    // PS256 key (algorithm binding).
     let (_ps_priv, ps_pub) = ps256_keys();
     assert!(
         decoded
@@ -1871,9 +1869,8 @@ fn test_ps256_wrong_key_fails() {
     let token_bytes = token.to_bytes().expect("Failed to encode token");
     let decoded = Token::from_bytes(&token_bytes).expect("Failed to decode token");
 
-    // Verify against the ES256 (non-matching) public key. Presented as a PS256
-    // key it fails the cryptographic check; presented as an ES256 key it fails
-    // the algorithm-binding check. Both must be rejected.
+    // An EC public key must fail both as a PS256 key (crypto check) and as an
+    // ES256 key (algorithm binding).
     let (_es_priv, es_pub) = es256_keys();
     assert!(
         decoded
@@ -2281,9 +2278,6 @@ fn test_alg_confusion_hmac_over_public_key_is_rejected() {
     let token_bytes = forged.to_bytes().expect("encode");
     let decoded = Token::from_bytes(&token_bytes).expect("decode");
 
-    // The victim verifies with its ES256 public key. The algorithm binding on
-    // VerifyingKey means the HmacSha256 header no longer steers verification to
-    // HMAC, so the forgery is rejected before any crypto runs.
     let result = decoded.verify_with_key(VerifyingKey::Es256(&es_pub));
     assert!(
         matches!(result, Err(crate::error::Error::InvalidAlgorithm(_))),
@@ -2292,8 +2286,6 @@ fn test_alg_confusion_hmac_over_public_key_is_rejected() {
 }
 
 /// The deprecated `verify` refuses tokens that declare an asymmetric algorithm.
-/// Note this alone does not stop the confusion attack — see
-/// `test_deprecated_verify_with_public_key_still_accepts_hmac_forgery`.
 #[test]
 #[allow(deprecated)]
 fn test_deprecated_verify_rejects_asymmetric() {
@@ -2309,12 +2301,9 @@ fn test_deprecated_verify_rejects_asymmetric() {
     );
 }
 
-/// Documents the safety boundary of the deprecated `verify`: it is HMAC-only and
-/// dispatches on the token's own `alg`, so a caller who (wrongly) passes an
-/// asymmetric public key can still be fooled by an `HmacSha256` forgery. The
-/// protection comes from `verify_with_key` with a typed asymmetric key, not from
-/// `verify` itself. If this test starts failing, `verify` has been hardened
-/// further and its docs should be updated to match.
+/// Pins the documented limit of the deprecated `verify`: passed a public key, it
+/// still accepts an `HmacSha256` forgery. If this starts failing, update the
+/// `verify` docs.
 #[test]
 #[allow(deprecated)]
 fn test_deprecated_verify_with_public_key_still_accepts_hmac_forgery() {
@@ -2328,14 +2317,7 @@ fn test_deprecated_verify_with_public_key_still_accepts_hmac_forgery() {
     let token_bytes = forged.to_bytes().expect("encode");
     let decoded = Token::from_bytes(&token_bytes).expect("decode");
 
-    assert!(
-        decoded.verify(&es_pub).is_ok(),
-        "legacy verify treats key bytes as an HMAC secret; never pass it a public key"
-    );
-    assert!(matches!(
-        decoded.verify_with_key(VerifyingKey::Es256(&es_pub)),
-        Err(crate::error::Error::InvalidAlgorithm(_))
-    ));
+    assert!(decoded.verify(&es_pub).is_ok());
 }
 
 /// `VerifyingKey`'s Debug output must never include key material.
@@ -2344,7 +2326,6 @@ fn test_verifying_key_debug_redacts_key_bytes() {
     let secret = b"super-secret-hmac-key";
     let rendered = format!("{:?}", VerifyingKey::HmacSha256(secret));
     assert_eq!(rendered, "HmacSha256(<redacted>)");
-    assert!(!rendered.contains("115")); // b's' as a decimal byte
     assert_eq!(
         format!("{:?}", VerifyingKey::Es256(&[1, 2, 3])),
         "Es256(<redacted>)"
@@ -2367,8 +2348,4 @@ fn test_deprecated_verify_still_works_for_hmac() {
     decoded
         .verify(key)
         .expect("HMAC verify should still succeed");
-    // And verify_with_key works the same way.
-    decoded
-        .verify_with_key(VerifyingKey::HmacSha256(key))
-        .expect("HMAC verify_with_key should succeed");
 }

@@ -163,7 +163,7 @@ Asymmetric signature algorithms (ES256, PS256) instead use the COSE_Sign1 struct
 
 ### Signing Algorithms
 
-The library supports three algorithms, selected via `Algorithm` on the builder. The `sign()` key bytes and the [`VerifyingKey`] passed to `verify_with_key()` are interpreted according to the algorithm:
+The library supports three algorithms, selected via `Algorithm` on the builder. The `sign()` key bytes and the `VerifyingKey` passed to `verify_with_key()` are interpreted according to the algorithm:
 
 | Algorithm           | COSE id | Structure  | `sign()` key                     | `verify_with_key()` key              |
 | ------------------- | ------- | ---------- | -------------------------------- | ------------------------------------ |
@@ -173,7 +173,7 @@ The library supports three algorithms, selected via `Algorithm` on the builder. 
 
 ES256 is ECDSA over the NIST P-256 curve with SHA-256; signatures are the fixed 64-byte COSE `r || s` form. PS256 is RSASSA-PSS with SHA-256 and MGF1-SHA-256. PSS uses a random salt, so each signature over the same input differs while all remain valid.
 
-> **Verify with a typed `VerifyingKey`.** `verify_with_key()` binds the algorithm to the key you provide and rejects any token whose header `alg` does not match, which prevents algorithm-confusion forgery (an attacker crafting an `HmacSha256` token whose MAC is computed over your public verification key). The older `verify(&[u8])` is deprecated and only accepts HMAC-SHA256.
+> **Verify with a typed `VerifyingKey`.** `verify_with_key()` rejects any token whose header `alg` doesn't match the key's algorithm, which prevents algorithm-confusion forgery (an `HmacSha256` token MACed with your public key). The deprecated `verify(&[u8])` only accepts HMAC-SHA256 and must never be given a public key.
 
 ```rust
 use common_access_token::{Algorithm, KeyId, RegisteredClaims, TokenBuilder, VerifyingKey, current_timestamp};

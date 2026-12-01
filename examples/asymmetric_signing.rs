@@ -90,9 +90,7 @@ fn demo(name: &str, alg: Algorithm, private_key_b64: &str, public_key_b64: &str,
         token.signature.len()
     );
 
-    // The verifier only needs the public key. The key is wrapped in a typed
-    // `VerifyingKey` that names its algorithm, so the token's self-declared
-    // `alg` header cannot steer verification to a different primitive.
+    // The verifier only needs the public key, typed to the expected algorithm.
     let decoded = Token::from_bytes(&token_bytes).expect("Failed to decode token");
     let verifying_key = match alg {
         Algorithm::Es256 => VerifyingKey::Es256(&public_key),

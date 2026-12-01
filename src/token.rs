@@ -174,27 +174,15 @@ impl Token {
         })
     }
 
-    /// Verify the token signature using a raw key, dispatching on the token's
-    /// own `alg` header.
+    /// Verify an HMAC-SHA256 token with a raw shared secret.
     ///
-    /// # Deprecated
+    /// Returns [`Error::InvalidAlgorithm`] for ES256/PS256 tokens. **Never pass
+    /// a public key:** the algorithm comes from the token's own `alg` header,
+    /// so an attacker can forge an `HmacSha256` token MACed with your public
+    /// key bytes and this method will accept it.
     ///
-    /// This method picks the verification algorithm from the *token's*
-    /// self-declared `alg` header and applies it to the caller-supplied bytes.
-    /// For asymmetric algorithms that is unsafe: an attacker can craft a token
-    /// with `alg = HmacSha256` and a MAC computed over your (public) ES256/PS256
-    /// verification key, and this method would accept it — an algorithm-confusion
-    /// forgery.
-    ///
-    /// This method now only accepts MAC (HMAC-SHA256) tokens and returns
-    /// [`Error::InvalidAlgorithm`] for ES256/PS256. That does **not** make it
-    /// safe to call with a public key: the forged token above declares
-    /// `alg = HmacSha256`, so it is still routed to HMAC verification and will
-    /// be accepted. Only ever pass an HMAC *secret* to this method.
-    ///
-    /// Use [`Token::verify_with_key`] with a typed [`VerifyingKey`] instead; it
-    /// binds the algorithm to the key, which is what actually prevents the
-    /// forgery, and supports all algorithms.
+    /// Use [`Token::verify_with_key`] with a typed [`VerifyingKey`] instead,
+    /// which pins the algorithm to the key.
     #[deprecated(
         since = "0.4.0",
         note = "use `verify_with_key` with a typed `VerifyingKey`; `verify` trusts the token's `alg` header and is only safe with an HMAC secret, never a public key"
@@ -253,9 +241,6 @@ impl Token {
                 let mac0_input = self.mac0_input()?;
                 verify_hmac_sha256(key, &mac0_input, &self.signature)
             }
-            // Es256 and Ps256 share the same COSE_Sign1 input but are kept as
-            // separate arms (rather than merged) so each maps directly to its
-            // own verify primitive; the duplication is one line.
             VerifyingKey::Es256(key) => {
                 let sign1_input = self.sign1_input()?;
                 verify_es256(key, &sign1_input, &self.signature)

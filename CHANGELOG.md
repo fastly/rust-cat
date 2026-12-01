@@ -5,14 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Unreleased
+## [0.4.0] - Unreleased
 
 ### Added
 
-- `VerifyingKey`, a typed verification key that carries its algorithm
-  (`HmacSha256`, `Es256`, `Ps256`), and `Token::verify_with_key`, which rejects
-  a token whose header `alg` doesn't match the key's algorithm before running
-  any cryptography. `VerifyingKey`'s `Debug` output redacts the key bytes.
+- `VerifyingKey`, a typed verification key that carries its algorithm, and
+  `Token::verify_with_key`, which rejects a token whose header `alg` doesn't
+  match the key's algorithm before running any cryptography.
 - **ES256** (ECDSA using the P-256 curve and SHA-256) signing and verification
   support, producing/consuming `COSE_Sign1` structures.
 - **PS256** (RSASSA-PSS using SHA-256 and MGF1 with SHA-256) signing and
@@ -39,16 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crate's own `verify` would reject. This state is only reachable by manually
   constructing a `Token` via `Token::new` without an algorithm.
 
+### Deprecated
+
+- `Token::verify(&[u8])`: use `verify_with_key`. `verify` takes the algorithm
+  from the token's own `alg` header, so it now only accepts HMAC-SHA256 and
+  returns `Error::InvalidAlgorithm` for ES256/PS256. Never pass it a public
+  key: an attacker can forge an `HmacSha256` token MACed with the public key
+  bytes.
+
 ### Security
 
-- **Algorithm confusion:** `Token::verify(&[u8])` picked the algorithm from the
-  token's own `alg` header. With ES256/PS256 support, an attacker could forge a
-  token declaring HMAC and MAC it with the verifier's public key bytes, and
-  `verify` accepted it. Use `verify_with_key` with a typed `VerifyingKey`.
-  `verify` is **deprecated**, only accepts HMAC-SHA256, and returns
-  `Error::InvalidAlgorithm` for ES256/PS256; it is still unsafe to call with a
-  public key.
-- ES256 signatures are now produced in canonical "low-S" form, and `verify`
+- ES256 signatures are now produced in canonical "low-S" form, and verification
   rejects high-S (non-canonical) ECDSA signatures. ECDSA signatures are
   malleable — for a valid `(r, s)`, the pair `(r, n - s)` verifies over the same
   message — so without this a third party could derive a second valid signature
@@ -90,6 +90,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated dependencies.
 
-[0.3.0]: https://github.com/fastly/rust-cat/compare/0.2.7...HEAD
+[0.4.0]: https://github.com/fastly/rust-cat/compare/0.2.7...HEAD
 [0.2.7]: https://github.com/fastly/rust-cat/compare/0.2.6...0.2.7
 [0.2.6]: https://github.com/fastly/rust-cat/releases/tag/0.2.6
