@@ -79,13 +79,13 @@ pub fn verify_es256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Err
 /// nor PSS verification impose any size floor, so without this check a token
 /// signed under a tiny key would be accepted and could be forged by an
 /// attacker. We enforce the floor on both the signing and verification paths.
-const MIN_RSA_KEY_BITS: usize = 2048;
+const MIN_RSA_KEY_BITS: u32 = 2048;
 
 /// Reject an RSA modulus smaller than [`MIN_RSA_KEY_BITS`].
 ///
 /// Shared by `compute_ps256` and `verify_ps256` so the floor policy (and its
 /// error message) cannot drift between the signing and verification paths.
-fn ensure_rsa_key_bits(key_bits: usize) -> Result<(), Error> {
+fn ensure_rsa_key_bits(key_bits: u32) -> Result<(), Error> {
     if key_bits < MIN_RSA_KEY_BITS {
         return Err(Error::InvalidKey(format!(
             "PS256 RSA key is too small: {key_bits} bits (minimum {MIN_RSA_KEY_BITS})"
@@ -97,21 +97,23 @@ fn ensure_rsa_key_bits(key_bits: usize) -> Result<(), Error> {
 /// Compute a PS256 (RSASSA-PSS with SHA-256 and MGF1-SHA-256) signature over `data`.
 ///
 /// `key` must be a PKCS#8 DER-encoded RSA private key whose modulus is at least
-/// [`MIN_RSA_KEY_BITS`] bits. PSS uses a random salt, so an OS-provided RNG is
-/// used (WASM-friendly via `getrandom`).
+/// [`MIN_RSA_KEY_BITS`] bits. PSS uses a random salt, drawn from the OS RNG
+/// (WASM-friendly via `getrandom`).
 pub fn compute_ps256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
     use rsa::pkcs8::DecodePrivateKey;
     use rsa::pss::SigningKey;
-    use rsa::signature::{RandomizedSigner, SignatureEncoding};
+    use rsa::sha2::Sha256;
+    use rsa::signature::{SignatureEncoding, Signer};
     use rsa::traits::PublicKeyParts;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
 
-    let private_key = RsaPrivateKey::from_pkcs8_der(key)
+    let private_key = PrivateKey::from_pkcs8_der(key)
         .map_err(|e| Error::InvalidKey(format!("Invalid PS256 private key: {e}")))?;
-    ensure_rsa_key_bits(private_key.n().bits())?;
-    let signing_key = SigningKey::<sha2::Sha256>::new(private_key);
-    let mut rng = rand_core::OsRng;
-    let signature = signing_key.sign_with_rng(&mut rng, data);
+    ensure_rsa_key_bits(private_key.n().bit_width())?;
+    let signing_key = SigningKey::<Sha256>::new(private_key);
+    let signature = signing_key
+        .try_sign(data)
+        .map_err(|e| Error::Other(format!("PS256 signing failed: {e}")))?;
     Ok(signature.to_vec())
 }
 
@@ -122,14 +124,15 @@ pub fn compute_ps256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
 pub fn verify_ps256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Error> {
     use rsa::pkcs8::DecodePublicKey;
     use rsa::pss::{Signature, VerifyingKey};
+    use rsa::sha2::Sha256;
     use rsa::signature::Verifier;
     use rsa::traits::PublicKeyParts;
-    use rsa::RsaPublicKey;
+    use rsa::PublicKey;
 
-    let public_key = RsaPublicKey::from_public_key_der(key)
+    let public_key = PublicKey::from_public_key_der(key)
         .map_err(|e| Error::InvalidKey(format!("Invalid PS256 public key: {e}")))?;
-    ensure_rsa_key_bits(public_key.n().bits())?;
-    let verifying_key = VerifyingKey::<sha2::Sha256>::new(public_key);
+    ensure_rsa_key_bits(public_key.n().bit_width())?;
+    let verifying_key = VerifyingKey::<Sha256>::new(public_key);
     let signature = Signature::try_from(signature).map_err(|_| Error::SignatureVerification)?;
     verifying_key
         .verify(data, &signature)

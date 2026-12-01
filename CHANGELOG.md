@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- PS256 signing and verification now set the RFC 8230 §2 salt length
+  (32 bytes) explicitly instead of relying on the `rsa` crate's default.
+  Behaviour is unchanged: 0.4.1 already used and required a 32-byte salt.
+- PS256 verification accepts RSA public keys up to 8192 bits (the `rsa` 0.10
+  limit; 0.4.1 stopped at 4096), and SPKI keys that use the `id-RSASSA-PSS`
+  algorithm identifier without parameters as well as `rsaEncryption`.
+
 ### Security
 
 - ES256 verification accepts high-S signatures again; 0.4.1 rejected them.
@@ -64,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected with `Error::InvalidFormat`. Previously any
   0–2 tags were skipped, so for example `[17, 61]` or `[24, 17]` decoded, and
   with two structure tags the last one won.
+- PS256 uses `rsa` 0.10, which fixes RUSTSEC-2023-0071 (the Marvin attack: a
+  private-key timing side channel present in every `rsa` 0.9 release). `sha2`
+  and `rand_core` are no longer direct dependencies.
 
 ## [0.4.1] - 2026-12-02
 
