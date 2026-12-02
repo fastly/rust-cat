@@ -119,7 +119,8 @@ impl Token {
     /// optionally preceded by the CWT tag (61), as well as untagged input. If a
     /// COSE_Mac0 or COSE_Sign1 tag is present, it must match the class of the
     /// protected header's algorithm (MAC or signature); a mismatch is rejected
-    /// with [`Error::StructureTagMismatch`].
+    /// with [`Error::StructureTagMismatch`]. A token with no algorithm or an
+    /// unknown one skips this check, since verification rejects it anyway.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let mut dec = Decoder::new(bytes);
 
