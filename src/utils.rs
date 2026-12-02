@@ -173,9 +173,8 @@ pub(crate) fn check_es256_public_key(key: &[u8]) -> Result<(), Error> {
 pub(crate) fn check_ps256_public_key(key: &[u8]) -> Result<(), Error> {
     use rsa::pkcs8::DecodePublicKey;
     use rsa::traits::PublicKeyParts;
-    use rsa::RsaPublicKey;
 
-    let public_key = RsaPublicKey::from_public_key_der(key)
+    let public_key = rsa::PublicKey::from_public_key_der(key)
         .map_err(|e| Error::InvalidKey(format!("Invalid PS256 public key: {e}")))?;
-    ensure_rsa_key_bits(public_key.n().bits())
+    ensure_rsa_key_bits(public_key.n().bit_width())
 }
