@@ -101,7 +101,7 @@ fn ensure_rsa_key_bits(key_bits: u32) -> Result<(), Error> {
 /// Compute a PS256 (RSASSA-PSS with SHA-256 and MGF1-SHA-256) signature over `data`.
 ///
 /// `key` must be a PKCS#8 DER-encoded RSA private key whose modulus is at least
-/// [`MIN_RSA_KEY_BITS`] bits. PSS uses a random salt, drawn from the OS RNG
+/// 2048 bits. PSS uses a random salt, drawn from the OS RNG
 /// (WASM-friendly via `getrandom`).
 pub fn compute_ps256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
     use rsa::pkcs8::DecodePrivateKey;
@@ -124,7 +124,8 @@ pub fn compute_ps256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
 /// Verify a PS256 (RSASSA-PSS with SHA-256 and MGF1-SHA-256) signature over `data`.
 ///
 /// `key` must be an SPKI DER-encoded RSA public key whose modulus is at least
-/// [`MIN_RSA_KEY_BITS`] bits; smaller keys are rejected as insecure.
+/// 2048 bits; smaller keys are rejected as insecure. Keys larger than 8192
+/// bits are rejected by the `rsa` crate.
 pub fn verify_ps256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Error> {
     use rsa::pkcs8::DecodePublicKey;
     use rsa::pss::{Signature, VerifyingKey};
