@@ -38,6 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requires unique header labels. Previously the last value won, so a parser
   that keeps the first one could read a different `exp` or `alg` from the same
   signed bytes.
+- `Token::from_bytes` bounds how it decodes untrusted CBOR. Before, a crafted
+  token could abort the process: a huge declared array length panicked with a
+  capacity overflow, and deep nesting overflowed the stack.
+  - An array or map whose declared length the remaining input can't hold is
+    rejected before anything is allocated.
+  - Containers may nest at most 32 levels deep, counting the top-level map.
+  - Indefinite-length maps for the protected header, unprotected header and
+    payload are rejected instead of being read as empty.
+  - Arrays reserve at most 16 items up front, so nested arrays can't each
+    reserve memory for the whole input.
+
+  These cases return `Error::InvalidFormat` in the protected header, the
+  unprotected header, the payload and nested claim values. Valid tokens are
+  unaffected.
 
 ## [0.4.1] - 2026-12-02
 
