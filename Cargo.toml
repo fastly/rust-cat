@@ -25,13 +25,13 @@ regex = "1.13.1"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 # Version floor only (not used directly): crypto-bigint < 0.7.6 has
 # timing-variability issues (RUSTSEC-2026-0387), and p256 0.14 allows
-# elliptic-curve releases that still accept it.
-crypto-bigint = { version = "0.7.6", default-features = false }
-# PS256 (RSASSA-PSS + SHA-256, COSE alg -37)
-rsa = { version = "0.9", features = ["sha2"] }
-sha2 = "0.10"
-# RNG for PSS salt generation (WASM-friendly via getrandom)
-rand_core = { version = "0.6", features = ["getrandom"] }
+# elliptic-curve releases that still accept it. rsa 0.10 needs 0.7.11, so the
+# floor matches that.
+crypto-bigint = { version = "0.7.11", default-features = false }
+# PS256 (RSASSA-PSS + SHA-256, COSE alg -37). 0.10 fixes RUSTSEC-2023-0071.
+# Its default `getrandom` feature supplies the PSS salt RNG, and it re-exports
+# `sha2`.
+rsa = "0.10"
 
 [dev-dependencies]
 # Statistical benchmarking harness (`cargo bench`).
