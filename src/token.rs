@@ -1191,6 +1191,12 @@ pub struct VerificationOptions {
     /// Verify CAT-specific replay protection (CATREPLAY)
     pub verify_catreplay: bool,
     /// Whether the token has been seen before (for replay protection)
+    ///
+    /// The caller decides this. Key the replay cache on the token's `cti`
+    /// claim or a hash of its payload, not on the raw token or signature
+    /// bytes: ES256 signatures are malleable (`(r, s)` and `(r, n - s)` both
+    /// verify), and the unprotected header and CWT tag aren't signed, so one
+    /// token can have several valid encodings.
     pub token_seen_before: bool,
     /// Verify CAT-specific TLS Fingerprint claim (CATTPRINT) against provided Fingerprint Type and Value
     pub verify_cattprint: bool,
@@ -1295,7 +1301,9 @@ impl VerificationOptions {
         self
     }
 
-    /// Set whether the token has been seen before (for replay protection)
+    /// Set whether the token has been seen before (for replay protection).
+    ///
+    /// See the `token_seen_before` field for how to key the replay cache.
     pub fn token_seen_before(mut self, seen: bool) -> Self {
         self.token_seen_before = seen;
         self
