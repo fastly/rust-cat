@@ -184,7 +184,7 @@ impl Token {
     /// Use [`Token::verify_with_key`] with a typed [`VerifyingKey`] instead,
     /// which pins the algorithm to the key.
     #[deprecated(
-        since = "0.4.0",
+        since = "0.4.1",
         note = "use `verify_with_key` with a typed `VerifyingKey`; `verify` trusts the token's `alg` header and is only safe with an HMAC secret, never a public key"
     )]
     pub fn verify(&self, key: &[u8]) -> Result<(), Error> {
