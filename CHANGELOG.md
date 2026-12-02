@@ -48,10 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     payload are rejected instead of being read as empty.
   - Arrays reserve at most 16 items up front, so nested arrays can't each
     reserve memory for the whole input.
-
   These cases return `Error::InvalidFormat` in the protected header, the
   unprotected header, the payload and nested claim values. Valid tokens are
   unaffected.
+- `Token::from_bytes` rejects tokens whose COSE structure tag disagrees with
+  the protected header's algorithm. A COSE_Mac0 (17) tag with ES256 or PS256,
+  or a COSE_Sign1 (18) tag with HMAC, now fails with the new
+  `Error::StructureTagMismatch { tag, algorithm, expected }`.
+  Untagged and CWT-tag-only tokens are accepted as before.
 
 ## [0.4.1] - 2026-12-02
 
