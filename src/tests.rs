@@ -144,6 +144,43 @@ fn test_expired_token() {
 }
 
 #[test]
+fn test_default_verification_options_check_exp_and_nbf() {
+    let key = b"test-key-for-hmac-sha256-algorithm";
+    let sign = |claims: RegisteredClaims| {
+        TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(claims)
+            .sign(key)
+            .expect("Failed to sign token")
+    };
+    let expired = sign(RegisteredClaims::new().with_expiration(current_timestamp() - 3600));
+    let early = sign(RegisteredClaims::new().with_not_before(current_timestamp() + 3600));
+
+    // A struct literal ending in ..Default::default() keeps both checks
+    let options = VerificationOptions {
+        expected_issuer: None,
+        ..Default::default()
+    };
+    assert!(matches!(
+        expired.verify_claims(&options),
+        Err(crate::Error::Expired)
+    ));
+    assert!(matches!(
+        early.verify_claims(&options),
+        Err(crate::Error::NotYetValid)
+    ));
+
+    // Turning them off is explicit
+    let off = VerificationOptions {
+        verify_exp: false,
+        verify_nbf: false,
+        ..Default::default()
+    };
+    assert!(expired.verify_claims(&off).is_ok());
+    assert!(early.verify_claims(&off).is_ok());
+}
+
+#[test]
 fn test_not_yet_valid_token() {
     let key = b"test-key-for-hmac-sha256-algorithm";
 
