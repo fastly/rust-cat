@@ -3,7 +3,7 @@
 //! This is an integration test so its counting global allocator only applies
 //! to this test binary.
 
-use common_access_token::Token;
+use common_access_token::{CborValue, Token};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -55,12 +55,20 @@ fn test_nested_declared_lengths_do_not_multiply_allocation() {
     let peak = PEAK.load(Ordering::SeqCst) - baseline;
 
     assert!(result.is_err());
-    // Decoding the innermost array legitimately holds one value per input
-    // byte (tens of bytes each); preallocating every level's declared length
-    // reached roughly 1000x the input.
+    // Decoding the innermost array legitimately holds about one `CborValue`
+    // per input byte. While its Vec grows, the old and new buffers are both
+    // counted (the default `realloc` allocates before it frees), so the
+    // correct peak is up to about 3 values per input byte. With a 32-byte
+    // `CborValue` that is 63x the input at this size, and 90x when the item
+    // count sits just past a power of two.
+    // Preallocating every level's declared length reserves about one value
+    // per input byte at each of the 31 levels (roughly 1000x). A bound of 8
+    // values per input byte separates the two with wide margins and scales
+    // with the size of `CborValue`.
+    let bound = 8 * std::mem::size_of::<CborValue>();
     assert!(
-        peak < 64 * input.len(),
-        "decoding a {}-byte input reserved {peak} bytes ({}x)",
+        peak < bound * input.len(),
+        "decoding a {}-byte input reserved {peak} bytes ({}x, bound {bound}x)",
         input.len(),
         peak / input.len()
     );
