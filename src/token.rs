@@ -207,9 +207,9 @@ impl Token {
         // error rather than being dropped, so it can't skip verification.
         let claims = Claims::try_from_map(&claims_map)?;
         let audience_list = crate::claims::audience_list(&claims_map)?;
-        // Baseline projection of the payload as decoded. `claims` is
-        // `Claims::from_map(&claims_map)`, so `claims.to_map()` is exactly the
-        // round-tripped projection used later to detect mutation.
+        // Baseline projection of the payload as decoded. `claims` came from
+        // `Claims::try_from_map(&claims_map)`, so `claims.to_map()` is exactly
+        // the round-tripped projection used later to detect mutation.
         let baseline_payload_projection = claims.to_map();
 
         // 4. Signature
@@ -348,14 +348,15 @@ impl Token {
             }
         }
 
-        // Check audience. An array-valued aud matches if any entry does.
+        // Check audience. An array-valued aud matches if any entry does, so an
+        // empty array matches nothing.
         if let Some(expected_aud) = &options.expected_audience {
-            let audiences = self.audiences();
-            if audiences.is_empty() {
+            let present = self.claims.registered.aud.is_some() || self.audience_list.is_some();
+            if !present {
                 if options.require_aud {
                     return Err(Error::MissingClaim("aud".to_string()));
                 }
-            } else if !audiences.contains(&expected_aud.as_str()) {
+            } else if !self.audiences().contains(&expected_aud.as_str()) {
                 return Err(Error::InvalidAudience);
             }
         }
@@ -1597,6 +1598,12 @@ impl TokenBuilder {
             Error::InvalidFormat("Missing algorithm in protected header".to_string())
         })?;
 
+        // An array-valued aud set through `custom_cbor` is checked by
+        // `verify_claims` like a decoded one. A malformed array (which
+        // `from_bytes` would reject) matches no audience.
+        let audience_list =
+            crate::claims::audience_list(&self.claims.to_map()).unwrap_or(Some(Vec::new()));
+
         // Create token without signature
         let token = Token {
             header: self.header,
@@ -1641,7 +1648,7 @@ impl TokenBuilder {
             original_payload_bytes: None,
             original_protected_bytes: None,
             baseline_payload_projection: None,
-            audience_list: None,
+            audience_list,
         })
     }
 }

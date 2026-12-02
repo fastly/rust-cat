@@ -399,7 +399,9 @@ impl RegisteredClaims {
     /// - `iss` and `sub` must be text strings.
     /// - `aud` must be a text string, or an array of text strings (exposed by
     ///   [`Token::audiences`](crate::Token::audiences); `aud` here is then `None`).
-    /// - `exp`, `nbf`, and `iat` must be non-negative integer NumericDates.
+    /// - `exp`, `nbf`, and `iat` must be integer NumericDates. A negative value
+    ///   (before the epoch, which CTA-5007-B §4.5 allows) clamps to 0: an
+    ///   `exp` that has passed, or an `nbf` that has been reached.
     /// - `cti` must be a byte string.
     ///
     /// `Token::from_bytes` uses this, and returns
@@ -469,18 +471,18 @@ impl RegisteredClaims {
             claims.aud = Some(aud.clone());
         }
 
-        // Negative NumericDates are skipped like any other invalid value
+        // A negative NumericDate is before the epoch, so it clamps to 0
         // (casting would turn exp = -1 into "never expires").
         if let Some(CborValue::Integer(exp)) = map.get(&keys::EXP) {
-            claims.exp = u64::try_from(*exp).ok();
+            claims.exp = Some(clamp_numeric_date(*exp));
         }
 
         if let Some(CborValue::Integer(nbf)) = map.get(&keys::NBF) {
-            claims.nbf = u64::try_from(*nbf).ok();
+            claims.nbf = Some(clamp_numeric_date(*nbf));
         }
 
         if let Some(CborValue::Integer(iat)) = map.get(&keys::IAT) {
-            claims.iat = u64::try_from(*iat).ok();
+            claims.iat = Some(clamp_numeric_date(*iat));
         }
 
         if let Some(CborValue::Bytes(cti)) = map.get(&keys::CTI) {
@@ -812,16 +814,20 @@ fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, E
     }
 }
 
-/// A NumericDate (RFC 8392 §2): seconds since the Unix epoch, which must not
-/// be negative.
+/// A NumericDate (RFC 8392 §2): seconds since the Unix epoch.
 fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Error> {
     match map.get(&key) {
         None => Ok(None),
-        Some(CborValue::Integer(i)) => u64::try_from(*i)
-            .map(Some)
-            .map_err(|_| invalid(name, "must not be negative")),
+        Some(CborValue::Integer(i)) => Ok(Some(clamp_numeric_date(*i))),
         Some(_) => Err(invalid(name, "must be an integer NumericDate")),
     }
+}
+
+/// CTA-5007-B §4.5 allows negative NumericDates. Every check compares against
+/// the current time, which is never before the epoch, so a negative value
+/// behaves exactly like 0.
+fn clamp_numeric_date(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
 }
 
 /// The audiences of an array-valued `aud` claim, or `None` if `aud` is absent
@@ -866,10 +872,19 @@ mod strict_decoding_tests {
     }
 
     #[test]
-    fn test_negative_numeric_dates_are_rejected() {
-        for key in [keys::EXP, keys::NBF, keys::IAT] {
-            assert!(rejects(key, CborValue::Integer(-1)), "key {key}");
-        }
+    fn test_negative_numeric_dates_are_before_the_epoch() {
+        let decode = |key| Token::from_bytes(&token_bytes_with(key, CborValue::Integer(-1)));
+        // exp = -1 has passed: previously it was cast to a far-future time
+        let expired = decode(keys::EXP).unwrap();
+        assert_eq!(expired.expiration(), Some(0));
+        assert!(matches!(
+            expired.verify_claims(&VerificationOptions::new()),
+            Err(Error::Expired)
+        ));
+        // nbf = -1 has been reached
+        let started = decode(keys::NBF).unwrap();
+        assert!(started.verify_claims(&VerificationOptions::new()).is_ok());
+        assert!(decode(keys::IAT).is_ok());
     }
 
     #[test]
@@ -938,13 +953,46 @@ mod strict_decoding_tests {
     }
 
     #[test]
-    fn test_lenient_from_map_is_unchanged() {
+    fn test_lenient_from_map_skips_malformed_claims() {
         let mut map = super::ClaimsMap::new();
         map.insert(keys::EXP, CborValue::Integer(-1));
         map.insert(keys::ISS, CborValue::Bytes(b"x".to_vec()));
         let claims = super::RegisteredClaims::from_map(&map);
-        assert_eq!(claims.exp, None);
+        assert_eq!(claims.exp, Some(0));
         assert_eq!(claims.iss, None);
         assert!(super::RegisteredClaims::try_from_map(&map).is_err());
+    }
+
+    #[test]
+    fn test_empty_array_audience_matches_nothing() {
+        let token =
+            Token::from_bytes(&token_bytes_with(keys::AUD, CborValue::Array(vec![]))).unwrap();
+        assert!(token.audiences().is_empty());
+        // A present but empty aud is not a missing one (RFC 7519 §4.1.3)
+        assert!(matches!(
+            token.verify_claims(&VerificationOptions::new().expected_audience("relay")),
+            Err(Error::InvalidAudience)
+        ));
+        assert!(token.verify_claims(&VerificationOptions::new()).is_ok());
+    }
+
+    #[test]
+    fn test_built_token_array_audience_is_checked() {
+        let token = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(
+                keys::AUD,
+                CborValue::Array(vec![
+                    CborValue::Text("relay-a".into()),
+                    CborValue::Text("relay-b".into()),
+                ]),
+            )
+            .sign(KEY)
+            .unwrap();
+        assert_eq!(token.audiences(), vec!["relay-a", "relay-b"]);
+        let check =
+            |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
+        assert!(check("relay-a").is_ok());
+        assert!(matches!(check("relay-c"), Err(Error::InvalidAudience)));
     }
 }
