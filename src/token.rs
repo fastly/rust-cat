@@ -2152,8 +2152,8 @@ mod decode_limit_tests {
         v
     }
 
-    /// Each malformed value in each position: protected header, unprotected
-    /// header, payload.
+    /// Each malformed value in each position (protected header, unprotected
+    /// header, payload) is rejected with `InvalidFormat`.
     fn assert_rejected_everywhere(value: &[u8]) {
         let inner = map_with(value);
         for bytes in [
@@ -2163,7 +2163,7 @@ mod decode_limit_tests {
         ] {
             assert!(matches!(
                 Token::from_bytes(&bytes),
-                Err(Error::InvalidFormat(_) | Error::CborDecode(_))
+                Err(Error::InvalidFormat(_))
             ));
         }
     }
@@ -2217,10 +2217,44 @@ mod decode_limit_tests {
     }
 
     #[test]
+    fn test_indefinite_length_root_maps_are_rejected() {
+        // Nested indefinite containers above hit the unsupported-type branches,
+        // so these cover the definite-length check on the root maps:
+        // {_ 1: 5}, and the same map unterminated
+        for root in [&[0xbf, 0x01, 0x05, 0xff][..], &[0xbf, 0x01, 0x05]] {
+            for bytes in [
+                cose(root, EMPTY, EMPTY),
+                cose(HS256, root, EMPTY),
+                cose(HS256, EMPTY, root),
+            ] {
+                assert!(matches!(
+                    Token::from_bytes(&bytes),
+                    Err(Error::InvalidFormat(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn test_truncated_strings_are_rejected() {
-        // bstr / tstr declaring 2^64 - 1 bytes
-        assert_rejected_everywhere(&[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
-        assert_rejected_everywhere(&[0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        // bstr / tstr declaring 2^64 - 1 bytes. minicbor rejects these itself,
+        // so the error is `CborDecode`.
+        for value in [
+            [0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            [0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            let inner = map_with(&value);
+            for bytes in [
+                cose(&inner, EMPTY, EMPTY),
+                cose(HS256, &inner, EMPTY),
+                cose(HS256, EMPTY, &inner),
+            ] {
+                assert!(matches!(
+                    Token::from_bytes(&bytes),
+                    Err(Error::InvalidFormat(_) | Error::CborDecode(_))
+                ));
+            }
+        }
     }
 
     #[test]
