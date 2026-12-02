@@ -1,22 +1,28 @@
 //! Tests for MoQ Transport claims (draft-ietf-moq-c4m-02)
 
 use crate::{
-    claims::RegisteredClaims,
+    claims::{Claims, RegisteredClaims},
     constants::{cat_keys, cwt_keys, moqt_keys},
-    header::{Algorithm, CborValue, VerifyingKey},
+    header::{Algorithm, CborValue, Header, VerifyingKey},
     moqt::{
         BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation, MoqtScope,
+        MoqtTarget,
     },
     token::{Token, TokenBuilder, VerificationOptions},
     utils::current_timestamp,
     Error,
 };
-use ct_codecs::{Base64, Decoder, Hex};
+use ct_codecs::{Base64, Base64UrlSafeNoPadding, Decoder, Encoder, Hex};
 use std::collections::BTreeMap;
 
 use MoqtAction::*;
 
 const KEY: &[u8] = b"moqt-test-key";
+
+/// SHA-256, via the crate's existing `hmac-sha256` dependency
+fn sha256(data: &[u8]) -> [u8; 32] {
+    hmac_sha256::Hash::hash(data)
+}
 
 // Same demo ES256 key pair as `src/tests.rs`; DO NOT USE IN PRODUCTION.
 const ES256_PRIVATE_KEY_B64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg7BOlgwBOMKscTUCaG3RmlSCgUznDdxMn+9Pvoqp4pUOhRANCAARWMcvR3DnF1U15IvgcOyAxr3pJPfOHcF7ESuY+H+ya3LCH03PC1d99/XgN1ldF+wmMxVhY0w9iop10N6tNZDTg";
@@ -100,8 +106,42 @@ fn test_moqt_action_codes_round_trip() {
     assert_eq!(MoqtAction::from_code(-1), None);
 }
 
+/// The action list most draft -02 §2.1.2 examples use: [2, 3, 6, 7]
+const EXAMPLE_ACTIONS: [MoqtAction; 4] = [PublishNamespace, SubscribeNamespace, Publish, Fetch];
+
+/// One Full Track Name from a draft -02 §2.1.2 example, as (namespace, track,
+/// expected for the example's track actions, expected for its namespace
+/// actions). Namespace actions carry no track name, so a case the example
+/// prohibits only because of its track is still permitted for them.
+type ExampleCase = (&'static [&'static str], &'static str, bool, bool);
+
+/// Check every case of a §2.1.2 example against each action the example
+/// lists. Actions it doesn't list are denied even where the names match.
+fn check_example(claim: &MoqtClaim, actions: &[MoqtAction], cases: &[ExampleCase]) {
+    for (ns, name, track_expected, ns_expected) in cases {
+        for code in 1..=9 {
+            let action = MoqtAction::from_code(code).unwrap();
+            let listed = actions.contains(&action);
+            let (request, expected) = match action.target() {
+                MoqtTarget::Track => (track(action, ns, name), listed && *track_expected),
+                MoqtTarget::Namespace => (
+                    MoqtRequest::namespace(action, ns.iter().copied()),
+                    listed && *ns_expected,
+                ),
+                MoqtTarget::Session => (MoqtRequest::session(action), listed),
+            };
+            assert_eq!(
+                claim.permits(&request),
+                expected,
+                "{request} (case {ns:?} {name:?})"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_moqt_exact_namespace_with_trailing_nil() {
+    // §2.1.2 "Allow with an exact match":
     // [[2,3,6,7], ['example','com',nil], '/bob']
     let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![
         ints(&[2, 3, 6, 7]),
@@ -110,60 +150,107 @@ fn test_moqt_exact_namespace_with_trailing_nil() {
     ])]))
     .unwrap();
 
-    assert!(claim.permits(&track(Publish, &["example", "com"], "/bob")));
-    assert!(!claim.permits(&track(Publish, &["example", "com"], "/bob/123")));
-    assert!(!claim.permits(&track(Publish, &["example", "com", "x"], "/bob")));
-    assert!(!claim.permits(&track(Subscribe, &["example", "com"], "/bob")));
+    check_example(
+        &claim,
+        &EXAMPLE_ACTIONS,
+        &[
+            // Permits
+            (&["example", "com"], "/bob", true, true),
+            // Prohibits
+            (&["example", "com"], "", false, true),
+            (&["example", "com"], "/bob/123", false, true),
+            (&["example", "com"], "/alice", false, true),
+            (&["example", "com"], "/bob/logs", false, true),
+            (&["alternate", "example", "com"], "/bob", false, false),
+            (&["12345"], "", false, false),
+            (&["example"], "com/bob", false, false),
+            (&["example", "com", "/bob"], "", false, false),
+            (&["example", "com", ""], "/bob", false, false),
+        ],
+    );
 
-    let built = MoqtClaim::new(vec![MoqtScope::new([
-        PublishNamespace,
-        SubscribeNamespace,
-        Publish,
-        Fetch,
-    ])
-    .namespace_exact("example")
-    .namespace_exact("com")
-    .namespace_end()
-    .track_exact("/bob")]);
+    let built = MoqtClaim::new(vec![MoqtScope::new(EXAMPLE_ACTIONS)
+        .namespace_exact("example")
+        .namespace_exact("com")
+        .namespace_end()
+        .track_exact("/bob")]);
     assert_eq!(built, claim);
     assert_eq!(MoqtClaim::from_cbor(&built.to_cbor()).unwrap(), claim);
 }
 
 #[test]
 fn test_moqt_track_prefix() {
-    let claim = MoqtClaim::new(vec![MoqtScope::new([Fetch])
+    // §2.1.2 "Allow with a prefix match":
+    // [[2,3,6,7], ['example','com',nil], [1,'/bob']]
+    let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![
+        ints(&[2, 3, 6, 7]),
+        arr(vec![b("example"), b("com"), CborValue::Null]),
+        arr(vec![CborValue::Integer(1), b("/bob")]),
+    ])]))
+    .unwrap();
+
+    check_example(
+        &claim,
+        &EXAMPLE_ACTIONS,
+        &[
+            // Permits
+            (&["example", "com"], "/bob", true, true),
+            (&["example", "com"], "/bob/123", true, true),
+            (&["example", "com"], "/bob/logs", true, true),
+            // Prohibits
+            (&["example", "com"], "", false, true),
+            (&["example", "com"], "/alice", false, true),
+            (&["alternate", "example", "com"], "/bob", false, false),
+            (&["12345"], "", false, false),
+            (&["example"], "com/bob", false, false),
+        ],
+    );
+
+    let built = MoqtClaim::new(vec![MoqtScope::new(EXAMPLE_ACTIONS)
         .namespace_exact("example")
         .namespace_exact("com")
         .namespace_end()
         .track_prefix("/bob")]);
-
-    for name in ["/bob", "/bob/123", "/bob/logs"] {
-        assert!(claim.permits(&track(Fetch, &["example", "com"], name)));
-    }
-    assert!(!claim.permits(&track(Fetch, &["example", "com"], "/alice")));
+    assert_eq!(built, claim);
 }
 
 #[test]
 fn test_moqt_namespace_prefix_without_track() {
-    // [[2,3,6,7], ['example','com']]
+    // §2.1.2 "Allow namespaces starting with ['example','com'] with any track
+    // name": [[2,3,6,7], ['example','com']]
     let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![
         ints(&[2, 3, 6, 7]),
         arr(vec![b("example"), b("com")]),
     ])]))
     .unwrap();
 
-    assert!(claim.permits(&track(Fetch, &["example", "com"], "anything")));
-    assert!(claim.permits(&track(Fetch, &["example", "com", "bob"], "logs")));
-    assert!(!claim.permits(&track(Fetch, &["example"], "anything")));
-    assert!(!claim.permits(&track(Fetch, &["com", "bob"], "anything")));
-    assert!(!claim.permits(&track(Fetch, &["alternate", "com"], "anything")));
+    check_example(
+        &claim,
+        &EXAMPLE_ACTIONS,
+        &[
+            // Permits
+            (&["example", "com"], "/bob", true, true),
+            (&["example", "com", ""], "/bob", true, true),
+            (&["example", "com", "bob"], "/bob", true, true),
+            (&["example", "com"], "", true, true),
+            (&["example", "com"], "/bob/123", true, true),
+            (&["example", "com"], "/alice", true, true),
+            (&["example", "com"], "/bob/logs", true, true),
+            (&["example", "com", "/bob"], "", true, true),
+            // Prohibits
+            (&["alternate", "example", "com"], "/bob", false, false),
+            (&["12345"], "", false, false),
+            (&["example"], "com/bob", false, false),
+        ],
+    );
 }
 
 #[test]
 fn test_moqt_per_field_prefix_is_case_sensitive() {
-    // ['example', [1,'user-'], nil], track '/data'
+    // §2.1.2 "Allow with a prefix match on an individual namespace element":
+    // [[2,3,6,7], ['example', [1,'user-'], nil], '/data']
     let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![
-        ints(&[4]),
+        ints(&[2, 3, 6, 7]),
         arr(vec![
             b("example"),
             arr(vec![CborValue::Integer(1), b("user-")]),
@@ -173,25 +260,124 @@ fn test_moqt_per_field_prefix_is_case_sensitive() {
     ])]))
     .unwrap();
 
-    assert!(claim.permits(&track(Subscribe, &["example", "user-alice"], "/data")));
-    assert!(!claim.permits(&track(Subscribe, &["example", "USER-alice"], "/data")));
-    assert!(!claim.permits(&track(
-        Subscribe,
-        &["example", "user-alice", "extra"],
-        "/data"
-    )));
+    check_example(
+        &claim,
+        &EXAMPLE_ACTIONS,
+        &[
+            // Permits
+            (&["example", "user-alice"], "/data", true, true),
+            (&["example", "user-bob"], "/data", true, true),
+            (&["example", "user-"], "/data", true, true),
+            // Prohibits
+            (&["example", "alice"], "/data", false, false),
+            (&["example", "user-alice", "extra"], "/data", false, false),
+            (&["example", "USER-alice"], "/data", false, false),
+            (&["example"], "/data", false, false),
+        ],
+    );
+
+    let built = MoqtClaim::new(vec![MoqtScope::new(EXAMPLE_ACTIONS)
+        .namespace_exact("example")
+        .namespace_prefix("user-")
+        .namespace_end()
+        .track_exact("/data")]);
+    assert_eq!(built, claim);
 }
 
 #[test]
 fn test_moqt_track_suffix() {
-    let claim = MoqtClaim::new(vec![MoqtScope::new([Publish])
-        .namespace_exact("example")
-        .track_suffix(".json")]);
+    // §2.1.2 "Allow with a suffix match on track name":
+    // [[6], ['example','com',nil], [2,'.json']]
+    let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![
+        ints(&[6]),
+        arr(vec![b("example"), b("com"), CborValue::Null]),
+        arr(vec![CborValue::Integer(2), b(".json")]),
+    ])]))
+    .unwrap();
 
-    assert!(claim.permits(&track(Publish, &["example"], "data.json")));
-    for name in ["data.JSON", "json", "data.json.bak"] {
-        assert!(!claim.permits(&track(Publish, &["example"], name)));
-    }
+    // PUBLISH is the only listed action, so the namespace column is unused
+    check_example(
+        &claim,
+        &[Publish],
+        &[
+            // Permits
+            (&["example", "com"], "data.json", true, false),
+            (&["example", "com"], "/api/response.json", true, false),
+            (&["example", "com"], ".json", true, false),
+            // Prohibits
+            (&["example", "com"], "data.xml", false, false),
+            (&["example", "com"], "json", false, false),
+            (&["example", "com"], "data.JSON", false, false),
+            (&["example", "com"], "data.json.bak", false, false),
+        ],
+    );
+
+    let built = MoqtClaim::new(vec![MoqtScope::new([Publish])
+        .namespace_exact("example")
+        .namespace_exact("com")
+        .namespace_end()
+        .track_suffix(".json")]);
+    assert_eq!(built, claim);
+}
+
+#[test]
+fn test_moqt_draft02_multiple_publish_scopes() {
+    // §2.1.3.1: two PUBLISH scopes; evaluation stops at the first that
+    // permits. The draft's prose dates the exp as 2025-05-02T21:57:24Z, which
+    // is 1746223044; 1750000000 is 2025-06-15T15:06:40Z. Either way it's past.
+    let moqt = moqt_map(vec![
+        arr(vec![
+            ints(&[6]),
+            arr(vec![b("example"), b("com"), CborValue::Null]),
+            arr(vec![CborValue::Integer(1), b("/bob")]),
+        ]),
+        arr(vec![
+            ints(&[6]),
+            arr(vec![b("example"), b("com"), CborValue::Null]),
+            b("/logs/12345/bob"),
+        ]),
+    ]);
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .registered_claims(RegisteredClaims::new().with_expiration(1_750_000_000))
+        .custom_cbor(moqt_keys::MOQT, moqt)
+        .sign(KEY)
+        .unwrap();
+    let token = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+    let claim = token.moqt_claim().unwrap().expect("moqt claim");
+    let [first, second] = claim.scopes() else {
+        panic!("expected two scopes");
+    };
+
+    let bob = || track(Publish, &["example", "com"], "/bob/123");
+    let logs = || track(Publish, &["example", "com"], "/logs/12345/bob");
+    let empty = || track(Publish, &["example", "com"], "");
+    // /bob/123 succeeds on scope 1
+    assert!(first.permits(&bob()));
+    assert!(!second.permits(&bob()));
+    // /logs/12345/bob fails scope 1, then succeeds on scope 2
+    assert!(!first.permits(&logs()));
+    assert!(second.permits(&logs()));
+    // '' fails both
+    assert!(!first.permits(&empty()));
+    assert!(!second.permits(&empty()));
+
+    let at = |request| {
+        VerificationOptions::new()
+            .verify_exp(false)
+            .verify_moqt(true)
+            .moqt_request(request)
+    };
+    assert!(token.verify_claims(&at(bob())).is_ok());
+    assert!(token.verify_claims(&at(logs())).is_ok());
+    assert!(matches!(
+        token.verify_claims(&at(empty())),
+        Err(Error::MoqtNotAuthorized(_))
+    ));
+    assert!(matches!(
+        token.verify_claims(&at(bob()).verify_exp(true)),
+        Err(Error::Expired)
+    ));
 }
 
 #[test]
@@ -806,6 +992,32 @@ fn test_moqt_catreplay_single_connection_requires_cti_and_exp() {
 }
 
 #[test]
+fn test_moqt_catreplay_other_values_allow_reuse() {
+    // §3: catreplay absent or 0 applies no replay protection, and 2 is
+    // implementation-defined (this library accepts it and leaves any logging
+    // to the caller). Neither needs cti, and a token already seen on another
+    // connection is still accepted.
+    let scope = || MoqtClaim::new(vec![MoqtScope::new([Subscribe])]);
+    let replayed = |token: Token| {
+        token.verify_claims(
+            &options(track(Subscribe, &["a"], "t"))
+                .verify_catreplay(true)
+                .token_seen_before(true),
+        )
+    };
+
+    assert!(replayed(signed(TokenBuilder::new().moqt(scope()))).is_ok());
+    for value in [0, 2] {
+        let token = signed(
+            TokenBuilder::new()
+                .moqt(scope())
+                .custom_int(cat_keys::CATREPLAY, value),
+        );
+        assert!(replayed(token).is_ok(), "catreplay {value}");
+    }
+}
+
+#[test]
 fn test_moqt_cnf_requires_dpop_confirmation() {
     let cnf = map(vec![(5, CborValue::Bytes(vec![0x75; 32]))]); // ckt
     let token = signed(
@@ -827,6 +1039,104 @@ fn test_moqt_cnf_requires_dpop_confirmation() {
         token.verify_claims(&options(track(Publish, &["a"], "t")).moqt_dpop_verified(true)),
         Err(Error::MoqtNotAuthorized(_))
     ));
+}
+
+/// Appendix A.1 ES256 key pair (the RFC 6979 A.2.5 P-256 test key)
+const DRAFT_ES256_D: &str = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721";
+const DRAFT_ES256_X: &str = "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6";
+const DRAFT_ES256_Y: &str = "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
+
+fn hex(s: &str) -> Vec<u8> {
+    Hex::decode_to_vec(s, None).unwrap()
+}
+
+/// The Appendix A.1 public key as SPKI DER
+fn draft_es256_spki() -> Vec<u8> {
+    hex(&format!(
+        "3059301306072a8648ce3d020106082a8648ce3d03010703420004{DRAFT_ES256_X}{DRAFT_ES256_Y}"
+    ))
+}
+
+/// The Appendix A.1 private key as PKCS#8 DER (no embedded public key)
+fn draft_es256_pkcs8() -> Vec<u8> {
+    hex(&format!(
+        "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420{DRAFT_ES256_D}"
+    ))
+}
+
+#[test]
+fn test_moqt_draft02_dpop_example_token() {
+    // §4.2.1: SUBSCRIBE and FETCH on ('cdn', 'example.com') for tracks
+    // starting with '/sports/', bound to the client's key by cnf/ckt
+    let ckt = hex("750ca40795ab23e51a75dc76fa12c052f6f6c57ba8a732337b91f096592b6ef6");
+
+    // The ckt is the COSE Key Thumbprint (RFC 9679) of the Appendix A.1 key
+    let mut cose_key = hex("a401022001215820");
+    cose_key.extend(hex(DRAFT_ES256_X));
+    cose_key.extend(hex("225820"));
+    cose_key.extend(hex(DRAFT_ES256_Y));
+    assert_eq!(sha256(&cose_key).as_slice(), ckt.as_slice());
+
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .registered_claims(RegisteredClaims::new().with_expiration(1_750_000_000))
+        .custom_cbor(cwt_keys::CNF, map(vec![(5, CborValue::Bytes(ckt))]))
+        .custom_cbor(
+            cat_keys::CATDPOP,
+            map(vec![
+                (0, CborValue::Integer(300)),
+                (1, CborValue::Integer(1)),
+            ]),
+        )
+        .custom_cbor(
+            moqt_keys::MOQT,
+            moqt_map(vec![arr(vec![
+                ints(&[4, 7]),
+                arr(vec![b("cdn"), b("example.com"), CborValue::Null]),
+                arr(vec![CborValue::Integer(1), b("/sports/")]),
+            ])]),
+        )
+        .sign(KEY)
+        .unwrap();
+    let token = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+
+    // The example's exp is in the past, so it isn't checked here
+    let at = |request| {
+        VerificationOptions::new()
+            .verify_exp(false)
+            .verify_moqt(true)
+            .moqt_request(request)
+    };
+    let live = || track(Subscribe, &["cdn", "example.com"], "/sports/live");
+
+    assert!(matches!(
+        token.verify_claims(&at(live())),
+        Err(Error::MoqtDpopRequired(_))
+    ));
+    let proven = |request| at(request).moqt_dpop_verified(true);
+    assert!(token.verify_claims(&proven(live())).is_ok());
+    assert!(token
+        .verify_claims(&proven(track(
+            Fetch,
+            &["cdn", "example.com"],
+            "/sports/archive"
+        )))
+        .is_ok());
+
+    for denied in [
+        // nil pins the namespace to exactly two fields
+        track(Subscribe, &["cdn", "example.com", "eu"], "/sports/live"),
+        track(Subscribe, &["cdn", "example.com"], "/news/live"),
+        track(Publish, &["cdn", "example.com"], "/sports/live"),
+    ] {
+        assert!(
+            matches!(
+                token.verify_claims(&proven(denied.clone())),
+                Err(Error::MoqtNotAuthorized(_))
+            ),
+            "{denied}"
+        );
+    }
 }
 
 #[test]
@@ -1091,4 +1401,426 @@ fn test_float_numeric_dates_round_toward_rejection() {
     assert_eq!(claims.exp, Some(1_700_000_000));
     assert_eq!(claims.nbf, Some(1_700_000_001));
     assert_eq!(claims.iat, Some(0));
+}
+
+// Appendix A.2, A.3, A.4 and A.7 vectors.
+//
+// Deferred to other changes:
+// - cbor_network_identifiers: catnip uses CBOR tag 52, which isn't decoded.
+// - Array-valued aud (cbor_core_claims, invalid_wrong_audience): aud is read
+//   only as a single text string, so audience checks can't run on them.
+// - valid_basic and invalid_not_yet_valid time checks: they are relative to a
+//   fixed reference_time and need an injectable clock.
+// Their MACs and other claims are still checked below.
+
+/// Re-encode a decoded token's claims from the claim values, not from the
+/// signed bytes cached at decode time
+fn reencoded_payload(token: &Token) -> Vec<u8> {
+    Token::new(
+        Header::new().with_algorithm(Algorithm::HmacSha256),
+        token.claims.clone(),
+        Vec::new(),
+    )
+    .get_payload_bytes()
+    .unwrap()
+}
+
+/// Decode an Appendix A.2 payload, checking it re-encodes to the same bytes
+fn decode_cbor_vector(payload_hex: &str) -> Token {
+    let payload = hex(payload_hex);
+    let token = token_from_payload(&payload);
+    assert_eq!(
+        Hex::encode_to_string(reencoded_payload(&token)).unwrap(),
+        payload_hex
+    );
+    token
+}
+
+fn text(s: &str) -> CborValue {
+    CborValue::Text(s.to_string())
+}
+
+#[test]
+fn test_draft02_cbor_issuer_only() {
+    // cbor_issuer_only (Appendix A.2)
+    let token = decode_cbor_vector("a101781868747470733a2f2f617574682e6578616d706c652e636f6d");
+    assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert!(token.claims.custom.is_empty());
+}
+
+#[test]
+fn test_draft02_cbor_core_claims() {
+    // cbor_core_claims (Appendix A.2). aud is an array, which isn't read yet,
+    // so only the other claims are checked and the payload isn't re-encoded.
+    let token = token_from_payload(&hex(
+        "a501781868747470733a2f2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c\
+         61792e6578616d706c652e636f6d041a65554280051a6553f100074e746573742d746f6b656e2d303031",
+    ));
+    assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert_eq!(token.expiration(), Some(1_700_086_400));
+    assert_eq!(token.not_before(), Some(1_700_000_000));
+    assert_eq!(
+        token.claims.registered.cti.as_deref(),
+        Some(b"test-token-001".as_slice())
+    );
+}
+
+#[test]
+fn test_draft02_cbor_cat_version_uri() {
+    // cbor_cat_version_uri (Appendix A.2): catv 1, catu host exact
+    let token = decode_cbor_vector("a219013601190138a101a1006b6578616d706c652e636f6d");
+    assert_eq!(token.get_custom_int(cat_keys::CATV), Some(1));
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATU),
+        Some(&map(vec![(1, map(vec![(0, text("example.com"))]))]))
+    );
+}
+
+#[test]
+fn test_draft02_cbor_uri_match_rules() {
+    // cbor_uri_match_rules (Appendix A.2): host exact, path prefix, extension
+    // exact
+    let token = decode_cbor_vector(
+        "a1190138a301a1006b6578616d706c652e636f6d03a101652f766f642f08a100652e6d337538",
+    );
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATU),
+        Some(&map(vec![
+            (1, map(vec![(0, text("example.com"))])),
+            (3, map(vec![(1, text("/vod/"))])),
+            (8, map(vec![(0, text(".m3u8"))])),
+        ]))
+    );
+
+    let at = |uri: &str| VerificationOptions::new().verify_catu(true).uri(uri);
+    assert!(token
+        .verify_claims(&at("https://example.com/vod/master.m3u8"))
+        .is_ok());
+    for uri in [
+        "https://example.com/vod/seg1.ts",
+        "https://example.com/live/master.m3u8",
+        "https://other.example/vod/master.m3u8",
+    ] {
+        assert!(
+            matches!(
+                token.verify_claims(&at(uri)),
+                Err(Error::InvalidUriClaim(_))
+            ),
+            "{uri}"
+        );
+    }
+}
+
+#[test]
+fn test_draft02_cbor_alpn() {
+    // cbor_alpn (Appendix A.2)
+    let token = decode_cbor_vector("a119013a82466d6f712d3030426833");
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATALPN),
+        Some(&arr(vec![b("moq-00"), b("h3")]))
+    );
+}
+
+#[test]
+fn test_draft02_cbor_geographic_claims() {
+    // cbor_geographic_claims (Appendix A.2): geohash (282), ISO 3166 codes,
+    // coordinates and altitude
+    let payload = "a419011a6639713879796b19013c8262555362434119013d8183fb4042e32fec56d5d0\
+                   fbc05e9ad77318fc50186419013e820a05";
+    let token = decode_cbor_vector(payload);
+    assert_eq!(token.get_custom_string(282), Some("9q8yyk"));
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATGEOISO3166),
+        Some(&arr(vec![text("US"), text("CA")]))
+    );
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATGEOCOORD),
+        Some(&arr(vec![arr(vec![
+            CborValue::Float(37.7749),
+            CborValue::Float(-122.4194),
+            CborValue::Integer(100),
+        ])]))
+    );
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATGEOALT),
+        Some(&ints(&[10, 5]))
+    );
+
+    // Neither coordinate fits a shorter float, so both stay float64
+    let reencoded = Hex::encode_to_string(reencoded_payload(&token)).unwrap();
+    assert!(reencoded.contains("fb4042e32fec56d5d0fbc05e9ad77318fc50"));
+}
+
+const TOKEN_HMAC_MINIMAL_HEX: &str = "d18448a201051063434154a0583fa301781868747470733a2f2f6175\
+    74682e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f6d041a\
+    65554280582016ca16a2d4e2476528ae858d91b00f257a507fe57284bfb13d7d6ca1f065e230";
+
+#[test]
+fn test_draft02_token_hmac_minimal() {
+    // token_hmac_minimal (Appendix A.3): MAC verifies with the A.1 key
+    let token = decode_draft_vector(TOKEN_HMAC_MINIMAL_HEX);
+    assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert_eq!(token.expiration(), Some(1_700_086_400));
+    // Re-encoding keeps the signed bytes (to_bytes adds the CWT tag)
+    let mut expected = vec![0xd8, 0x3d];
+    expected.extend(hex(TOKEN_HMAC_MINIMAL_HEX));
+    assert_eq!(token.to_bytes().unwrap(), expected);
+}
+
+const DPOP_JWK_BINDING_HEX: &str = "d18448a201051063434154a05852a401781868747470733a2f2f6175\
+    74682e6578616d706c652e636f6d041a6555428008a119014358200cebf1bc9880748a95588905b79843b42ba7\
+    5cb174055e3e246bf87fe00b4a6d190141a200183c01015820cef11ccef3533e37884638bbff1e08cbcf3d6846\
+    afcc0257bf2530416b076242";
+const DPOP_NO_JTI_HEX: &str = "d18448a201051063434154a05853a401781868747470733a2f2f617574682e\
+    6578616d706c652e636f6d041a6555428008a119014358203c82dfd6358ba804bd90879c34e743bbe13aeab798\
+    0664944f37a0ec0063fe95190141a20019012c01005820ecb7a5b5667b95f20c673417718eac9f5d997fd42748\
+    5942a61048cdd8c50e0c";
+const DPOP_ES256_REAL_BINDING_HEX: &str = "d28448a201261063434154a0586da501781868747470733a2f\
+    2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f\
+    6d041a6555428008a119014358200cebf1bc9880748a95588905b79843b42ba75cb174055e3e246bf87fe00b4a\
+    6d190141a10018785840cdb69dc3db876b1d05a8f808e5286a861026fc8b58b9a9aa97f23bdf0253ff56357f91\
+    29ee9b09667701357c8d700721b3029928d4fe573d56a88744dce04f82";
+
+#[test]
+fn test_moqt_draft02_dpop_vectors_require_proof() {
+    // Appendix A.4: each token carries cnf (jkt, key 323) and catdpop
+    let jkt = hex("0cebf1bc9880748a95588905b79843b42ba75cb174055e3e246bf87fe00b4a6d");
+    let no_jti_jkt = hex("3c82dfd6358ba804bd90879c34e743bbe13aeab7980664944f37a0ec0063fe95");
+
+    // jkt is the RFC 7638 thumbprint of the A.1 key; dpop_no_jti's is
+    // SHA-256('test-public-key-material')
+    let jwk = format!(
+        r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
+        Base64UrlSafeNoPadding::encode_to_string(hex(DRAFT_ES256_X)).unwrap(),
+        Base64UrlSafeNoPadding::encode_to_string(hex(DRAFT_ES256_Y)).unwrap(),
+    );
+    assert_eq!(sha256(jwk.as_bytes()).as_slice(), jkt.as_slice());
+    assert_eq!(
+        sha256(b"test-public-key-material").as_slice(),
+        no_jti_jkt.as_slice()
+    );
+
+    let es256 = Token::from_bytes(&hex(DPOP_ES256_REAL_BINDING_HEX)).unwrap();
+    es256
+        .verify_with_key(VerifyingKey::Es256(&draft_es256_spki()))
+        .expect("dpop_es256_real_binding signature verifies");
+
+    let vectors = [
+        (
+            "dpop_jwk_binding",
+            decode_draft_vector(DPOP_JWK_BINDING_HEX),
+            jkt.clone(),
+            map(vec![
+                (0, CborValue::Integer(60)),
+                (1, CborValue::Integer(1)),
+            ]),
+        ),
+        (
+            "dpop_no_jti",
+            decode_draft_vector(DPOP_NO_JTI_HEX),
+            no_jti_jkt,
+            map(vec![
+                (0, CborValue::Integer(300)),
+                (1, CborValue::Integer(0)),
+            ]),
+        ),
+        (
+            "dpop_es256_real_binding",
+            es256,
+            jkt,
+            map(vec![(0, CborValue::Integer(120))]),
+        ),
+    ];
+
+    for (id, token, cnf_jkt, catdpop) in vectors {
+        assert_eq!(
+            token.get_custom_claim(cwt_keys::CNF),
+            Some(&map(vec![(323, CborValue::Bytes(cnf_jkt))])),
+            "{id}"
+        );
+        assert_eq!(
+            token.get_custom_claim(cat_keys::CATDPOP),
+            Some(&catdpop),
+            "{id}"
+        );
+
+        // exp (1700086400) is past, so it isn't checked here
+        let at = || {
+            VerificationOptions::new()
+                .verify_exp(false)
+                .verify_moqt(true)
+                .moqt_request(MoqtRequest::session(Setup))
+        };
+        assert!(
+            matches!(token.verify_claims(&at()), Err(Error::MoqtDpopRequired(_))),
+            "{id}"
+        );
+        // With a verified proof the token is still denied: it has no moqt
+        // claim
+        assert!(
+            matches!(
+                token.verify_claims(&at().moqt_dpop_verified(true)),
+                Err(Error::MoqtNotAuthorized(_))
+            ),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn test_draft02_es256_vector_signature_is_reproducible() {
+    // dpop_es256_real_binding (Appendix A.4) is signed with deterministic
+    // RFC 6979 ECDSA and has a low s, so signing the same protected header
+    // and claims with the A.1 private key reproduces it byte for byte.
+    // TokenBuilder can't set the header's typ (16: "CAT"), so the token is
+    // assembled with Token::new and signed with the ES256 primitive that
+    // TokenBuilder::sign uses.
+    let mut header = Header::new().with_algorithm(Algorithm::Es256);
+    header.protected.insert(16, text("CAT"));
+
+    let mut claims = Claims::new().with_registered_claims(
+        RegisteredClaims::new()
+            .with_issuer("https://auth.example.com")
+            .with_expiration(1_700_086_400),
+    );
+    // aud is an array here, which RegisteredClaims can't hold yet
+    claims
+        .custom
+        .insert(cwt_keys::AUD, arr(vec![text("https://relay.example.com")]));
+    claims.custom.insert(
+        cwt_keys::CNF,
+        map(vec![(
+            323,
+            CborValue::Bytes(hex(
+                "0cebf1bc9880748a95588905b79843b42ba75cb174055e3e246bf87fe00b4a6d",
+            )),
+        )]),
+    );
+    claims
+        .custom
+        .insert(cat_keys::CATDPOP, map(vec![(0, CborValue::Integer(120))]));
+
+    let unsigned = Token::new(header.clone(), claims.clone(), Vec::new());
+    let mut input = Vec::new();
+    minicbor::Encoder::new(&mut input)
+        .array(4)
+        .and_then(|e| e.str("Signature1"))
+        .and_then(|e| e.bytes(&hex("a201261063434154")))
+        .and_then(|e| e.bytes(&[]))
+        .and_then(|e| e.bytes(&unsigned.get_payload_bytes().unwrap()))
+        .unwrap();
+    let signature = crate::utils::compute_es256(&draft_es256_pkcs8(), &input).unwrap();
+
+    let mut expected = vec![0xd8, 0x3d]; // to_bytes adds the CWT tag
+    expected.extend(hex(DPOP_ES256_REAL_BINDING_HEX));
+    assert_eq!(
+        Token::new(header, claims, signature).to_bytes().unwrap(),
+        expected
+    );
+}
+
+// Appendix A.7 tokens, decoded from their base64url "token" values
+const VALID_BASIC_HEX: &str = "d18448a201051063434154a05845a401781868747470733a2f2f617574682e\
+    6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f6d041a655542\
+    80051a6553f1005820fdf4bdf10d865c1a2ccb998cc3de6178f3f105aea820e5cb34ad190550e3fc62";
+const INVALID_EXPIRED_HEX: &str = "d18448a201051063434154a05822a201781868747470733a2f2f617574\
+    682e6578616d706c652e636f6d041a5f5e10005820cd227503436aac1e8f25f068f4b736f51c8608a4185e55b5\
+    6822d813ed46ba68";
+const INVALID_NOT_YET_VALID_HEX: &str = "d18448a201051063434154a05828a301781868747470733a2f2f\
+    617574682e6578616d706c652e636f6d041a65569400051a6555428058202b444a6a507d4a888acccdebf278ba\
+    fab7fcbe2faa2179a246514f61c216116e";
+const INVALID_WRONG_ISSUER_HEX: &str = "d18448a201051063434154a0583fa301781868747470733a2f2f65\
+    76696c2e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f6d04\
+    1a655542805820e990b5b8c03310a708394c6c7885f97665375495e904aa91959382eb6d0a9682";
+const INVALID_WRONG_AUDIENCE_HEX: &str = "d18448a201051063434154a05845a301781868747470733a2f2f\
+    617574682e6578616d706c652e636f6d0381781f68747470733a2f2f6f746865722d72656c61792e6578616d70\
+    6c652e636f6d041a655542805820e78224924d02468d1c106439d7121555ca34d8f40fc19d1a42e63ab888076a\
+    57";
+const INVALID_TAMPERED_SIGNATURE_HEX: &str = "d18448a201051063434154a0583fa301781868747470733a\
+    2f2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e63\
+    6f6d041a655542805820e9ca16a2d4e2476528ae858d91b00f257a507fe57284bfb13d7d6ca1f065e230";
+/// Also the invalid_algorithm_mismatch token
+const INVALID_WRONG_KEY_HEX: &str = "d18448a201051063434154a05822a201781868747470733a2f2f6175\
+    74682e6578616d706c652e636f6d041a655542805820aa0f64d40768ce11a942ea4b5ada9b51eefc7a7e567423\
+    d2f4455dcc09b67e03";
+
+#[test]
+fn test_draft02_validation_vector_macs_verify() {
+    // Appendix A.7: every token except invalid_tampered_signature carries a
+    // valid MAC under the A.1 key (decode_draft_vector checks it)
+    for cose_hex in [
+        VALID_BASIC_HEX,
+        INVALID_EXPIRED_HEX,
+        INVALID_NOT_YET_VALID_HEX,
+        INVALID_WRONG_ISSUER_HEX,
+        INVALID_WRONG_AUDIENCE_HEX,
+        INVALID_WRONG_KEY_HEX,
+    ] {
+        let token = decode_draft_vector(cose_hex);
+        assert!(token.issuer().is_some());
+    }
+}
+
+#[test]
+fn test_draft02_invalid_expired() {
+    // invalid_expired (Appendix A.7): exp 1600000000
+    let token = decode_draft_vector(INVALID_EXPIRED_HEX);
+    assert!(matches!(
+        token.verify_claims(&VerificationOptions::new()),
+        Err(Error::Expired)
+    ));
+}
+
+#[test]
+fn test_draft02_invalid_wrong_issuer() {
+    // invalid_wrong_issuer (Appendix A.7): iss https://evil.example.com. The
+    // vector's exp is past, so it isn't checked here.
+    let options = VerificationOptions::new()
+        .verify_exp(false)
+        .expected_issuer("https://auth.example.com");
+    assert!(matches!(
+        decode_draft_vector(INVALID_WRONG_ISSUER_HEX).verify_claims(&options),
+        Err(Error::InvalidIssuer)
+    ));
+    // The same token from the expected issuer passes
+    assert!(decode_draft_vector(TOKEN_HMAC_MINIMAL_HEX)
+        .verify_claims(&options)
+        .is_ok());
+}
+
+#[test]
+fn test_draft02_invalid_tampered_signature() {
+    // invalid_tampered_signature (Appendix A.7): token_hmac_minimal with the
+    // first tag byte flipped
+    let token = Token::from_bytes(&hex(INVALID_TAMPERED_SIGNATURE_HEX)).unwrap();
+    assert!(matches!(
+        token.verify_with_key(VerifyingKey::HmacSha256(&draft_hmac_key())),
+        Err(Error::SignatureVerification)
+    ));
+}
+
+#[test]
+fn test_draft02_invalid_wrong_key() {
+    // invalid_wrong_key (Appendix A.7): verified with 32 bytes of 0xff
+    let token = Token::from_bytes(&hex(INVALID_WRONG_KEY_HEX)).unwrap();
+    assert!(matches!(
+        token.verify_with_key(VerifyingKey::HmacSha256(&[0xff; 32])),
+        Err(Error::SignatureVerification)
+    ));
+    assert!(token
+        .verify_with_key(VerifyingKey::HmacSha256(&draft_hmac_key()))
+        .is_ok());
+}
+
+#[test]
+fn test_draft02_invalid_algorithm_mismatch() {
+    // invalid_algorithm_mismatch (Appendix A.7): a COSE_Mac0 token checked by
+    // an ES256 verifier. The vector names the error "InvalidTokenFormat";
+    // this library rejects the alg/key mismatch before any cryptography, as
+    // InvalidAlgorithm.
+    let token = Token::from_bytes(&hex(INVALID_WRONG_KEY_HEX)).unwrap();
+    assert!(matches!(
+        token.verify_with_key(VerifyingKey::Es256(&draft_es256_spki())),
+        Err(Error::InvalidAlgorithm(_))
+    ));
 }
