@@ -34,8 +34,6 @@ Add this to your `Cargo.toml`:
 common-access-token = "0.4"
 ```
 
-The examples below target 0.4.0, which is not yet published to crates.io. Until then, depend on this repository via git.
-
 ## Usage
 
 ### Creating a token
