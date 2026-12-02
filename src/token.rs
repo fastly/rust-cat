@@ -1852,7 +1852,13 @@ fn decode_map_direct(dec: &mut Decoder<'_>) -> Result<HeaderMap, Error> {
             )));
         };
 
-        map.insert(key, value);
+        // A map with duplicate keys is not valid CBOR (RFC 8949 §5.6), and
+        // COSE header labels must be unique (RFC 9052 §3). Keeping the last
+        // value would let a parser that keeps the first one read a different
+        // claim set (another `exp` or `alg`) from the same signed bytes.
+        if map.insert(key, value).is_some() {
+            return Err(Error::InvalidFormat(format!("duplicate map key {key}")));
+        }
     }
 
     Ok(map)

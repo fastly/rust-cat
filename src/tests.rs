@@ -753,6 +753,43 @@ fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u
 }
 
 #[test]
+fn test_duplicate_map_keys_are_rejected() {
+    let key = b"duplicate-key-test";
+    let rejected = |bytes: &[u8]| {
+        matches!(
+            Token::from_bytes(bytes),
+            Err(crate::error::Error::InvalidFormat(_))
+        )
+    };
+    let hs256 = [0xa1, 0x01, 0x05];
+
+    // {4: 1, 4: 4000000000}: which exp applies would depend on the parser
+    let payload = [0xa2, 0x04, 0x01, 0x04, 0x1a, 0xee, 0x6b, 0x28, 0x00];
+    assert!(rejected(&build_mac0_token_bytes(&hs256, &payload, key)));
+
+    // Protected header {1: 5, 1: -7}
+    let protected = [0xa2, 0x01, 0x05, 0x01, 0x26];
+    assert!(rejected(&build_mac0_token_bytes(&protected, &[0xa0], key)));
+
+    // A duplicate inside a nested claim map: {900: {1: 1, 1: 2}}
+    let nested = [0xa1, 0x19, 0x03, 0x84, 0xa2, 0x01, 0x01, 0x01, 0x02];
+    assert!(rejected(&build_mac0_token_bytes(&hs256, &nested, key)));
+
+    // Unprotected header {4: h'61', 4: h'62'}; the MAC doesn't cover it
+    let mut token = build_mac0_token_bytes(&hs256, &[0xa0], key);
+    let at = token.iter().position(|&b| b == 0xa0).unwrap();
+    token.splice(at..=at, [0xa2, 0x04, 0x41, 0x61, 0x04, 0x41, 0x62]);
+    assert!(rejected(&token));
+
+    // Distinct keys still decode and verify
+    let ok = [0xa2, 0x04, 0x1a, 0xee, 0x6b, 0x28, 0x00, 0x01, 0x61, 0x78];
+    let token = Token::from_bytes(&build_mac0_token_bytes(&hs256, &ok, key)).unwrap();
+    token
+        .verify_with_key(VerifyingKey::HmacSha256(key))
+        .expect("distinct keys verify");
+}
+
+#[test]
 fn test_aud_as_array_verifies_and_roundtrips() {
     // A spec-valid CWT whose `aud` (key 3) is a CBOR array of audiences — a
     // shape `RegisteredClaims.aud: Option<String>` cannot represent, so the
