@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Token::from_bytes` rejects malformed registered claims (RFC 8392 §3.1) with
+  the new `Error::InvalidRegisteredClaim`, instead of silently dropping them.
+  Previously a negative `exp` was cast to a far-future time, so the token never
+  expired, and an `iss`, `sub` or `aud` of the wrong type was dropped, so it
+  passed `expected_issuer` / `expected_audience` unless the claim was required.
+  NumericDates (`exp`, `nbf`, `iat`) must be integers. A negative NumericDate,
+  which CTA-5007-B allows, is before the epoch and clamps to 0.
+- **BREAKING:** `cti` must be a byte string (RFC 8392 §3.1.7). A text `cti`,
+  previously tolerated, is now rejected with `Error::InvalidRegisteredClaim`.
+- An array-valued `aud` is now checked: `expected_audience` must match one of
+  its entries, so an empty array matches nothing. Previously such tokens passed
+  any expected audience. Use the new `Token::audiences()` to read all entries.
+- **BREAKING:** `TokenBuilder::sign` reads the claims back from the payload it
+  signs, as `Token::from_bytes` would. A `custom_cbor` entry for a registered
+  claim key now takes precedence in the built token too, as it already did in
+  the signed payload, so the built token and the decoded token agree.
+  Previously the built token kept the typed value, e.g. a text `aud` that the
+  signed array `aud` did not contain. `sign` returns
+  `Error::InvalidRegisteredClaim` for a malformed registered claim set with
+  `custom_cbor`, instead of signing a token that `from_bytes` rejects.
+- `RegisteredClaims::to_map` encodes a NumericDate above `i64::MAX` as
+  `i64::MAX` instead of wrapping it to a negative integer, which would decode
+  as before the epoch. `with_not_before(u64::MAX)` stays not yet valid, and
+  `with_expiration(u64::MAX)` never expires. A signed token reports the
+  saturated value.
+- `RegisteredClaims::from_map` no longer casts a negative NumericDate to a
+  far-future time; it clamps it to 0. The new
+  `RegisteredClaims::try_from_map` and `Claims::try_from_map` are the strict
+  variants.
+
 ## [0.4.2] - 2026-12-02
 
 ### Added
