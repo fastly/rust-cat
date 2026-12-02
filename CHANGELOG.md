@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Unsigned integers above `i64::MAX` are rejected with `Error::InvalidFormat`
     instead of wrapping to negative values (an `alg` of `2^64 - 7` read as
     ES256).
+- `Token::from_bytes` rejects CBOR maps with duplicate keys, in the protected
+  and unprotected headers, the claims and nested claim values, with
+  `Error::InvalidFormat`. RFC 8949 §5.6 makes such maps invalid and RFC 9052 §3
+  requires unique header labels. Previously the last value won, so a parser
+  that keeps the first one could read a different `exp` or `alg` from the same
+  signed bytes.
 
 ## [0.4.1] - 2026-12-02
 
