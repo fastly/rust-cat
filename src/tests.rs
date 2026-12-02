@@ -733,7 +733,7 @@ fn push_text(buf: &mut Vec<u8>, s: &str) {
 
 /// Hand-build a tagged COSE_Mac0 (CWT) token from raw protected/payload bstr
 /// contents, MACed with HMAC-SHA256 over the `MAC_structure` using `key`.
-fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u8> {
+pub(crate) fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u8> {
     // MAC_structure = ["MAC0", protected : bstr, external_aad : bstr(empty), payload : bstr]
     let mut mac_structure = vec![0x84]; // array(4)
     push_text(&mut mac_structure, "MAC0");

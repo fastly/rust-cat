@@ -25,7 +25,8 @@ pub struct Token {
     pub claims: Claims,
     /// Token signature
     pub signature: Vec<u8>,
-    /// Original payload bytes (for verification)
+    /// Original payload bytes (for verification): as decoded by `from_bytes`,
+    /// or as signed by `TokenBuilder::sign`
     original_payload_bytes: Option<Vec<u8>>,
     /// Original protected header bytes (for verification)
     ///
@@ -34,9 +35,10 @@ pub struct Token {
     /// lets verification reproduce the signed input even when the producer's
     /// CBOR encoding (map ordering, integer width, etc.) differs from ours.
     original_protected_bytes: Option<Vec<u8>>,
-    /// Baseline claims projection captured at decode time (for mutation detection)
+    /// Baseline claims projection captured at decode (or sign) time (for
+    /// mutation detection)
     ///
-    /// This is `Claims::from_map(decoded).to_map()` — the round-tripped
+    /// This is `Claims::try_from_map(decoded).to_map()` — the round-tripped
     /// projection of the payload as it was when decoded. We reuse the producer's
     /// exact `original_payload_bytes` only when the *current* claims project to
     /// this same baseline; a difference means the public `claims` field was
@@ -46,7 +48,7 @@ pub struct Token {
     /// encoded as a CBOR array): both sides drop the same information, so an
     /// unmutated token still matches and keeps its byte-faithful signed bytes.
     baseline_payload_projection: Option<ClaimsMap>,
-    /// Audiences of an array-valued `aud` claim, as decoded. A single text
+    /// Audiences of an array-valued `aud` claim, as decoded or signed. A single text
     /// `aud` is held in `claims.registered.aud` instead.
     audience_list: Option<Vec<String>>,
 }
@@ -1592,27 +1594,41 @@ impl TokenBuilder {
     /// - **HmacSha256**: the raw symmetric MAC key bytes.
     /// - **Es256**: a PKCS#8 DER-encoded P-256 private key.
     /// - **Ps256**: a PKCS#8 DER-encoded RSA private key.
+    ///
+    /// The claims are encoded once, and the returned token reads them back
+    /// from that encoding exactly as [`Token::from_bytes`] would, so a
+    /// `custom_cbor` entry for a registered claim key takes precedence over
+    /// the typed setter. Returns [`Error::InvalidRegisteredClaim`] if a
+    /// registered claim set through `custom_cbor` has the wrong type (see
+    /// [`RegisteredClaims::try_from_map`]).
     pub fn sign(self, key: &[u8]) -> Result<Token, Error> {
         // Ensure we have an algorithm
         let alg = self.header.algorithm().ok_or_else(|| {
             Error::InvalidFormat("Missing algorithm in protected header".to_string())
         })?;
 
-        // An array-valued aud set through `custom_cbor` is checked by
-        // `verify_claims` like a decoded one. A malformed array (which
-        // `from_bytes` would reject) matches no audience.
-        let audience_list =
-            crate::claims::audience_list(&self.claims.to_map()).unwrap_or(Some(Vec::new()));
+        // Read the claims back from the exact map being signed, as
+        // `from_bytes` would, so the built token's view (`audiences()`,
+        // `expiration()`, `verify_claims`) matches what a verifier decodes. A
+        // `custom_cbor` entry overrides a registered claim with the same key,
+        // and a malformed registered claim, which `from_bytes` would reject,
+        // fails here instead of being signed.
+        let map = self.claims.to_map();
+        let claims = Claims::try_from_map(&map)?;
+        let audience_list = crate::claims::audience_list(&map)?;
+        let payload_bytes = encode_map(&map)?;
+        let baseline_payload_projection = claims.to_map();
 
-        // Create token without signature
+        // Create token without signature. The payload is the encoded map
+        // above, reused while the claims are unmutated, as for a decoded token.
         let token = Token {
             header: self.header,
-            claims: self.claims,
+            claims,
             signature: Vec::new(),
-            original_payload_bytes: None,
+            original_payload_bytes: Some(payload_bytes),
             original_protected_bytes: None,
-            baseline_payload_projection: None,
-            audience_list: None,
+            baseline_payload_projection: Some(baseline_payload_projection),
+            audience_list,
         };
 
         // Compute signature input based on algorithm.
@@ -1641,15 +1657,7 @@ impl TokenBuilder {
         };
 
         // Create final token with signature
-        Ok(Token {
-            header: token.header,
-            claims: token.claims,
-            signature,
-            original_payload_bytes: None,
-            original_protected_bytes: None,
-            baseline_payload_projection: None,
-            audience_list,
-        })
+        Ok(Token { signature, ..token })
     }
 }
 
@@ -1678,7 +1686,7 @@ fn protected_matches(bytes: &[u8], protected: &HeaderMap) -> bool {
 /// CBOR tag for a CWT (RFC 8392 §6)
 const CWT_TAG: u64 = 61;
 
-fn encode_map(map: &HeaderMap) -> Result<Vec<u8>, Error> {
+pub(crate) fn encode_map(map: &HeaderMap) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
     let mut enc = Encoder::new(&mut buf);
 

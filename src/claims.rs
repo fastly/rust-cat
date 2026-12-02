@@ -372,15 +372,15 @@ impl RegisteredClaims {
         }
 
         if let Some(exp) = self.exp {
-            map.insert(keys::EXP, CborValue::Integer(exp as i64));
+            map.insert(keys::EXP, encode_numeric_date(exp));
         }
 
         if let Some(nbf) = self.nbf {
-            map.insert(keys::NBF, CborValue::Integer(nbf as i64));
+            map.insert(keys::NBF, encode_numeric_date(nbf));
         }
 
         if let Some(iat) = self.iat {
-            map.insert(keys::IAT, CborValue::Integer(iat as i64));
+            map.insert(keys::IAT, encode_numeric_date(iat));
         }
 
         if let Some(cti) = &self.cti {
@@ -823,6 +823,15 @@ fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Er
     }
 }
 
+/// Encode a NumericDate as a CBOR integer. `CborValue::Integer` is an `i64`,
+/// so a date above `i64::MAX` saturates rather than wrapping to a negative
+/// value, which a decoder would read as before the epoch (an `nbf` of
+/// `u64::MAX` would become valid at once). `i64::MAX` seconds is about 2.9e11
+/// years, so the meaning is kept.
+fn encode_numeric_date(value: u64) -> CborValue {
+    CborValue::Integer(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
 /// CTA-5007-B §4.5 allows negative NumericDates. Every check compares against
 /// the current time, which is never before the epoch, so a negative value
 /// behaves exactly like 0.
@@ -853,15 +862,21 @@ mod strict_decoding_tests {
 
     const KEY: &[u8] = b"strict-claims-key";
 
-    /// Sign a token whose registered claim `key` carries `value` verbatim.
+    /// MAC a token whose registered claim `key` carries `value` verbatim.
+    ///
+    /// Encoded by hand rather than with `TokenBuilder`, whose `sign` rejects
+    /// a malformed registered claim.
     fn token_bytes_with(key: i32, value: CborValue) -> Vec<u8> {
-        TokenBuilder::new()
-            .algorithm(Algorithm::HmacSha256)
-            .custom_cbor(key, value)
-            .sign(KEY)
-            .unwrap()
-            .to_bytes()
-            .unwrap()
+        let mut map = super::ClaimsMap::new();
+        map.insert(key, value);
+        let payload = crate::token::encode_map(&map).unwrap();
+        // Protected header { 1 (alg): 5 (HS256) }
+        crate::tests::build_mac0_token_bytes(&[0xa1, 0x01, 0x05], &payload, KEY)
+    }
+
+    /// Round-trip a built token through its wire encoding.
+    fn decode(token: &Token) -> Token {
+        Token::from_bytes(&token.to_bytes().unwrap()).unwrap()
     }
 
     fn rejects(key: i32, value: CborValue) -> bool {
@@ -994,5 +1009,127 @@ mod strict_decoding_tests {
             |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
         assert!(check("relay-a").is_ok());
         assert!(matches!(check("relay-c"), Err(Error::InvalidAudience)));
+    }
+
+    #[test]
+    fn test_numeric_dates_above_i64_max_saturate_on_encode() {
+        // A u64 date used to be cast to a negative i64, which decodes as
+        // before the epoch: nbf = u64::MAX became valid at once
+        let sign = |claims: super::RegisteredClaims| {
+            TokenBuilder::new()
+                .algorithm(Algorithm::HmacSha256)
+                .registered_claims(claims)
+                .sign(KEY)
+                .unwrap()
+        };
+        let opts = VerificationOptions::new();
+
+        let built = sign(super::RegisteredClaims::new().with_not_before(u64::MAX));
+        assert_eq!(built.not_before(), Some(i64::MAX as u64));
+        assert!(matches!(
+            built.verify_claims(&opts),
+            Err(Error::NotYetValid)
+        ));
+        let decoded = decode(&built);
+        assert_eq!(decoded.not_before(), Some(i64::MAX as u64));
+        assert!(matches!(
+            decoded.verify_claims(&opts),
+            Err(Error::NotYetValid)
+        ));
+
+        // exp = u64::MAX ("never expires") must not become expired
+        let built = sign(super::RegisteredClaims::new().with_expiration(u64::MAX));
+        assert!(built.verify_claims(&opts).is_ok());
+        let decoded = decode(&built);
+        assert_eq!(decoded.expiration(), Some(i64::MAX as u64));
+        assert!(decoded.verify_claims(&opts).is_ok());
+
+        let built = sign(super::RegisteredClaims::new().with_issued_at(u64::MAX));
+        assert_eq!(decode(&built).issued_at(), Some(i64::MAX as u64));
+    }
+
+    #[test]
+    fn test_custom_array_aud_overrides_registered_aud_on_built_token() {
+        // `custom_cbor` wins over the typed setter in the signed payload, so
+        // the built token must see the array aud too, not the text one
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(super::RegisteredClaims::new().with_audience("x"))
+            .custom_cbor(
+                keys::AUD,
+                CborValue::Array(vec![CborValue::Text("a".into())]),
+            )
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.audience(), None);
+            assert_eq!(token.audiences(), vec!["a"]);
+            let check =
+                |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
+            assert!(check("a").is_ok());
+            assert!(matches!(check("x"), Err(Error::InvalidAudience)));
+        }
+        assert!(built
+            .verify_with_key(crate::VerifyingKey::HmacSha256(KEY))
+            .is_ok());
+    }
+
+    #[test]
+    fn test_custom_text_aud_overrides_registered_aud_on_built_token() {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(super::RegisteredClaims::new().with_audience("x"))
+            .custom_cbor(keys::AUD, CborValue::Text("a".into()))
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.audience(), Some("a"));
+            assert_eq!(token.audiences(), vec!["a"]);
+            assert!(matches!(
+                token.verify_claims(&VerificationOptions::new().expected_audience("x")),
+                Err(Error::InvalidAudience)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_custom_negative_exp_on_built_token_is_expired() {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(keys::EXP, CborValue::Integer(-1))
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.expiration(), Some(0));
+            assert!(matches!(
+                token.verify_claims(&VerificationOptions::new()),
+                Err(Error::Expired)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_sign_rejects_malformed_registered_claims() {
+        let sign = |key, value| {
+            TokenBuilder::new()
+                .algorithm(Algorithm::HmacSha256)
+                .custom_cbor(key, value)
+                .sign(KEY)
+        };
+        assert!(matches!(
+            sign(
+                keys::AUD,
+                CborValue::Array(vec![CborValue::Text("ok".into()), CborValue::Integer(1)])
+            ),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
+        assert!(matches!(
+            sign(keys::CTI, CborValue::Text("id".into())),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
+        assert!(matches!(
+            sign(keys::EXP, CborValue::Text("2000000000".into())),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
     }
 }
