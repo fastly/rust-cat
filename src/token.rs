@@ -1243,7 +1243,11 @@ impl Token {
 }
 
 /// Options for token verification
-#[derive(Debug, Clone, Default)]
+///
+/// [`VerificationOptions::new`] and [`Default`] give the same options: `exp`
+/// and `nbf` are checked when present, and every other check is off until
+/// enabled.
+#[derive(Debug, Clone)]
 pub struct VerificationOptions {
     /// Verify expiration claim
     pub verify_exp: bool,
@@ -1285,8 +1289,17 @@ pub struct VerificationOptions {
     pub fingerprint_value: Option<String>,
 }
 
+impl Default for VerificationOptions {
+    /// Same as [`VerificationOptions::new`], so struct literals ending in
+    /// `..Default::default()` keep the `exp` and `nbf` checks.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VerificationOptions {
-    /// Create new default verification options
+    /// Create new default verification options: `exp` and `nbf` are checked
+    /// when present, and every other check is off
     pub fn new() -> Self {
         Self {
             verify_exp: true,

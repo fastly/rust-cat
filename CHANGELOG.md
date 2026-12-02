@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   far-future time; it clamps it to 0. The new
   `RegisteredClaims::try_from_map` and `Claims::try_from_map` are the strict
   variants.
+- **BREAKING:** `VerificationOptions::default()` now matches
+  `VerificationOptions::new()`, so it checks `exp` and `nbf`. The derived
+  `Default` left both checks off, so a struct literal ending in
+  `..Default::default()` silently accepted expired and not-yet-valid tokens.
+  To turn the checks off, set `verify_exp` and `verify_nbf` to `false`
+  explicitly.
 
 ## [0.4.2] - 2026-12-02
 
