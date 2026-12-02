@@ -148,6 +148,9 @@ fn test_catnip_create_encodings() {
         // Host bits are cleared
         ("10.1.2.3/8", "d8348208410a"),
         ("192.0.2.0/24", "d834821818 43c00002"),
+        // Only trailing zero bytes are trimmed
+        ("10.0.1.0/24", "d834821818 430a0001"),
+        ("10.0.0.0/32", "d834821820 410a"),
         ("0.0.0.0/0", "d834820040"),
         ("2001:db8::1", "d8365020010db8000000000000000000000001"),
         ("2001:db8::/32", "d83682182044 20010db8"),
@@ -227,6 +230,33 @@ fn test_catnip_rejects_invalid_input() {
                 CborValue::Array(vec![
                     CborValue::Integer(8),
                     CborValue::Bytes(vec![10, 0, 0, 0, 0]),
+                ]),
+            ),
+        ),
+        (
+            "IPv4 prefix address with a trailing zero byte",
+            tag(
+                52,
+                CborValue::Array(vec![
+                    CborValue::Integer(8),
+                    CborValue::Bytes(vec![10, 0, 0, 0]),
+                ]),
+            ),
+        ),
+        (
+            "IPv4 /0 prefix address of a single zero byte",
+            tag(
+                52,
+                CborValue::Array(vec![CborValue::Integer(0), CborValue::Bytes(vec![0])]),
+            ),
+        ),
+        (
+            "IPv6 prefix address with a trailing zero byte",
+            tag(
+                54,
+                CborValue::Array(vec![
+                    CborValue::Integer(32),
+                    CborValue::Bytes(vec![0x20, 0x01, 0x0d, 0xb8, 0x00]),
                 ]),
             ),
         ),

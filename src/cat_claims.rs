@@ -610,7 +610,9 @@ pub mod catnip {
         ///
         /// The RFC 9164 interface form (`[address, prefix-length]`, with the
         /// address first) is rejected, because it isn't a network identifier.
-        /// So are prefixes with host bits set.
+        /// So are prefixes with host bits set, and prefixes whose address
+        /// bytes end in a zero byte, which RFC 9164 §4.3 requires decoders to
+        /// reject.
         pub fn from_cbor(value: &CborValue) -> Result<Self, Error> {
             let invalid =
                 |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
@@ -646,6 +648,11 @@ pub mod catnip {
                                     .ok_or_else(|| invalid("prefix length out of range"))?;
                                 if b.len() > size {
                                     return Err(invalid("prefix address too long"));
+                                }
+                                // RFC 9164 §4.3: trailing zero bytes must be
+                                // omitted, so `52([8, h'0a000000'])` is invalid
+                                if b.last() == Some(&0) {
+                                    return Err(invalid("prefix address ends in a zero byte"));
                                 }
                                 let mut bytes = b.clone();
                                 bytes.resize(size, 0);
