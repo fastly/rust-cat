@@ -51,9 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   To turn the checks off, set `verify_exp` and `verify_nbf` to `false`
   explicitly.
 - **BREAKING:** `VerificationOptions` has a new public field (`now`), so struct
-  literals must use `..VerificationOptions::new()` or the builder methods.
-  Avoid `..Default::default()`: the derived `Default` turns off the `exp` and
-  `nbf` checks, which `new()` turns on.
+  literals must end in `..VerificationOptions::new()` or `..Default::default()`
+  (which now match), or use the builder methods.
 
 ## [0.4.2] - 2026-12-02
 
