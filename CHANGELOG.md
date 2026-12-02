@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-02
+
 ### Added
 
 - Checked `VerifyingKey` constructors that validate key material up front:
@@ -170,7 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.4.1...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.4.2...HEAD
+[0.4.2]: https://github.com/fastly/rust-cat/compare/0.4.1...0.4.2
 [0.4.1]: https://github.com/fastly/rust-cat/compare/0.2.7...0.4.1
 [0.2.7]: https://github.com/fastly/rust-cat/compare/0.2.6...0.2.7
 [0.2.6]: https://github.com/fastly/rust-cat/releases/tag/0.2.6
