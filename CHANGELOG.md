@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Checked `VerifyingKey` constructors that validate key material up front:
+  `VerifyingKey::es256_spki` and `VerifyingKey::ps256_spki` parse the SPKI DER
+  key, and the PS256 one enforces the 2048-bit minimum.
+  `VerifyingKey::hmac_sha256` requires at least 32 bytes (RFC 7518 §3.2). They
+  return `Error::InvalidKey`. The enum variants remain available unchecked.
+
 ### Changed
 
 - PS256 signing and verification now set the RFC 8230 §2 salt length
