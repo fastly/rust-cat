@@ -1673,7 +1673,8 @@ const UNDERSTOOD_HEADER_PARAMETERS: [i32; 2] = [labels::ALG, labels::KID];
 
 /// Enforce COSE `crit` (RFC 9052 §3.1): it may only appear in the protected
 /// header, must be a non-empty array of labels, and every label it lists must
-/// be one this library understands. Unknown critical parameters are rejected.
+/// be one this library understands and present in the protected header.
+/// Unknown or unprotected critical parameters are rejected.
 fn check_critical_headers(header: &Header) -> Result<(), Error> {
     if header.unprotected.contains_key(&labels::CRIT) {
         return Err(Error::UnsupportedCriticalHeader(
@@ -1692,7 +1693,15 @@ fn check_critical_headers(header: &Header) -> Result<(), Error> {
     for label in crit {
         match label {
             CborValue::Integer(l)
-                if i32::try_from(*l).is_ok_and(|l| UNDERSTOOD_HEADER_PARAMETERS.contains(&l)) => {}
+                if i32::try_from(*l).is_ok_and(|l| UNDERSTOOD_HEADER_PARAMETERS.contains(&l)) =>
+            {
+                // The guard checked that `l` fits in an i32
+                if !header.protected.contains_key(&(*l as i32)) {
+                    return Err(Error::UnsupportedCriticalHeader(format!(
+                        "critical header parameter {l} must be in the protected header"
+                    )));
+                }
+            }
             CborValue::Integer(l) => {
                 return Err(Error::UnsupportedCriticalHeader(format!(
                     "header parameter {l} is not understood"
@@ -1711,6 +1720,17 @@ fn check_critical_headers(header: &Header) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Convert a decoded CBOR unsigned integer, rejecting values above
+/// `i64::MAX`. Casting would wrap them onto negative numbers, so an `alg` of
+/// 2^64 - 7 would read as ES256 (-7).
+fn unsigned_to_i64(value: u64) -> Result<i64, Error> {
+    i64::try_from(value).map_err(|_| {
+        Error::InvalidFormat(format!(
+            "unsigned integer {value} exceeds the supported range"
+        ))
+    })
 }
 
 /// Decode a CBOR array
@@ -1733,8 +1753,7 @@ fn decode_array(dec: &mut Decoder<'_>) -> Result<Vec<CborValue>, Error> {
             || datatype == minicbor::data::Type::U64
         {
             // Unsigned integer value
-            let i = dec.u64()? as i64;
-            CborValue::Integer(i)
+            CborValue::Integer(unsigned_to_i64(dec.u64()?)?)
         } else if datatype == minicbor::data::Type::I8
             || datatype == minicbor::data::Type::I16
             || datatype == minicbor::data::Type::I32
@@ -1797,8 +1816,7 @@ fn decode_map_direct(dec: &mut Decoder<'_>) -> Result<HeaderMap, Error> {
             || datatype == minicbor::data::Type::U64
         {
             // Unsigned integer value
-            let i = dec.u64()? as i64;
-            CborValue::Integer(i)
+            CborValue::Integer(unsigned_to_i64(dec.u64()?)?)
         } else if datatype == minicbor::data::Type::I8
             || datatype == minicbor::data::Type::I16
             || datatype == minicbor::data::Type::I32
@@ -1849,12 +1867,16 @@ mod hardening_tests {
 
     /// Build a tagged COSE_Mac0 token, MACed with `KEY`, from raw parts.
     fn mac0(protected: &HeaderMap, unprotected: &HeaderMap, payload: &[u8]) -> Vec<u8> {
-        let protected = encode_map(protected).unwrap();
+        mac0_raw(&encode_map(protected).unwrap(), unprotected, payload)
+    }
+
+    /// Like `mac0`, but with the protected header already encoded
+    fn mac0_raw(protected: &[u8], unprotected: &HeaderMap, payload: &[u8]) -> Vec<u8> {
         let mut input = Vec::new();
         let mut enc = Encoder::new(&mut input);
         enc.array(4).unwrap();
         enc.str("MAC0").unwrap();
-        enc.bytes(&protected).unwrap();
+        enc.bytes(protected).unwrap();
         enc.bytes(&[]).unwrap();
         enc.bytes(payload).unwrap();
         let mac = compute_hmac_sha256(KEY, &input);
@@ -1864,7 +1886,7 @@ mod hardening_tests {
         enc.tag(minicbor::data::Tag::new(61)).unwrap();
         enc.tag(minicbor::data::Tag::new(17)).unwrap();
         enc.array(4).unwrap();
-        enc.bytes(&protected).unwrap();
+        enc.bytes(protected).unwrap();
         encode_map_direct(unprotected, &mut enc).unwrap();
         enc.bytes(payload).unwrap();
         enc.bytes(&mac).unwrap();
@@ -1917,6 +1939,51 @@ mod hardening_tests {
         let token = Token::from_bytes(&bytes).unwrap();
         assert_eq!(token.header.algorithm(), None);
         assert!(verify(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_unsigned_values_above_i64_max_are_rejected() {
+        // {1: 2^64 - 7}: wrapping would alias ES256 (-7)
+        let protected = [
+            0xa1, 0x01, 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf9,
+        ];
+        let bytes = mac0_raw(&protected, &HeaderMap::new(), &empty_payload());
+        assert!(matches!(
+            Token::from_bytes(&bytes),
+            Err(Error::InvalidFormat(_))
+        ));
+        // The same value in the unprotected header and in a claim value
+        let huge = [
+            0xa1, 0x18, 0x63, 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf9,
+        ];
+        let bytes = mac0(&hs256_header(), &HeaderMap::new(), &huge);
+        assert!(matches!(
+            Token::from_bytes(&bytes),
+            Err(Error::InvalidFormat(_))
+        ));
+        // i64::MAX itself still decodes
+        let max = [
+            0xa1, 0x18, 0x63, 0x1b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        assert!(verify(&mac0(&hs256_header(), &HeaderMap::new(), &max)).is_ok());
+    }
+
+    #[test]
+    fn test_critical_parameters_must_be_protected() {
+        let mut protected = hs256_header();
+        protected.insert(
+            labels::CRIT,
+            CborValue::Array(vec![CborValue::Integer(labels::KID as i64)]),
+        );
+        let kid = HeaderMap::from([(labels::KID, CborValue::Bytes(b"key-1".to_vec()))]);
+        let bytes = mac0(&protected, &kid, &empty_payload());
+        assert!(matches!(
+            Token::from_bytes(&bytes),
+            Err(Error::UnsupportedCriticalHeader(_))
+        ));
+
+        protected.extend(kid);
+        assert!(verify(&mac0(&protected, &HeaderMap::new(), &empty_payload())).is_ok());
     }
 
     #[test]
