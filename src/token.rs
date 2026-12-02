@@ -1295,6 +1295,9 @@ pub struct VerificationOptions {
     pub verify_catreplay: bool,
     /// Whether the token has been seen before (for replay protection)
     ///
+    /// Only checked when `verify_catreplay` is set, including under
+    /// `verify_moqt`.
+    ///
     /// For MoQ (draft-ietf-moq-c4m-02 §3), `catreplay` 1 means single
     /// *connection* use. A relay should set this only when the token's `cti`
     /// was already accepted on a different connection. It should not set it

@@ -494,7 +494,8 @@ Notes for validators:
   `Error::MoqtDpopRequired`. The exception is when you have verified the proof
   yourself (draft -02 §4.3) and set `moqt_dpop_verified(true)`.
 - **Replay (`catreplay` 1).** For MoQ, value 1 means single-connection use, and
-  the token must carry `cti` and `exp`. Set `token_seen_before(true)` only when
+  the token must carry `cti` and `exp`. Replay is only enforced with
+  `verify_catreplay(true)`; then set `token_seen_before(true)` only when
   the token's `cti` was already accepted on a *different* connection.
 - **Forwarding upstream.** Forward the raw token bytes you received.
   `to_bytes()` re-encodes the outer COSE structure.

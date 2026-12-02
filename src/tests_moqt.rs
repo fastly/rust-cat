@@ -1009,3 +1009,86 @@ fn test_moqt_matches_name_ignores_actions() {
         );
     }
 }
+
+/// A COSE_Mac0 token MACed over `protected` and `payload` exactly as given
+fn mac0_over(protected: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut input = Vec::new();
+    minicbor::Encoder::new(&mut input)
+        .array(4)
+        .and_then(|e| e.str("MAC0"))
+        .and_then(|e| e.bytes(protected))
+        .and_then(|e| e.bytes(&[]))
+        .and_then(|e| e.bytes(payload))
+        .unwrap();
+    let tag = crate::utils::compute_hmac_sha256(KEY, &input);
+    let mut out = Vec::new();
+    minicbor::Encoder::new(&mut out)
+        .array(4)
+        .and_then(|e| e.bytes(protected))
+        .and_then(|e| e.map(0))
+        .and_then(|e| e.bytes(payload))
+        .and_then(|e| e.bytes(&tag))
+        .unwrap();
+    out
+}
+
+#[test]
+fn test_nan_values_keep_the_signed_bytes() {
+    // A single-precision NaN, which re-encoding would shorten to half
+    // precision. Under IEEE equality the decoded token looked modified, so it
+    // was re-encoded and failed verification.
+    let hs256 = Hex::decode_to_vec("a10105", None).unwrap();
+    let nan_payload = Hex::decode_to_vec("a1190384fa7fc00000", None).unwrap();
+    let token = Token::from_bytes(&mac0_over(&hs256, &nan_payload)).unwrap();
+    token
+        .verify_with_key(VerifyingKey::HmacSha256(KEY))
+        .expect("NaN in the payload");
+    // Re-encoding keeps the signed bytes (to_bytes adds the CWT and COSE tags)
+    assert!(token
+        .to_bytes()
+        .unwrap()
+        .ends_with(&mac0_over(&hs256, &nan_payload)));
+
+    let nan_protected = Hex::decode_to_vec("a20105190384fa7fc00000", None).unwrap();
+    let token = Token::from_bytes(&mac0_over(&nan_protected, &[0xa0])).unwrap();
+    token
+        .verify_with_key(VerifyingKey::HmacSha256(KEY))
+        .expect("NaN in the protected header");
+}
+
+#[test]
+fn test_float_numeric_dates_are_enforced() {
+    let check = |hex: &str| {
+        token_from_payload(&Hex::decode_to_vec(hex, None).unwrap())
+            .verify_claims(&VerificationOptions::new())
+    };
+    // exp 1.5 (half float) is long past. Previously a float exp was dropped,
+    // so the token never expired.
+    assert!(matches!(check("a104f93e00"), Err(Error::Expired)));
+    // exp and nbf 4000000000.5 are in the future
+    assert!(check("a104fb41edcd6500100000").is_ok());
+    assert!(matches!(
+        check("a105fb41edcd6500100000"),
+        Err(Error::NotYetValid)
+    ));
+    // NaN and negative zero are not valid NumericDates (CTA-5007-B §4.5), so
+    // they fail the check
+    assert!(matches!(check("a104f97e00"), Err(Error::Expired)));
+    assert!(matches!(check("a105f97e00"), Err(Error::NotYetValid)));
+    assert!(matches!(check("a104f98000"), Err(Error::Expired)));
+    assert!(matches!(check("a105f98000"), Err(Error::NotYetValid)));
+}
+
+#[test]
+fn test_float_numeric_dates_round_toward_rejection() {
+    use crate::claims::keys;
+    let map = BTreeMap::from([
+        (keys::EXP, CborValue::Float(1_700_000_000.5)),
+        (keys::NBF, CborValue::Float(1_700_000_000.5)),
+        (keys::IAT, CborValue::Float(-5.0)),
+    ]);
+    let claims = RegisteredClaims::from_map(&map);
+    assert_eq!(claims.exp, Some(1_700_000_000));
+    assert_eq!(claims.nbf, Some(1_700_000_001));
+    assert_eq!(claims.iat, Some(0));
+}

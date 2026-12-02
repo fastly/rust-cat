@@ -422,16 +422,24 @@ impl RegisteredClaims {
             claims.aud = Some(aud.clone());
         }
 
-        if let Some(CborValue::Integer(exp)) = map.get(&keys::EXP) {
-            claims.exp = Some(*exp as u64);
+        match map.get(&keys::EXP) {
+            Some(CborValue::Integer(exp)) => claims.exp = Some(*exp as u64),
+            Some(CborValue::Float(exp)) => claims.exp = Some(float_numeric_date(*exp, false, 0)),
+            _ => {}
         }
 
-        if let Some(CborValue::Integer(nbf)) = map.get(&keys::NBF) {
-            claims.nbf = Some(*nbf as u64);
+        match map.get(&keys::NBF) {
+            Some(CborValue::Integer(nbf)) => claims.nbf = Some(*nbf as u64),
+            Some(CborValue::Float(nbf)) => {
+                claims.nbf = Some(float_numeric_date(*nbf, true, u64::MAX))
+            }
+            _ => {}
         }
 
-        if let Some(CborValue::Integer(iat)) = map.get(&keys::IAT) {
-            claims.iat = Some(*iat as u64);
+        match map.get(&keys::IAT) {
+            Some(CborValue::Integer(iat)) => claims.iat = Some(*iat as u64),
+            Some(CborValue::Float(iat)) => claims.iat = Some(float_numeric_date(*iat, false, 0)),
+            _ => {}
         }
 
         if let Some(CborValue::Bytes(cti)) = map.get(&keys::CTI) {
@@ -440,6 +448,25 @@ impl RegisteredClaims {
 
         claims
     }
+}
+
+/// Convert a floating-point NumericDate, which CTA-5007-B §4.5 allows, to
+/// whole seconds. `round_up` rounds toward rejection: down for `exp` (expires
+/// no later than stated), up for `nbf` (valid no earlier than stated).
+/// Out-of-range values saturate, so a negative one becomes 0.
+///
+/// NaN and negative zero are not valid NumericDates (CTA-5007-B §4.5). They
+/// map to `invalid`, which callers pick so the check fails.
+fn float_numeric_date(value: f64, round_up: bool, invalid: u64) -> u64 {
+    if value.is_nan() || (value == 0.0 && value.is_sign_negative()) {
+        return invalid;
+    }
+    let rounded = if round_up {
+        value.ceil()
+    } else {
+        value.floor()
+    };
+    rounded as u64
 }
 
 /// Claims for a Common Access Token.
