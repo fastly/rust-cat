@@ -86,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PS256 uses `rsa` 0.10, which fixes RUSTSEC-2023-0071 (the Marvin attack: a
   private-key timing side channel present in every `rsa` 0.9 release). `sha2`
   and `rand_core` are no longer direct dependencies.
+- ES256 uses `p256` 0.14 (with `ecdsa` 0.17 and `elliptic-curve` 0.14), which
+  moves off `crypto-bigint` 0.5. `crypto-bigint` before 0.7.6 has timing
+  variability in operations meant to be constant-time (RUSTSEC-2026-0387), so
+  the crate now requires `crypto-bigint` 0.7.11 or later. `p256` isn't part of
+  the public API, so this doesn't affect callers.
 
 ## [0.4.1] - 2026-12-02
 
