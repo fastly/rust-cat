@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `TokenBuilder::moqt` and `TokenBuilder::moqt_reval`.
   - `MoqtScope::matches_name`, the action-independent name matcher that
     `permits` uses, for re-checking namespaces and tracks against a scope.
+    Permitting a namespace action doesn't limit what it delivers, so relays
+    must filter each delivered namespace or track with it.
+  - `MoqtAction::target`, which returns a `MoqtTarget` (session, namespace,
+    or track): the parts of a scope that apply to the action.
+  - `MoqtRevalidation`, the recipient's `moqt-reval` policy, and
+    `parse_moqt_reval`, which reads a `moqt-reval` value.
   - `Token::moqt_claim` and `Token::moqt_reval`.
   - `VerificationOptions::{verify_moqt, moqt_request, moqt_revalidation,
     moqt_claim_labels}`. `MoqtClaimLabels` overrides the provisional claim
@@ -41,15 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pattern, so a NaN claim value doesn't make a decoded token look modified
   (which would re-encode it and break its signature).
 - Float-valued `exp`, `nbf` and `iat` claims, which CTA-5007-B allows, are
-  read and enforced. They round toward rejection (`exp` down, `nbf` up), and
-  NaN or negative zero, which CTA-5007-B §4.5 rules out, fail the check.
+  read. `exp` and `nbf` are enforced, rounding toward rejection (`exp` down,
+  `nbf` up). NaN, infinities and negative zero, which CTA-5007-B §4.5 rules
+  out, fail those checks. Nothing checks `iat`, so such a value reads as 0.
 
 ### Changed
 
 - **BREAKING:** `CborValue` is now `#[non_exhaustive]` and gained a `Float`
   variant.
 - **BREAKING:** `VerificationOptions` has new public fields, so struct literals
-  must use `..Default::default()` or the builder methods.
+  must use `..VerificationOptions::new()` or the builder methods. Don't use
+  `..Default::default()`: it turns off the `exp` and `nbf` checks.
 
 ## [0.4.1] - 2026-12-02
 

@@ -172,7 +172,10 @@ COSE-native one, so the crate can now verify proofs without a JWT/JWK stack:
   ignores the track match for namespace actions (including SUBSCRIBE_TRACKS);
   see the `moqt` module docs. The `actx` rule in -02 §4.2 points to the same
   split: it carries the namespace for namespace and track actions, and the
-  track only for track actions.
+  track only for track actions. Because of this split, permitting a namespace
+  action doesn't limit what it delivers; relays must filter delivered
+  namespaces and tracks with `MoqtScope::matches_name` (documented in the
+  README and module docs).
 - The final IANA claim keys. The defaults, -65537 and -65538, are the -02 test
   vectors' Private Use placeholders.
 

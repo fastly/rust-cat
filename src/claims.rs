@@ -455,10 +455,12 @@ impl RegisteredClaims {
 /// no later than stated), up for `nbf` (valid no earlier than stated).
 /// Out-of-range values saturate, so a negative one becomes 0.
 ///
-/// NaN and negative zero are not valid NumericDates (CTA-5007-B §4.5). They
-/// map to `invalid`, which callers pick so the check fails.
+/// NaN, ±Infinity and negative zero are not valid NumericDates (CTA-5007-B
+/// §4.5). They map to `invalid`, which callers pick so the check fails.
+/// Without this, an `exp` of +Infinity would never expire, and an `nbf` of
+/// -Infinity would always be valid.
 fn float_numeric_date(value: f64, round_up: bool, invalid: u64) -> u64 {
-    if value.is_nan() || (value == 0.0 && value.is_sign_negative()) {
+    if !value.is_finite() || (value == 0.0 && value.is_sign_negative()) {
         return invalid;
     }
     let rounded = if round_up {

@@ -392,6 +392,14 @@ fn test_moqt_track_without_namespace_encodes_any_first_field() {
     );
     assert!(parsed.permits(&track(Subscribe, &["any"], "video")));
     assert!(!parsed.permits(&track(Subscribe, &["any"], "audio")));
+
+    // The in-memory scope behaves like the encoded one, including for an
+    // empty namespace, which the encoded `[[1, h'']]` never matches
+    for c in [&claim, &parsed] {
+        assert!(c.permits(&track(Subscribe, &["any"], "video")));
+        assert!(!c.permits(&track(Subscribe, &[], "video")));
+        assert!(!c.scopes()[0].matches_name::<&[u8]>(&[], None));
+    }
 }
 
 #[test]
@@ -1381,12 +1389,18 @@ fn test_float_numeric_dates_are_enforced() {
         check("a105fb41edcd6500100000"),
         Err(Error::NotYetValid)
     ));
-    // NaN and negative zero are not valid NumericDates (CTA-5007-B §4.5), so
-    // they fail the check
+    // NaN, infinities and negative zero are not valid NumericDates
+    // (CTA-5007-B §4.5), so they fail the check
     assert!(matches!(check("a104f97e00"), Err(Error::Expired)));
     assert!(matches!(check("a105f97e00"), Err(Error::NotYetValid)));
     assert!(matches!(check("a104f98000"), Err(Error::Expired)));
     assert!(matches!(check("a105f98000"), Err(Error::NotYetValid)));
+    // exp +Infinity would otherwise never expire, and nbf -Infinity would
+    // otherwise always be valid
+    assert!(matches!(check("a104f97c00"), Err(Error::Expired)));
+    assert!(matches!(check("a105f9fc00"), Err(Error::NotYetValid)));
+    assert!(matches!(check("a104f9fc00"), Err(Error::Expired)));
+    assert!(matches!(check("a105f97c00"), Err(Error::NotYetValid)));
 }
 
 #[test]
@@ -1400,6 +1414,18 @@ fn test_float_numeric_dates_round_toward_rejection() {
     let claims = RegisteredClaims::from_map(&map);
     assert_eq!(claims.exp, Some(1_700_000_000));
     assert_eq!(claims.nbf, Some(1_700_000_001));
+    assert_eq!(claims.iat, Some(0));
+
+    // Non-finite values take the same path as NaN (0 for exp and iat,
+    // u64::MAX for nbf) instead of saturating
+    let map = BTreeMap::from([
+        (keys::EXP, CborValue::Float(f64::INFINITY)),
+        (keys::NBF, CborValue::Float(f64::NEG_INFINITY)),
+        (keys::IAT, CborValue::Float(f64::INFINITY)),
+    ]);
+    let claims = RegisteredClaims::from_map(&map);
+    assert_eq!(claims.exp, Some(0));
+    assert_eq!(claims.nbf, Some(u64::MAX));
     assert_eq!(claims.iat, Some(0));
 }
 

@@ -42,8 +42,25 @@
 //!   the request is always denied.
 //!
 //! A request namespace with fewer fields than the scope's namespace match is
-//! denied: for `SUBSCRIBE_NAMESPACE` that would grant more than the scope
-//! allows.
+//! denied.
+//!
+//! **Approving a namespace action does not limit what it delivers.** Only the
+//! request's namespace is checked. A namespace action that passes can still
+//! cover namespaces and tracks the scope doesn't match:
+//!
+//! - With the scope `[[9], ["live"], "public"]`, `SUBSCRIBE_TRACKS ["live"]`
+//!   is permitted. It would deliver every track under `live`, including
+//!   `private`.
+//! - With the scope `[[3], ["example", "com", nil]]`,
+//!   `SUBSCRIBE_NAMESPACE ["example", "com"]` is permitted. It also covers the
+//!   longer namespace `example/com/secret`.
+//!
+//! A relay must check each namespace or track before delivering it, with
+//! [`MoqtScope::matches_name`] on the scopes whose
+//! [`action_codes`](MoqtScope::action_codes) list the action. Re-checking with
+//! [`MoqtClaim::permits`] does not work: the target comes from the action, so
+//! `MoqtRequest::track(MoqtAction::SubscribeTracks, ns, track)` still ignores
+//! the track.
 //!
 //! The DPoP proof's `actx` claim in draft -02 §4.2 points to the same split. It
 //! carries the namespace for actions that target a namespace or a track, and
@@ -105,6 +122,10 @@ pub enum MoqtTarget {
     /// The action applies to the session; no namespace or track
     Session,
     /// The action applies to a track namespace (or namespace prefix)
+    ///
+    /// Only the request's namespace is checked, not the namespaces or tracks
+    /// the action then delivers. Filter those with [`MoqtScope::matches_name`]
+    /// (see the [module docs](crate::moqt#which-parts-of-a-scope-apply-to-which-action)).
     Namespace,
     /// The action applies to a specific track
     Track,
@@ -143,6 +164,10 @@ impl MoqtAction {
     }
 
     /// Which parts of a scope's matches apply to this action
+    ///
+    /// The target comes from the action alone, not from the request. A
+    /// [`MoqtRequest`] for a namespace action is matched on its namespace
+    /// only, even if it carries a track name.
     pub fn target(self) -> MoqtTarget {
         match self {
             MoqtAction::Setup => MoqtTarget::Session,
@@ -274,7 +299,8 @@ impl MoqtScope {
     /// The draft's grammar only allows a track match after a namespace match.
     /// If no namespace match has been added, the scope is encoded with a
     /// namespace match of `[[1, h'']]` (any first field), which requires the
-    /// namespace to have at least one field, as MoQT namespaces do.
+    /// namespace to have at least one field, as MoQT namespaces do. The scope
+    /// behaves the same before encoding: it never matches an empty namespace.
     pub fn track_match(mut self, m: BinMatch) -> Self {
         self.track = Some(m);
         self
@@ -316,6 +342,13 @@ impl MoqtScope {
     }
 
     /// Whether this scope permits `request`
+    ///
+    /// For namespace actions (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`,
+    /// `SUBSCRIBE_TRACKS`) only the request's namespace is checked. That does
+    /// not limit what the action then delivers: check each delivered namespace
+    /// or track with [`MoqtScope::matches_name`]. Passing a track name in the
+    /// request doesn't help, because the action decides what is matched (see
+    /// [`MoqtAction::target`]).
     pub fn permits(&self, request: &MoqtRequest) -> bool {
         if !self.actions.contains(&request.action.code()) {
             return false;
@@ -343,9 +376,45 @@ impl MoqtScope {
     ///
     /// Use it to re-check names against scopes already selected by action,
     /// for example each track routed to a publisher after PUBLISH_NAMESPACE,
-    /// or namespaces returned for SUBSCRIBE_NAMESPACE discovery.
+    /// or namespaces returned for SUBSCRIBE_NAMESPACE discovery. A relay must
+    /// do this for everything a namespace action delivers, because
+    /// [`MoqtScope::permits`] only checks the request's namespace.
+    ///
+    /// ```rust
+    /// use common_access_token::{MoqtAction, MoqtClaim, MoqtRequest, MoqtScope};
+    ///
+    /// // [[9], ["live"], "public"]
+    /// let claim = MoqtClaim::new(vec![MoqtScope::new([MoqtAction::SubscribeTracks])
+    ///     .namespace_exact("live")
+    ///     .track_exact("public")]);
+    ///
+    /// // The request is permitted, but it covers every track under "live"...
+    /// let request = MoqtRequest::namespace(MoqtAction::SubscribeTracks, ["live"]);
+    /// assert!(claim.permits(&request));
+    ///
+    /// // ...so filter each delivered track through the scopes listing the action
+    /// let deliverable = |track: &[u8]| {
+    ///     claim
+    ///         .scopes()
+    ///         .iter()
+    ///         .filter(|s| s.action_codes().contains(&MoqtAction::SubscribeTracks.code()))
+    ///         .any(|s| s.matches_name(&request.namespace, Some(track)))
+    /// };
+    /// assert!(deliverable(b"public"));
+    /// assert!(!deliverable(b"private"));
+    ///
+    /// // permits() can't do this: the action, not the request, picks the target
+    /// let track = MoqtRequest::track(MoqtAction::SubscribeTracks, ["live"], "private");
+    /// assert!(claim.permits(&track));
+    /// ```
     pub fn matches_name<N: AsRef<[u8]>>(&self, namespace: &[N], track: Option<&[u8]>) -> bool {
-        if namespace.len() < self.namespace.len()
+        // A track match with no namespace match is encoded with `[[1, h'']]`
+        // (see `track_match`), so require one field to match the encoded form
+        let min_fields = match (self.namespace.len(), self.namespace_end, &self.track) {
+            (0, false, Some(_)) => 1,
+            (n, _, _) => n,
+        };
+        if namespace.len() < min_fields
             || (self.namespace_end && namespace.len() != self.namespace.len())
         {
             return false;

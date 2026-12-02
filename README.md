@@ -476,6 +476,17 @@ Notes for validators:
   Namespace actions (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`,
   `SUBSCRIBE_TRACKS`) also check the namespace. Track actions also check the track, and are denied if no track is
   given. A request namespace shorter than the scope's is denied.
+- **Filter what namespace actions deliver.** Permitting a namespace action
+  checks only the namespace in the request. It doesn't limit what the action
+  then delivers. With the scope `[[9], ["live"], "public"]`,
+  `SUBSCRIBE_TRACKS ["live"]` is permitted, and it would deliver every track
+  under `live`, including `private`. With `[[3], ["example", "com", nil]]`,
+  `SUBSCRIBE_NAMESPACE ["example", "com"]` is permitted, and it covers
+  `example/com/secret`. Before delivering each namespace or track, check it
+  with `MoqtScope::matches_name` on the scopes whose `action_codes()` list the
+  action. Re-checking with `permits` doesn't work: the action decides what is
+  matched, so `MoqtRequest::track(MoqtAction::SubscribeTracks, ns, track)`
+  still ignores the track.
 - **Strict parsing.** A malformed `moqt` claim fails verification with
   `Error::InvalidMoqtClaim`. It's never ignored. This includes a claim map with
   any key other than 0, which the draft reserves for future scope restrictions.
