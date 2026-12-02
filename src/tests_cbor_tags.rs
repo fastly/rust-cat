@@ -130,7 +130,7 @@ fn test_draft_network_identifiers_vector() {
     // Re-encoding reproduces the vector exactly
     let encoded = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
-        .custom_array(cat_keys::CATNIP, catnip::from_identifiers(&ids))
+        .custom_array(cat_keys::CATNIP, catnip::from_identifiers(&ids).unwrap())
         .sign(b"key")
         .unwrap()
         .to_bytes()
@@ -248,4 +248,34 @@ fn test_catnip_rejects_invalid_input() {
         );
     }
     assert!(catnip::parse(&CborValue::Integer(1)).is_err());
+}
+
+#[test]
+fn test_catnip_encoding_rejects_entries_decoding_would_reject() {
+    let invalid = [
+        // Host bits set
+        NetworkIdentifier::Prefix(ip("10.1.2.3"), 8),
+        // Longer than the address
+        NetworkIdentifier::Prefix(ip("10.0.0.0"), 33),
+        NetworkIdentifier::Prefix(ip("2001:db8::"), 129),
+        NetworkIdentifier::AsnRange(10, 5),
+    ];
+    for id in &invalid {
+        assert!(
+            matches!(id.to_cbor(), Err(Error::InvalidClaimValue(_))),
+            "{id:?}"
+        );
+        assert!(catnip::from_identifiers(std::slice::from_ref(id)).is_err());
+    }
+
+    // The boundaries still encode, and decode back to the same entry
+    let valid = [
+        NetworkIdentifier::Prefix(ip("10.1.2.3"), 32),
+        NetworkIdentifier::Prefix(ip("0.0.0.0"), 0),
+        NetworkIdentifier::AsnRange(5, 5),
+    ];
+    for id in &valid {
+        let cbor = id.to_cbor().unwrap();
+        assert_eq!(&NetworkIdentifier::from_cbor(&cbor).unwrap(), id);
+    }
 }

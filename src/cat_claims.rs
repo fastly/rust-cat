@@ -550,8 +550,14 @@ pub mod catnip {
         }
 
         /// Encode this entry as a CBOR value
-        pub fn to_cbor(&self) -> CborValue {
-            match *self {
+        ///
+        /// Fails for entries [`NetworkIdentifier::from_cbor`] would reject: a
+        /// `Prefix` longer than its address or with host bits set, or a
+        /// reversed `AsnRange`. Build prefixes with [`NetworkIdentifier::prefix`],
+        /// which clears host bits.
+        pub fn to_cbor(&self) -> Result<CborValue, Error> {
+            self.validate()?;
+            Ok(match *self {
                 Self::Address(addr) => {
                     CborValue::Tag(ip_tag(addr), Box::new(CborValue::Bytes(ip_bytes(addr))))
                 }
@@ -573,7 +579,31 @@ pub mod catnip {
                     CborValue::Integer(i64::from(first)),
                     CborValue::Integer(i64::from(last)),
                 ]),
+            })
+        }
+
+        fn validate(&self) -> Result<(), Error> {
+            let invalid =
+                |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
+            match *self {
+                Self::Prefix(addr, len) => {
+                    let max = if addr.is_ipv4() { 32 } else { 128 };
+                    if len > max {
+                        return Err(invalid("prefix length out of range"));
+                    }
+                    let bytes = ip_bytes(addr);
+                    let mut masked = bytes.clone();
+                    mask(&mut masked, len);
+                    if masked != bytes {
+                        return Err(invalid("prefix has host bits set"));
+                    }
+                }
+                Self::AsnRange(first, last) if first > last => {
+                    return Err(invalid("ASN range is reversed"));
+                }
+                _ => {}
             }
+            Ok(())
         }
 
         /// Decode one CATNIP entry
@@ -687,7 +717,7 @@ pub mod catnip {
     pub fn create(entries: Vec<&str>) -> Result<Vec<CborValue>, Error> {
         entries
             .into_iter()
-            .map(|e| NetworkIdentifier::parse(e).map(|id| id.to_cbor()))
+            .map(|e| NetworkIdentifier::parse(e).and_then(|id| id.to_cbor()))
             .collect()
     }
 
@@ -697,7 +727,9 @@ pub mod catnip {
     }
 
     /// Creates a CATNIP claim from typed network identifiers
-    pub fn from_identifiers(ids: &[NetworkIdentifier]) -> Vec<CborValue> {
+    ///
+    /// Fails if any entry is invalid (see [`NetworkIdentifier::to_cbor`]).
+    pub fn from_identifiers(ids: &[NetworkIdentifier]) -> Result<Vec<CborValue>, Error> {
         ids.iter().map(NetworkIdentifier::to_cbor).collect()
     }
 
