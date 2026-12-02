@@ -14,6 +14,7 @@
 
 use crate::constants::cose_algs;
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// Supported algorithms for token signing and verification.
 ///
@@ -138,6 +139,57 @@ impl Algorithm {
     /// algorithms that use the COSE_Sign1 structure.
     pub fn is_mac(&self) -> bool {
         matches!(self.class(), AlgorithmClass::Mac)
+    }
+}
+
+/// A typed verification key, used by [`crate::token::Token::verify_with_key`].
+///
+/// Each variant carries the key material *and* the algorithm it is valid for.
+/// Because the key's type is the algorithm, the token's self-declared `alg`
+/// header cannot steer verification to a different cryptographic primitive:
+/// `verify_with_key` rejects any token whose header algorithm does not match
+/// the key's algorithm before running any cryptography.
+///
+/// This prevents algorithm-confusion forgery: a token declaring
+/// `alg = HmacSha256` with a MAC computed over the (public) ES256 key is
+/// rejected by a verifier that supplies a [`VerifyingKey::Es256`] key.
+///
+/// # Example
+///
+/// ```
+/// use common_access_token::VerifyingKey;
+///
+/// let secret = b"my-secret-key";
+/// let key = VerifyingKey::HmacSha256(secret);
+/// ```
+///
+/// The [`Debug`] implementation never prints key material.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum VerifyingKey<'a> {
+    /// HMAC-SHA256 shared secret, as raw key bytes (COSE_Mac0, alg 5).
+    HmacSha256(&'a [u8]),
+    /// ES256 public key, as SPKI DER (COSE_Sign1, alg -7).
+    Es256(&'a [u8]),
+    /// PS256 public key, as SPKI DER (COSE_Sign1, alg -37).
+    Ps256(&'a [u8]),
+}
+
+impl VerifyingKey<'_> {
+    /// The algorithm this key is valid for.
+    pub fn algorithm(&self) -> Algorithm {
+        match self {
+            VerifyingKey::HmacSha256(_) => Algorithm::HmacSha256,
+            VerifyingKey::Es256(_) => Algorithm::Es256,
+            VerifyingKey::Ps256(_) => Algorithm::Ps256,
+        }
+    }
+}
+
+// Manual impl so an HMAC secret never ends up in logs or panic messages.
+impl fmt::Debug for VerifyingKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}(<redacted>)", self.algorithm())
     }
 }
 

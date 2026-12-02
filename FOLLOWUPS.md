@@ -7,29 +7,6 @@ independently.
 
 ## Security (separate PR — breaking)
 
-### Algorithm-confusion in `Token::verify`
-
-`verify(key)` selects the verification algorithm from the token's self-declared
-`alg` in the protected header, with no way for the caller to pin an expected
-algorithm. Now that the crate supports asymmetric key pairs, a relying party
-holding only a public key can be attacked: an attacker relabels the header to
-`alg = HmacSha256` and computes an HMAC using the (known) public-key bytes as
-the MAC secret, and `verify` takes the HMAC path and accepts it. This is the
-classic JWT `alg`-confusion attack.
-
-- **Fix direction:** add an expected-algorithm / key-type to `verify` or
-  `VerificationOptions` and reject MAC algorithms when an asymmetric key is
-  supplied. A minimal, additive (non-breaking) `verify_with_algorithm(key,
-  expected)` entrypoint could land first; threading the expectation through
-  `VerificationOptions` is the fuller, more ergonomic form.
-- **Why deferred:** designing where the algorithm expectation should live
-  (a new entrypoint vs. `VerificationOptions`, and the default-strictness
-  question) warrants its own PR rather than riding along here. Note this is
-  *not* blocked on a breaking release — 0.3.0 is already breaking, and an
-  additive entrypoint would not break callers — so it can be picked up
-  independently and soon. Reviewed and consciously deferred (PR #5).
-- Location: `src/token.rs` — `Token::verify`.
-
 ### COSE structure tag and `alg` are not cross-checked on decode
 
 `from_bytes` decodes and discards the COSE structure tag (it skips up to two
@@ -44,10 +21,8 @@ write-only.
 - **Fix direction:** when a recognized COSE structure tag (17/18) is present,
   reject it if it disagrees with `alg.class()`. Tolerate the untagged / unknown
   CWT-tag cases as today.
-- **Why deferred:** this is the same "harden what the decoder trusts" policy as
-  the algorithm-confusion item above (what to reject vs. tolerate should be
-  designed once), and it pairs naturally with that PR. Low impact on its own —
-  only a malformed/contradictory producer is affected.
+- **Why deferred:** low impact — only a malformed/contradictory producer is
+  affected.
 - Location: `src/token.rs` — `Token::from_bytes`.
 
 ## Data model (separate PR — breaking)
