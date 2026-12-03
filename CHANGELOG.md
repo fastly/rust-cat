@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `verify_claims` rejects a token without an `iss` claim when
+  `expected_issuer` is set, and one without an `aud` claim when
+  `expected_audience` is set, with `Error::MissingClaim`. Before, a token that
+  simply omitted the claim passed the check unless `require_iss` /
+  `require_aud` was also set. `require_iss(true)` and `require_aud(true)` now
+  also take effect on their own; before, they did nothing without an expected
+  value. This is a deliberate behaviour change in a patch release: verifiers
+  that name an issuer or audience expect tokens to carry it.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

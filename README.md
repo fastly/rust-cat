@@ -232,10 +232,10 @@ let options = VerificationOptions::new()
     .verify_exp(true)       // Verify expiration time
     .require_exp(true)      // Require expiration claim to be present
     .verify_nbf(true)       // Verify not-before time
-    .expected_issuer("trusted-issuer")  // Verify issuer
-    .require_iss(true)      // Require issuer claim to be present
-    .expected_audience("my-service")    // Verify audience
-    .require_aud(true);     // Require audience claim to be present
+    .expected_issuer("trusted-issuer")  // Require iss, and check it
+    .expected_audience("my-service");   // Require aud, and check it
+// .require_iss(true) / .require_aud(true) require the claim without
+// checking its value
 
 // CAT-specific verification options
 let cat_options = VerificationOptions::new()

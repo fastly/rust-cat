@@ -181,6 +181,44 @@ fn test_default_verification_options_check_exp_and_nbf() {
 }
 
 #[test]
+fn test_expected_issuer_and_audience_require_the_claims() {
+    let key = b"test-key-for-hmac-sha256-algorithm";
+    let sign = |claims: RegisteredClaims| {
+        TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(claims)
+            .sign(key)
+            .expect("Failed to sign token")
+    };
+    let missing = |result: Result<(), crate::Error>, claim: &str| matches!(result, Err(crate::Error::MissingClaim(c)) if c == claim);
+    let bare = sign(RegisteredClaims::new());
+    let full = sign(
+        RegisteredClaims::new()
+            .with_issuer("issuer")
+            .with_audience("service"),
+    );
+
+    // An expected issuer or audience rejects a token without the claim
+    let expect_iss = VerificationOptions::new().expected_issuer("issuer");
+    let expect_aud = VerificationOptions::new().expected_audience("service");
+    assert!(missing(bare.verify_claims(&expect_iss), "iss"));
+    assert!(missing(bare.verify_claims(&expect_aud), "aud"));
+    assert!(full.verify_claims(&expect_iss).is_ok());
+    assert!(full.verify_claims(&expect_aud).is_ok());
+
+    // require_iss / require_aud require the claim without an expected value
+    let require = VerificationOptions::new().require_iss(true);
+    assert!(missing(bare.verify_claims(&require), "iss"));
+    assert!(full.verify_claims(&require).is_ok());
+    let require = VerificationOptions::new().require_aud(true);
+    assert!(missing(bare.verify_claims(&require), "aud"));
+    assert!(full.verify_claims(&require).is_ok());
+
+    // With neither, the claims stay optional
+    assert!(bare.verify_claims(&VerificationOptions::new()).is_ok());
+}
+
+#[test]
 fn test_not_yet_valid_token() {
     let key = b"test-key-for-hmac-sha256-algorithm";
 
