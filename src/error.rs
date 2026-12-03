@@ -129,6 +129,11 @@ pub enum Error {
     #[error("Unverified claim: {0}")]
     UnverifiedClaim(String),
 
+    /// The token's `catv` claim names a version of the CAT specification
+    /// this crate doesn't support. Only version 1 exists (CTA-5007-B 4.6.8).
+    #[error("Unsupported CAT version: {0}")]
+    UnsupportedVersion(u64),
+
     /// Other error
     #[error("Other error: {0}")]
     Other(String),

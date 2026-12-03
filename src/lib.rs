@@ -179,6 +179,8 @@ mod tests_catnetprint;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]
+mod tests_catv;
+#[cfg(test)]
 mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_claims_map;

@@ -433,12 +433,17 @@ pub mod catreplay {
 pub mod catv {
     use super::*;
 
-    /// Creates a CATV claim with version 1
+    /// Creates a CATV claim with version 1, the only version CTA-5007-B
+    /// defines. A token without `catv` is also version 1.
     pub fn create() -> CborValue {
         CborValue::Integer(1)
     }
 
     /// Creates a CATV claim with a specific version number
+    #[deprecated(
+        since = "0.6.0",
+        note = "recipients reject any catv but 1 (CTA-5007-B 4.6.8): use `catv::create()`, or omit catv"
+    )]
     pub fn with_version(version: i64) -> CborValue {
         CborValue::Integer(version)
     }
