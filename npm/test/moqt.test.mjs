@@ -339,6 +339,16 @@ test("single-connection tokens need cti and exp", () => {
   verifyToken(withBoth, "HS256", KEY, request);
 });
 
+test("moqtReval can be a fraction of a second", () => {
+  const token = decodeToken(signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtReval: 0.5 }, KEY));
+  assert.equal(token.moqtReval(), 0.5);
+  assert.equal(token.payload().get(ClaimKey.MoqtReval), 0.5);
+  assert.equal(decodeToken(signToken({ alg: "HS256", moqtReval: 30 }, KEY)).payload().get(ClaimKey.MoqtReval), 30);
+  for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, "30"]) {
+    assert.throws(() => signToken({ alg: "HS256", moqtReval: bad }, KEY), /non-negative number of seconds/);
+  }
+});
+
 test("custom claim labels", () => {
   const labels = { moqt: -70000, reval: -70001 };
   const token = signToken(

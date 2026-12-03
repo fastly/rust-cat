@@ -9,6 +9,7 @@
 //! | array                | `Array`                                            |
 //! | map (integer keys)   | `Map<number, …>`, or a plain object with integer keys |
 //! | null                 | `null`                                             |
+//! | boolean              | `boolean`                                          |
 //! | tag                  | `{ tag: number \| bigint, value: … }`              |
 //!
 //! Decoded maps are always `Map`s, and decoded floats are plain numbers, so an
@@ -49,6 +50,7 @@ pub fn to_js(value: &CborValue) -> Result<JsValue> {
         CborValue::Text(s) => JsValue::from_str(s),
         CborValue::Bytes(b) => Uint8Array::from(b.as_slice()).into(),
         CborValue::Null => JsValue::NULL,
+        CborValue::Bool(b) => JsValue::from_bool(*b),
         CborValue::Array(items) => {
             let array = Array::new();
             for item in items {
@@ -84,6 +86,9 @@ pub fn from_js(value: &JsValue, path: &str) -> Result<CborValue> {
 fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
     if value.is_null() {
         return Ok(CborValue::Null);
+    }
+    if let Some(b) = value.as_bool() {
+        return Ok(CborValue::Bool(b));
     }
     if let Some(n) = value.as_f64() {
         return number_to_cbor(n, path);
@@ -138,8 +143,6 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
     }
     let kind = if value.is_undefined() {
         "undefined".to_string()
-    } else if value.as_bool().is_some() {
-        "a boolean (CBOR booleans aren't supported)".to_string()
     } else {
         format!("a {}", value.js_typeof().as_string().unwrap_or_default())
     };

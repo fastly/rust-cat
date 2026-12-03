@@ -5,8 +5,8 @@
 //! `Uint8Array`s.
 
 use common_access_token::{
-    cwt_keys, BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation,
-    MoqtScope,
+    cwt_keys, BinMatch, CborValue, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest,
+    MoqtRevalidation, MoqtScope,
 };
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -126,6 +126,24 @@ pub fn parse_labels(value: &JsValue, path: &str) -> Result<MoqtClaimLabels> {
         }
     }
     Ok(labels)
+}
+
+/// Reads a `moqt-reval` interval: a non-negative finite number of seconds.
+/// Whole numbers are written as CBOR integers, others as floats, which the
+/// draft allows and `Token.moqtReval` reads back.
+pub fn reval_seconds(value: &JsValue, path: &str) -> Result<Option<CborValue>> {
+    if value.is_undefined() {
+        return Ok(None);
+    }
+    match value.as_f64() {
+        Some(n) if js_sys::Number::is_safe_integer(value) && n >= 0.0 => {
+            Ok(Some(CborValue::Integer(n as i64)))
+        }
+        Some(n) if n.is_finite() && n > 0.0 && n.fract() != 0.0 => Ok(Some(CborValue::Float(n))),
+        _ => Err(type_error(&format!(
+            "{path}: must be a non-negative number of seconds"
+        ))),
+    }
 }
 
 pub fn revalidation(min_interval: Option<u64>) -> MoqtRevalidation {

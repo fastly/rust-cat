@@ -42,7 +42,7 @@ WebAssembly module before its exports are used.
 | Field | Type | |
 |---|---|---|
 | `alg` | `"HS256" \| "ES256" \| "PS256"` | required |
-| `kid`, `unprotectedKid` | `string \| Uint8Array` | key ID in the protected or unprotected header |
+| `kid`, `unprotectedKid` | `string \| Uint8Array` | key ID in the protected or unprotected header (not both); a string is written as UTF-8 bytes, as COSE requires |
 | `iss`, `sub` | `string` | |
 | `aud` | `string \| string[]` | |
 | `exp`, `nbf`, `iat` | `number` | Unix seconds |
@@ -67,8 +67,9 @@ Options:
 | `now` | the current time in Unix seconds (default `Date.now()`) |
 | `verifyExp`, `verifyNbf` | check `exp` / `nbf` when present (default `true`) |
 | `requireExp` | reject tokens without `exp` |
-| `issuer`, `requireIss` | expected `iss`; `requireIss` also rejects tokens without one |
-| `audience`, `requireAud` | expected `aud` (any entry of an array matches) |
+| `issuer` | expected `iss`; tokens without one are rejected |
+| `audience` | expected `aud` (any entry of an array matches); tokens without one are rejected |
+| `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
 | `uri` | request URI, checked against `catu` |
 | `method` | HTTP method, checked against `catm` |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
@@ -181,9 +182,16 @@ verifying, or a label to the readers, to use others.
 | map | `Map` with integer keys, or a plain object with integer keys |
 | tag | `{ tag, value }` |
 | null | `null` |
+| boolean | `boolean` |
 
 Decoded maps are always `Map`s, and decoded floats are plain numbers.
-Booleans and `undefined` aren't supported.
+`undefined` isn't supported.
+
+`token.claims()` returns the claims other than the registered ones (1–7),
+which have their own getters (`issuer`, `audiences`, `expiration`, …).
+`token.payload()` returns every claim exactly as encoded, so an array `aud`
+stays an array. `token.keyId` is the key ID as encoded (usually a
+`Uint8Array`); `token.keyIdText` reads it as UTF-8 text.
 
 ### Errors
 

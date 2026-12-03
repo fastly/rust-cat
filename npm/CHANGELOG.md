@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claim-value enums; `base64UrlEncode`, `base64UrlDecode`, `pemToDer` and
   `currentTimestamp`. Typed Media over QUIC (draft-ietf-moq-c4m-02) support:
   `moqt` / `moqtReval` when signing, `moqt` requests and their options when
-  verifying, and `Token.moqtClaim`, `moqtReval` and `moqtMatchesName`. One
-  package serves Node.js (22+) and browsers, with
+  verifying, and `Token.moqtClaim`, `moqtReval` and `moqtMatchesName`.
+  `Token.payload()` returns every claim as encoded, and CBOR booleans map to
+  JS booleans. A string `kid` is written as UTF-8 bytes (COSE requires a byte
+  string), and `Token.keyIdText` reads a key ID back as text. One package
+  serves Node.js (22+) and browsers, with
   TypeScript declarations. Built from the `common-access-token` crate as of
   0.5.0 plus the unreleased `js` feature.

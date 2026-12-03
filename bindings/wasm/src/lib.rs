@@ -48,6 +48,7 @@ export type CborValue =
   | string
   | Uint8Array
   | null
+  | boolean
   | CborValue[]
   | CborMap
   | { tag: number | bigint; value: CborValue }
@@ -59,9 +60,12 @@ export type CborMap = Map<number, CborValue> | { [label: number]: CborValue };
 /** What to put in a token. Times are Unix seconds. */
 export interface TokenSpec {
   alg: Algorithm;
-  /** Key ID in the protected (signed) header. */
+  /**
+   * Key ID in the protected (signed) header. A string is written as its UTF-8
+   * bytes, since COSE (RFC 9052) makes `kid` a byte string.
+   */
   kid?: string | Uint8Array;
-  /** Key ID in the unprotected header. */
+  /** Key ID in the unprotected header, written like `kid`. Can't be combined with `kid`. */
   unprotectedKid?: string | Uint8Array;
   iss?: string;
   sub?: string;
@@ -80,7 +84,10 @@ export interface TokenSpec {
   claims?: CborMap;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
   moqt?: MoqtScopeSpec[];
-  /** The `moqt-reval` claim: how often, in seconds, recipients must revalidate. */
+  /**
+   * The `moqt-reval` claim: how often, in seconds, recipients must revalidate.
+   * Any non-negative number; 0 means no revalidation.
+   */
   moqtReval?: number;
   /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
   moqtLabels?: MoqtClaimLabels;
@@ -148,11 +155,16 @@ export interface VerifyOptions {
   requireExp?: boolean;
   /** Check `nbf` when present (default true). */
   verifyNbf?: boolean;
-  /** Expected `iss`. Tokens without `iss` pass unless `requireIss` is set. */
+  /** Expected `iss`. Tokens without an `iss` are rejected too. */
   issuer?: string;
+  /** Reject tokens without an `iss`, even when no `issuer` is given. */
   requireIss?: boolean;
-  /** Expected `aud`, matching any entry of an array audience. */
+  /**
+   * Expected `aud`, matching any entry of an array audience. Tokens without an
+   * `aud` are rejected too.
+   */
   audience?: string;
+  /** Reject tokens without an `aud`, even when no `audience` is given. */
   requireAud?: boolean;
   /** Request URI to check the catu claim against. */
   uri?: string;
@@ -302,7 +314,7 @@ pub fn sign_token(
     }
 
     let moqt = spec.get("moqt")?;
-    let moqt_reval = spec.uint("moqtReval")?;
+    let moqt_reval = moqt::reval_seconds(&spec.get("moqtReval")?, "spec.moqtReval")?;
     let labels_value = spec.get("moqtLabels")?;
     if !labels_value.is_undefined() && moqt.is_undefined() && moqt_reval.is_none() {
         return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
@@ -314,8 +326,7 @@ pub fn sign_token(
         moqt_claims.push(("moqt", labels.moqt, claim.to_cbor()));
     }
     if let Some(secs) = moqt_reval {
-        // safe_uint caps it at 2^53 - 1, so it fits an i64.
-        moqt_claims.push(("moqtReval", labels.reval, CborValue::Integer(secs as i64)));
+        moqt_claims.push(("moqtReval", labels.reval, secs));
     }
     for (field, label, value) in moqt_claims {
         if custom_labels.contains(&label) {
@@ -451,7 +462,10 @@ impl Token {
         }
     }
 
-    /// The key ID, from the protected header or else the unprotected one.
+    /// The key ID, from the protected header or else the unprotected one, as
+    /// encoded: a `Uint8Array` for a byte string (what COSE specifies, and
+    /// what `signToken` writes) or a `string` for a text string. See
+    /// `keyIdText` to read it as text either way.
     #[wasm_bindgen(getter, js_name = keyId, unchecked_return_type = "string | Uint8Array | undefined")]
     pub fn key_id(&self) -> JsValue {
         match self.inner.header.key_id() {
@@ -459,6 +473,25 @@ impl Token {
             Some(KeyId::Binary(b)) => Uint8Array::from(b.as_slice()).into(),
             None => JsValue::UNDEFINED,
         }
+    }
+
+    /// The key ID as text: a text-string `kid` as is, or a byte-string one
+    /// decoded as UTF-8. `undefined` if there's no `kid` or its bytes aren't
+    /// valid UTF-8.
+    #[wasm_bindgen(getter, js_name = keyIdText)]
+    pub fn key_id_text(&self) -> Option<String> {
+        match self.inner.header.key_id()? {
+            KeyId::String(s) => Some(s),
+            KeyId::Binary(b) => String::from_utf8(b).ok(),
+        }
+    }
+
+    /// Every claim exactly as encoded, by label, registered claims included:
+    /// an array `aud` stays an array and a float `exp` stays a float. For a
+    /// decoded token, this is the claims map that was signed.
+    #[wasm_bindgen(unchecked_return_type = "Map<number, CborValue>")]
+    pub fn payload(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.claims_map().map_err(cat_error)?)
     }
 
     #[wasm_bindgen(getter)]
@@ -528,7 +561,8 @@ impl Token {
         }
     }
 
-    /// All claims other than registered claims 1-7, by label.
+    /// All claims other than registered claims 1-7, by label. See `payload`
+    /// for every claim, as encoded.
     #[wasm_bindgen(unchecked_return_type = "Map<number, CborValue>")]
     pub fn claims(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.claims.custom)

@@ -118,7 +118,9 @@ impl<'a> Fields<'a> {
         if value.is_undefined() {
             Ok(None)
         } else if let Some(s) = value.as_string() {
-            Ok(Some(KeyId::string(s)))
+            // RFC 9052 3.1 makes kid a byte string, so a string is written
+            // as its UTF-8 bytes (KeyId::String would encode a text string).
+            Ok(Some(KeyId::binary(s.into_bytes())))
         } else if let Some(b) = value.dyn_ref::<Uint8Array>() {
             Ok(Some(KeyId::binary(b.to_vec())))
         } else {

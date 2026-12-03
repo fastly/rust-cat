@@ -127,7 +127,9 @@ test("HS256 round trip with registered and custom claims", () => {
 
   const token = verifyToken(bytes, "HS256", HMAC_KEY, { issuer: "issuer", audience: "audience" });
   assert.equal(token.algorithm, "HS256");
-  assert.equal(token.keyId, "key-1");
+  // A string kid is written as UTF-8 bytes, as COSE requires.
+  assert.deepEqual(token.keyId, new TextEncoder().encode("key-1"));
+  assert.equal(token.keyIdText, "key-1");
   assert.equal(token.issuer, "issuer");
   assert.equal(token.subject, "subject");
   assert.equal(token.audience, "audience");
@@ -191,6 +193,22 @@ test("verification failures throw CatErrors with codes", () => {
   // exp is only checked when present, unless required.
   const noExp = verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
   throwsCat(() => noExp.verifyClaims({ requireExp: true }), "MissingClaim");
+});
+
+test("an expected issuer or audience requires the claim", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { issuer: "issuer" }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: "a" }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireIss: true }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireAud: true }), "MissingClaim");
+  verifyToken(bare, "HS256", HMAC_KEY);
+});
+
+test("a key ID can't be in both headers", () => {
+  assert.throws(
+    () => signToken({ alg: "HS256", kid: "a", unprotectedKid: "b" }, HMAC_KEY),
+    (e) => e.name === "CatError",
+  );
 });
 
 test("not-yet-valid tokens are rejected until nbf", () => {
@@ -345,9 +363,52 @@ test("nesting is limited exactly where the decoder's limit is", () => {
   assert.throws(() => roundTrip(nest(31, { tag: 1, value: 0 })), tooDeep);
 });
 
+test("booleans round-trip as CBOR booleans", () => {
+  const token = decodeToken(signToken({ alg: "HS256", claims: { 100: true, 101: [false, { 1: true }] } }, HMAC_KEY));
+  assert.equal(token.claim(100), true);
+  assert.deepEqual(token.claim(101), [false, new Map([[1, true]])]);
+});
+
+test("payload() has every claim as encoded", () => {
+  const now = currentTimestamp();
+  const token = decodeToken(
+    signToken({ alg: "HS256", iss: "i", aud: ["a", "b"], exp: now + 60, cti: Uint8Array.of(9), claims: { 100: "x" } }, HMAC_KEY),
+  );
+  assert.deepEqual(
+    token.payload(),
+    new Map([
+      [1, "i"],
+      [3, ["a", "b"]],
+      [4, now + 60],
+      [7, Uint8Array.of(9)],
+      [100, "x"],
+    ]),
+  );
+  // claims() leaves out the registered ones.
+  assert.deepEqual(token.claims(), new Map([[100, "x"]]));
+  // A single-string aud stays a string.
+  assert.equal(decodeToken(signToken({ alg: "HS256", aud: "a" }, HMAC_KEY)).payload().get(3), "a");
+});
+
+test("a text-string kid from another issuer reads back as text", () => {
+  // Protected header {1: 5, 4: "abc"}: alg HMAC, kid as a text string.
+  const protectedHeader = Uint8Array.of(0xa2, 0x01, 0x05, 0x04, 0x63, 0x61, 0x62, 0x63);
+  const payload = Uint8Array.of(0xa1, 0x01, 0x61, 0x69); // {1: "i"}
+  const macInput = Uint8Array.of(0x84, 0x64, ...new TextEncoder().encode("MAC0"), 0x48, ...protectedHeader, 0x40, 0x44, ...payload);
+  const tag = crypto.createHmac("sha256", HMAC_KEY).update(macInput).digest();
+  const token = verifyToken(
+    Uint8Array.of(0xd1, 0x84, 0x48, ...protectedHeader, 0xa0, 0x44, ...payload, 0x58, 0x20, ...tag),
+    "HS256",
+    HMAC_KEY,
+  );
+  assert.equal(token.keyId, "abc");
+  assert.equal(token.keyIdText, "abc");
+  // A byte-string kid that isn't UTF-8 has no text form.
+  assert.equal(decodeToken(signToken({ alg: "HS256", kid: Uint8Array.of(0xff) }, HMAC_KEY)).keyIdText, undefined);
+});
+
 test("values CBOR can't hold are rejected", () => {
   const sign = (value) => signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY);
-  assert.throws(() => sign(true), /boolean/);
   assert.throws(() => sign(undefined), /undefined/);
   assert.throws(() => sign(2 ** 53), /bigint/);
   assert.throws(() => sign(2n ** 63n), /64-bit/);

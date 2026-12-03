@@ -89,9 +89,12 @@ verifyToken(bytes, "HS512", key);
 verifyToken(bytes, "HS256", key, { expectedIssuer: "x" });
 // @ts-expect-error alg is required
 signToken({ iss: "x" }, key);
-// @ts-expect-error booleans aren't CBOR claim values here
-signToken({ alg, claims: new Map([[900, true]]) }, key);
+signToken({ alg, claims: new Map<number, CborValue>([[900, true]]) }, key);
+const payload: Map<number, CborValue> = token.payload();
+const kidText: string | undefined = token.keyIdText;
+// @ts-expect-error undefined isn't a CBOR claim value
+signToken({ alg, claims: new Map([[900, undefined]]) }, key);
 // @ts-expect-error codes are a closed set
 const badCode: CatError["code"] = "Nope";
 
-export { issuer, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString };
+export { issuer, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText };
