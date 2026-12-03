@@ -63,6 +63,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- CATU regular expressions must use POSIX ERE syntax, which CTA-5007-B
+  4.6.10 specifies, where it differs from the Rust regex syntax they're
+  compiled with. A pattern is rejected (`Error::InvalidUriClaim`) if it has
+  a backslash inside a bracket expression (POSIX reads `[\d]` as a
+  backslash or `d`; Rust read it as any digit), a `[` inside a bracket
+  expression other than a POSIX class, a set operation (`&&`, `--`, `~~`),
+  an escape before a letter, digit or space (`\d`, `\w`, `\s`, `\b`,
+  `\p{..}`, back-references, ...), a `(?` group or flag (`(?i)`,
+  `(?:..)`), or `{,n}`. Before, these compiled with Rust's meaning and could
+  match URIs the issuer didn't intend. Escaped punctuation (`\.`, `\/`)
+  and POSIX classes (`[[:digit:]]`) are unaffected.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- Issuers whose CATU regexes use Rust- or PCRE-only syntax must rewrite them
+  in POSIX ERE: `[0-9]` for `\d`, `[[:alnum:]_]` for `\w`, a capturing
+  `(..)` for `(?:..)`, and `[Aa]` for `(?i)`.
 
 ### Added
 
