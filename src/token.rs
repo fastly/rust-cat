@@ -1752,6 +1752,10 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
         CborValue::Null => {
             enc.null()?;
         }
+        CborValue::Tag(tag, inner) => {
+            enc.tag(minicbor::data::Tag::new(*tag))?;
+            encode_cbor_value(inner, enc)?;
+        }
     }
     Ok(())
 }
@@ -1878,6 +1882,48 @@ fn container_len(
     Ok(len as usize)
 }
 
+/// Decode a single CBOR value of any supported type at nesting `depth`
+/// (see [`MAX_NESTING_DEPTH`])
+fn decode_value(dec: &mut Decoder<'_>, depth: usize) -> Result<CborValue, Error> {
+    use minicbor::data::Type;
+
+    let datatype = dec.datatype()?;
+    let value = match datatype {
+        // Values above i64::MAX are rejected rather than wrapped onto negative
+        // numbers
+        Type::U8 | Type::U16 | Type::U32 | Type::U64 => {
+            CborValue::Integer(unsigned_to_i64(dec.u64()?)?)
+        }
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => CborValue::Integer(dec.i64()?),
+        Type::Bytes => CborValue::Bytes(dec.bytes()?.to_vec()),
+        Type::String => CborValue::Text(dec.str()?.to_string()),
+        Type::Map => CborValue::Map(decode_map_nested(dec, depth + 1)?),
+        Type::Array => CborValue::Array(decode_array(dec, depth + 1)?),
+        Type::Null => {
+            dec.null()?;
+            CborValue::Null
+        }
+        Type::Tag => {
+            // A tag wraps one value and recurses like a container, so it
+            // counts toward the nesting limit; otherwise a long run of tags
+            // could still overflow the stack
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(Error::InvalidFormat(format!(
+                    "CBOR nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}"
+                )));
+            }
+            let tag = dec.tag()?;
+            CborValue::Tag(tag.as_u64(), Box::new(decode_value(dec, depth + 1)?))
+        }
+        _ => {
+            return Err(Error::InvalidFormat(format!(
+                "Unsupported CBOR type: {datatype:?}"
+            )))
+        }
+    };
+    Ok(value)
+}
+
 /// Decode a CBOR array
 fn decode_array(dec: &mut Decoder<'_>, depth: usize) -> Result<Vec<CborValue>, Error> {
     if depth >= MAX_NESTING_DEPTH {
@@ -1894,57 +1940,7 @@ fn decode_array(dec: &mut Decoder<'_>, depth: usize) -> Result<Vec<CborValue>, E
     let mut array = Vec::with_capacity(array_len.min(MAX_PREALLOCATED_ITEMS));
 
     for _ in 0..array_len {
-        // Try to decode based on the datatype
-        let datatype = dec.datatype()?;
-
-        // Handle each type separately
-        let value = if datatype == minicbor::data::Type::Int {
-            // Integer value
-            let i = dec.i64()?;
-            CborValue::Integer(i)
-        } else if datatype == minicbor::data::Type::U8
-            || datatype == minicbor::data::Type::U16
-            || datatype == minicbor::data::Type::U32
-            || datatype == minicbor::data::Type::U64
-        {
-            // Unsigned integer value
-            CborValue::Integer(unsigned_to_i64(dec.u64()?)?)
-        } else if datatype == minicbor::data::Type::I8
-            || datatype == minicbor::data::Type::I16
-            || datatype == minicbor::data::Type::I32
-            || datatype == minicbor::data::Type::I64
-        {
-            // Signed integer value
-            let i = dec.i64()?;
-            CborValue::Integer(i)
-        } else if datatype == minicbor::data::Type::Bytes {
-            // Byte string
-            let b = dec.bytes()?;
-            CborValue::Bytes(b.to_vec())
-        } else if datatype == minicbor::data::Type::String {
-            // Text string
-            let s = dec.str()?;
-            CborValue::Text(s.to_string())
-        } else if datatype == minicbor::data::Type::Map {
-            // Nested map
-            let nested_map = decode_map_nested(dec, depth + 1)?;
-            CborValue::Map(nested_map)
-        } else if datatype == minicbor::data::Type::Array {
-            // Nested array
-            let nested_array = decode_array(dec, depth + 1)?;
-            CborValue::Array(nested_array)
-        } else if datatype == minicbor::data::Type::Null {
-            // Null value
-            dec.null()?;
-            CborValue::Null
-        } else {
-            // Unsupported type
-            return Err(Error::InvalidFormat(format!(
-                "Unsupported CBOR type in array: {datatype:?}"
-            )));
-        };
-
-        array.push(value);
+        array.push(decode_value(dec, depth)?);
     }
 
     Ok(array)
@@ -1968,56 +1964,7 @@ fn decode_map_nested(dec: &mut Decoder<'_>, depth: usize) -> Result<HeaderMap, E
 
     for _ in 0..map_len {
         let key = dec.i32()?;
-
-        // Try to decode based on the datatype
-        let datatype = dec.datatype()?;
-
-        // Handle each type separately
-        let value = if datatype == minicbor::data::Type::Int {
-            // Integer value
-            let i = dec.i64()?;
-            CborValue::Integer(i)
-        } else if datatype == minicbor::data::Type::U8
-            || datatype == minicbor::data::Type::U16
-            || datatype == minicbor::data::Type::U32
-            || datatype == minicbor::data::Type::U64
-        {
-            // Unsigned integer value
-            CborValue::Integer(unsigned_to_i64(dec.u64()?)?)
-        } else if datatype == minicbor::data::Type::I8
-            || datatype == minicbor::data::Type::I16
-            || datatype == minicbor::data::Type::I32
-            || datatype == minicbor::data::Type::I64
-        {
-            // Signed integer value
-            let i = dec.i64()?;
-            CborValue::Integer(i)
-        } else if datatype == minicbor::data::Type::Bytes {
-            // Byte string
-            let b = dec.bytes()?;
-            CborValue::Bytes(b.to_vec())
-        } else if datatype == minicbor::data::Type::String {
-            // Text string
-            let s = dec.str()?;
-            CborValue::Text(s.to_string())
-        } else if datatype == minicbor::data::Type::Map {
-            // Nested map
-            let nested_map = decode_map_nested(dec, depth + 1)?;
-            CborValue::Map(nested_map)
-        } else if datatype == minicbor::data::Type::Array {
-            // Array
-            let array = decode_array(dec, depth + 1)?;
-            CborValue::Array(array)
-        } else if datatype == minicbor::data::Type::Null {
-            // Null value
-            dec.null()?;
-            CborValue::Null
-        } else {
-            // Unsupported type
-            return Err(Error::InvalidFormat(format!(
-                "Unsupported CBOR type: {datatype:?}"
-            )));
-        };
+        let value = decode_value(dec, depth)?;
 
         // A map with duplicate keys is not valid CBOR (RFC 8949 §5.6), and
         // COSE header labels must be unique (RFC 9052 §3). Keeping the last
@@ -2307,6 +2254,18 @@ mod decode_limit_tests {
         }
         v.push(0x80);
         assert_rejected_everywhere(&v);
+    }
+
+    #[test]
+    fn test_deep_tag_nesting_is_rejected_without_overflowing_the_stack() {
+        // 1(1(1(...(0)))): each tag recurses, so tags count toward the limit
+        let mut v = vec![0xc1; 200_000];
+        v.push(0x00);
+        assert_rejected_everywhere(&v);
+        // Within the limit, tags still decode
+        let mut ok = vec![0xc1; 30];
+        ok.push(0x00);
+        assert!(Token::from_bytes(&cose(HS256, &map_with(&ok), EMPTY)).is_ok());
     }
 
     #[test]
