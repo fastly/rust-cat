@@ -201,7 +201,7 @@ fn main() {
                 .with_audience("api.example.com")
                 .with_expiration(now + 7200),
         )
-        .custom_cbor(cat_keys::CATV, catv::with_version(1))
+        .custom_cbor(cat_keys::CATV, catv::create())
         .custom_cbor(cat_keys::CATPOR, catpor::create(10))
         .custom_array(
             cat_keys::CATNIP,
