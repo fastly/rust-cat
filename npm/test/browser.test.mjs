@@ -6,14 +6,11 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { launch, serve } from "./browser-util.mjs";
 
 const root = join(fileURLToPath(import.meta.url), "..", "..", "dist");
-const types = { ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
 
 // Throwaway test keys, the same ones src/tests.rs uses.
 const ES256 = {
@@ -23,44 +20,22 @@ const ES256 = {
 
 let server;
 let browser;
-let origin;
 
 before(async () => {
-  server = createServer(async (req, res) => {
-    const path = new URL(req.url, "http://localhost").pathname;
-    if (path === "/") {
-      res.writeHead(200, { "content-type": "text/html" });
-      return res.end("<!doctype html><title>test</title>");
-    }
-    const file = normalize(join(root, path));
-    if (!file.startsWith(root)) {
-      res.writeHead(403);
-      return res.end();
-    }
-    try {
-      const body = await readFile(file);
-      res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
-      res.end(body);
-    } catch {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ channel: process.env.CAT_BROWSER_CHANNEL || undefined });
+  server = await serve(root);
+  browser = await launch();
 });
 
 after(async () => {
   await browser?.close();
-  server?.close();
+  await server?.close();
 });
 
 test("the web build signs and verifies in a browser", async () => {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e));
-  await page.goto(origin);
+  await page.goto(server.origin);
 
   const result = await page.evaluate(async (keys) => {
     // No init() call: index.mjs awaits it.

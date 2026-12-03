@@ -202,8 +202,9 @@ try {
 
 The browser build finds its `.wasm` file with
 `new URL("…_bg.wasm", import.meta.url)` and uses top-level await. Vite and
-webpack 5 handle both without configuration. Other tools may need to be told
-to copy the `.wasm` file next to the JavaScript.
+webpack 5 handle both without configuration (the tests bundle an app with
+each and run it in Chromium). Other tools may need to be told to copy the
+`.wasm` file next to the JavaScript.
 
 ## Building from source
 
@@ -214,7 +215,8 @@ From this directory, with the `wasm32-unknown-unknown` Rust target and
 ```sh
 npm install
 npm run build        # or build:dev for a faster, unoptimized build
-npm test             # Node.js tests, type checks, and a headless Chromium test
+npm test             # Node.js tests, type checks, and headless Chromium tests
+                     # (the web build directly, and bundled by Vite and webpack)
 ```
 
 Set `CAT_BROWSER_CHANNEL=chrome` to run the browser test in an installed
