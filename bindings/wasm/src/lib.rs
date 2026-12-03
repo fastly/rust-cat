@@ -160,12 +160,25 @@ export interface VerifyOptions {
   /** Reject tokens without an `iss`, even when no `issuer` is given. */
   requireIss?: boolean;
   /**
-   * Expected `aud`, matching any entry of an array audience. Tokens without an
-   * `aud` are rejected too.
+   * The audience, or audiences, this recipient answers to. A token whose `aud`
+   * lists none of them is rejected, as is one without an `aud`. CTA-5007-B
+   * 4.6.2 requires recipients to check `aud`, so a token that has an `aud` is
+   * rejected (`UnverifiedClaim`) unless this is given or `skipAudienceCheck`
+   * is set. Matching is exact and case-sensitive.
    */
-  audience?: string;
-  /** Reject tokens without an `aud`, even when no `audience` is given. */
+  audience?: string | string[];
+  /**
+   * Reject tokens without an `aud`. A present `aud` still has to match
+   * `audience`.
+   */
   requireAud?: boolean;
+  /**
+   * Accept a token's `aud` without matching it. **Not CTA-5007-B conformant**:
+   * it accepts tokens issued for other recipients. Only for deployments that
+   * have agreed with their issuers not to enforce `aud`. Can't be combined
+   * with `audience`.
+   */
+  skipAudienceCheck?: boolean;
   /** Request URI to check the catu claim against. */
   uri?: string;
   /** HTTP method to check the catm claim against. */
@@ -219,6 +232,7 @@ export type CatErrorCode =
   | "MoqtNotAuthorized"
   | "MoqtRevalidationUnsupported"
   | "MoqtDpopRequired"
+  | "UnverifiedClaim"
   | "Other";
 
 /**
@@ -504,12 +518,19 @@ impl Token {
         self.inner.subject().map(str::to_owned)
     }
 
-    /// The audience when it's a single string. See `audiences` for arrays.
-    #[wasm_bindgen(getter)]
-    pub fn audience(&self) -> Option<String> {
+    /// The `aud` claim in the form it's encoded: a string, or an array of
+    /// strings. To match audiences, use `audiences` (or the `audience` verify
+    /// option), which treats both forms alike.
+    #[wasm_bindgen(getter, unchecked_return_type = "string | string[] | undefined")]
+    pub fn audience(&self) -> JsValue {
         match self.inner.audience() {
-            Some(Audience::One(aud)) => Some(aud.clone()),
-            _ => None,
+            Some(Audience::One(aud)) => JsValue::from_str(aud),
+            Some(Audience::Many(auds)) => auds
+                .iter()
+                .map(|aud| JsValue::from_str(aud))
+                .collect::<Array>()
+                .into(),
+            None => JsValue::UNDEFINED,
         }
     }
 
@@ -696,6 +717,20 @@ fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
     ))
 }
 
+/// Reads the `audience` verify option: a string or an array of strings.
+fn parse_expected_audiences(value: &JsValue) -> Result<Vec<String>> {
+    if value.is_undefined() {
+        return Ok(Vec::new());
+    }
+    match parse_audience(value) {
+        Ok(Some(Audience::One(aud))) => Ok(vec![aud]),
+        Ok(Some(Audience::Many(auds))) => Ok(auds),
+        _ => Err(type_error(
+            "options.audience: must be a string or an array of strings",
+        )),
+    }
+}
+
 fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     let mut options = VerificationOptions::new();
     let Some(fields) = Fields::optional(
@@ -710,6 +745,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "requireIss",
             "audience",
             "requireAud",
+            "skipAudienceCheck",
             "uri",
             "method",
             "tokenSeenBefore",
@@ -738,9 +774,12 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if let Some(v) = fields.boolean("requireIss")? {
         options.require_iss = v;
     }
-    options.expected_audiences = fields.string("audience")?.into_iter().collect();
+    options = options.expected_audiences(parse_expected_audiences(&fields.get("audience")?)?);
     if let Some(v) = fields.boolean("requireAud")? {
         options.require_aud = v;
+    }
+    if let Some(v) = fields.boolean("skipAudienceCheck")? {
+        options.skip_audience_check = v;
     }
     if let Some(uri) = fields.string("uri")? {
         options = options.verify_catu(true).uri(uri);

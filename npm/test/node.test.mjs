@@ -187,7 +187,7 @@ test("verification failures throw CatErrors with codes", () => {
   // The same checks one step at a time.
   const token = decodeToken(bytes);
   token.verifySignature("HS256", HMAC_KEY);
-  token.verifyClaims({ issuer: "issuer" });
+  token.verifyClaims({ issuer: "issuer", audience: "a" });
   throwsCat(() => token.verifySignature("HS256", otherKey), "SignatureVerification");
   throwsCat(() => token.verifyClaims({ now: now + 61 }), "Expired");
   // exp is only checked when present, unless required.
@@ -211,6 +211,42 @@ test("a key ID can't be in both headers", () => {
   );
 });
 
+test("a present aud must list an audience the verifier names (CTA-5007-B 4.6.2)", () => {
+  const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY), "UnverifiedClaim");
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { requireAud: true }), "UnverifiedClaim");
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { audience: "me" }), "InvalidAudience");
+  verifyToken(forOther, "HS256", HMAC_KEY, { audience: "someone-else" });
+  // Several names: any one matching is enough.
+  verifyToken(forOther, "HS256", HMAC_KEY, { audience: ["me", "someone-else"] });
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { audience: ["me", "you"] }), "InvalidAudience");
+  // An empty array lists no recipient.
+  const empty = signToken({ alg: "HS256", aud: [] }, HMAC_KEY);
+  throwsCat(() => verifyToken(empty, "HS256", HMAC_KEY), "UnverifiedClaim");
+  throwsCat(() => verifyToken(empty, "HS256", HMAC_KEY, { audience: "me" }), "InvalidAudience");
+  // No aud is fine unless one is expected or required.
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  verifyToken(bare, "HS256", HMAC_KEY);
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: "me" }), "MissingClaim");
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: 42 }), TypeError);
+});
+
+test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
+  const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
+  verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });
+  verifyToken(signToken({ alg: "HS256", aud: [] }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true });
+  // Naming an audience and skipping the check contradict each other.
+  throwsCat(
+    () => verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true, audience: "me" }),
+    "InvalidClaimValue",
+  );
+  // requireAud still requires presence.
+  throwsCat(
+    () => verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true, requireAud: true }),
+    "MissingClaim",
+  );
+});
+
 test("not-yet-valid tokens are rejected until nbf", () => {
   const now = currentTimestamp();
   const bytes = signToken({ alg: "HS256", nbf: now + 100 }, HMAC_KEY);
@@ -222,9 +258,17 @@ test("not-yet-valid tokens are rejected until nbf", () => {
 test("array audiences", () => {
   const bytes = signToken({ alg: "HS256", aud: ["a", "b"] }, HMAC_KEY);
   const token = verifyToken(bytes, "HS256", HMAC_KEY, { audience: "b" });
-  assert.equal(token.audience, undefined);
+  // audience is the encoded form; audiences treats both forms alike.
+  assert.deepEqual(token.audience, ["a", "b"]);
   assert.deepEqual(token.audiences, ["a", "b"]);
   throwsCat(() => token.verifyClaims({ audience: "c" }), "InvalidAudience");
+  // A one-entry array stays an array; a string stays a string.
+  const one = decodeToken(signToken({ alg: "HS256", aud: ["a"] }, HMAC_KEY));
+  assert.deepEqual(one.audience, ["a"]);
+  assert.deepEqual(one.payload().get(3), ["a"]);
+  const text = decodeToken(signToken({ alg: "HS256", aud: "a" }, HMAC_KEY));
+  assert.equal(text.audience, "a");
+  assert.deepEqual(text.audiences, ["a"]);
 });
 
 test("CAT claims are checked against the request context", () => {

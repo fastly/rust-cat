@@ -68,12 +68,18 @@ Options:
 | `verifyExp`, `verifyNbf` | check `exp` / `nbf` when present (default `true`) |
 | `requireExp` | reject tokens without `exp` |
 | `issuer` | expected `iss`; tokens without one are rejected |
-| `audience` | expected `aud` (any entry of an array matches); tokens without one are rejected |
+| `audience` | the audience, or audiences (`string[]`), this recipient answers to; a token whose `aud` lists none of them, or that has no `aud`, is rejected |
+| `skipAudienceCheck` | accept a token's `aud` without matching it — **not CTA-5007-B conformant**, for deployments that have agreed with their issuers not to enforce `aud` |
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
 | `uri` | request URI, checked against `catu` |
 | `method` | HTTP method, checked against `catm` |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
 | `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
+
+`aud` is different: CTA-5007-B requires every recipient to check it, so a
+token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
+`audience` (or opt out with `skipAudienceCheck`). A token without an `aud`
+is accepted unless `audience` or `requireAud` is set.
 
 Each CAT check runs only when you pass what it checks against. A token
 restricted to a URI isn't rejected if you don't pass `uri`, so pass every
@@ -186,6 +192,10 @@ verifying, or a label to the readers, to use others.
 
 Decoded maps are always `Map`s, and decoded floats are plain numbers.
 `undefined` isn't supported.
+
+`token.audience` is the `aud` claim as encoded: a string, or an array of
+strings. To match audiences use `token.audiences`, which is every audience in
+either form, or the `audience` verify option.
 
 `token.claims()` returns the claims other than the registered ones (1–7),
 which have their own getters (`issuer`, `audiences`, `expiration`, …).

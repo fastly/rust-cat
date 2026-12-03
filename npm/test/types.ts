@@ -41,12 +41,14 @@ const bytes: Uint8Array = signToken(spec, key);
 
 const options: VerifyOptions = {
   issuer: "iss",
+  audience: ["cdn-a", "cdn-b"],
   uri: "https://cdn.example.com/a",
   fingerprint: { type: FingerprintType.JA4, value: "t13d" },
 };
 const token: Token = verifyToken(bytes, "HS256", key, options);
 verifyToken(bytes, "ES256", key); // options are optional
 const issuer: string | undefined = token.issuer;
+const aud: string | string[] | undefined = token.audience;
 const exp: number | undefined = token.expiration;
 const kid: string | Uint8Array | undefined = token.keyId;
 const tokenAlg: Algorithm | undefined = token.algorithm;
@@ -85,6 +87,8 @@ try {
 
 // @ts-expect-error unknown algorithm
 verifyToken(bytes, "HS512", key);
+verifyToken(bytes, "HS256", key, { skipAudienceCheck: true });
+const unverified: CatError["code"] = "UnverifiedClaim";
 // @ts-expect-error misspelled option
 verifyToken(bytes, "HS256", key, { expectedIssuer: "x" });
 // @ts-expect-error alg is required
@@ -97,4 +101,4 @@ signToken({ alg, claims: new Map([[900, undefined]]) }, key);
 // @ts-expect-error codes are a closed set
 const badCode: CatError["code"] = "Nope";
 
-export { issuer, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText };
+export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText };
