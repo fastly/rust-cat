@@ -70,7 +70,7 @@
 //! use common_access_token::{
 //!     Algorithm, KeyId, RegisteredClaims, TokenBuilder, VerificationOptions, VerifyingKey,
 //!     cat_keys, catm, catr, catreplay, catu, uri_components, current_timestamp,
-//!     cattprint, FingerprintType
+//!     catnetprint, FingerprintType
 //! };
 //! use std::collections::BTreeMap;
 //!
@@ -103,7 +103,7 @@
 //!     .custom_cbor(cat_keys::CATU, catu::create(catu_components))
 //!     .custom_array(cat_keys::CATM, catm::create(allowed_methods))
 //!     .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
-//!     .custom_cbor(cat_keys::CATTPRINT, cattprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"))
+//!     .custom_cbor(cat_keys::CATNETPRINT, catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"))
 //!     .sign(key)
 //!     .expect("Failed to sign token");
 //!
@@ -145,14 +145,14 @@ pub mod utils;
 mod tests_clock;
 
 pub use cat_claims::{
-    catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm, catnip,
-    catpor, catr, catreplay, cattpk, cattprint, catu, catv,
+    catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
+    catnetprint, catnip, catpor, catr, catreplay, cattpk, catu, catv,
 };
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
     cat_keys, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
-    moqt_match_types, renewal_params, renewal_types, replay_values, tprint_params, uri_components,
-    FingerprintType,
+    moqt_match_types, netprint_params, renewal_params, renewal_types, replay_values,
+    uri_components, FingerprintType,
 };
 pub use error::Error;
 pub use header::{Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey};
@@ -174,6 +174,8 @@ mod tests_cose;
 mod tests;
 #[cfg(test)]
 mod tests_audience;
+#[cfg(test)]
+mod tests_catnetprint;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]

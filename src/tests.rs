@@ -1,7 +1,7 @@
 //! Tests for Common Access Token
 
 use crate::{
-    cat_keys, catm, catr, catreplay, cattprint, catu,
+    cat_keys, catm, catnetprint, catr, catreplay, catu,
     claims::RegisteredClaims,
     constants::{uri_components, FingerprintType},
     header::{Algorithm, AlgorithmClass, CborValue, KeyId, VerifyingKey},
@@ -1457,12 +1457,12 @@ fn test_catu_stem_with_multiple_dots() {
 }
 
 #[test]
-fn test_cattprint_token() {
+fn test_catnetprint_token() {
     let key = b"test-key-for-hmac-sha256-algorithm";
     let test_fingerprint_type = FingerprintType::JA4;
     let test_fingerprint_value = "t13d1516h2_8daaf6152771_b186095e22b6";
 
-    // Create a token with CATTPRINT claim
+    // Create a token with CATNETPRINT claim
     let token = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
         .registered_claims(
@@ -1471,19 +1471,19 @@ fn test_cattprint_token() {
                 .with_expiration(current_timestamp() + 3600),
         )
         .custom_cbor(
-            cat_keys::CATTPRINT,
-            cattprint::create(test_fingerprint_type, test_fingerprint_value),
+            cat_keys::CATNETPRINT,
+            catnetprint::create(test_fingerprint_type, test_fingerprint_value),
         )
         .sign(key)
         .expect("Failed to sign token");
 
-    // Extract and verify the CATTPRINT claim
-    if let Some(CborValue::Map(cattprint_map)) = token.claims.custom.get(&cat_keys::CATTPRINT) {
-        use crate::constants::tprint_params;
+    // Extract and verify the CATNETPRINT claim
+    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+        use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1492,19 +1492,19 @@ fn test_cattprint_token() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
             panic!("Missing or invalid fingerprint value");
         }
     } else {
-        panic!("Missing or invalid CATTPRINT claim");
+        panic!("Missing or invalid CATNETPRINT claim");
     }
 
-    // Test valid TLS Fingerprint
+    // Test valid Network Fingerprint
     let options = VerificationOptions::new()
-        .verify_cattprint(true)
+        .verify_catnetprint(true)
         .fingerprint_type(test_fingerprint_type)
         .fingerprint_value(test_fingerprint_value);
 
@@ -1512,12 +1512,12 @@ fn test_cattprint_token() {
 }
 
 #[test]
-fn test_cattprint_token_fingerprint_type_not_match() {
+fn test_catnetprint_token_fingerprint_type_not_match() {
     let key = b"test-key-for-hmac-sha256-algorithm";
     let test_fingerprint_type = FingerprintType::JA4;
     let test_fingerprint_value = "t13d1516h2_8daaf6152771_b186095e22b6";
 
-    // Create a token with CATTPRINT claim
+    // Create a token with CATNETPRINT claim
     let token = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
         .registered_claims(
@@ -1526,19 +1526,19 @@ fn test_cattprint_token_fingerprint_type_not_match() {
                 .with_expiration(current_timestamp() + 3600),
         )
         .custom_cbor(
-            cat_keys::CATTPRINT,
-            cattprint::create(test_fingerprint_type, test_fingerprint_value),
+            cat_keys::CATNETPRINT,
+            catnetprint::create(test_fingerprint_type, test_fingerprint_value),
         )
         .sign(key)
         .expect("Failed to sign token");
 
-    // Extract and verify the CATTPRINT claim
-    if let Some(CborValue::Map(cattprint_map)) = token.claims.custom.get(&cat_keys::CATTPRINT) {
-        use crate::constants::tprint_params;
+    // Extract and verify the CATNETPRINT claim
+    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+        use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1547,19 +1547,19 @@ fn test_cattprint_token_fingerprint_type_not_match() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
             panic!("Missing or invalid fingerprint value");
         }
     } else {
-        panic!("Missing or invalid CATTPRINT claim");
+        panic!("Missing or invalid CATNETPRINT claim");
     }
 
-    // Test valid TLS Fingerprint
+    // Test valid Network Fingerprint
     let options = VerificationOptions::new()
-        .verify_cattprint(true)
+        .verify_catnetprint(true)
         .fingerprint_type(FingerprintType::JA3)
         .fingerprint_value(test_fingerprint_value);
 
@@ -1569,23 +1569,23 @@ fn test_cattprint_token_fingerprint_type_not_match() {
         "Expected error due to fingerprint type mismatch"
     );
     match result {
-        Err(crate::Error::InvalidTLSFingerprintClaim(msg)) => {
+        Err(crate::Error::InvalidNetworkFingerprintClaim(msg)) => {
             assert_eq!(
-                msg, "TLS Fingerprint Type 'JA4' does not match required value 'JA3'",
+                msg, "Network Fingerprint Type 'JA4' does not match required value 'JA3'",
                 "Error message does not match expected value"
             );
         } // Expected
-        _ => panic!("Expected InvalidTLSFingerprintClaim error"),
+        _ => panic!("Expected InvalidNetworkFingerprintClaim error"),
     }
 }
 
 #[test]
-fn test_cattprint_token_fingerprint_value_not_match() {
+fn test_catnetprint_token_fingerprint_value_not_match() {
     let key = b"test-key-for-hmac-sha256-algorithm";
     let test_fingerprint_type = FingerprintType::JA4;
     let test_fingerprint_value = "t13d1516h2_8daaf6152771_b186095e22b6";
 
-    // Create a token with CATTPRINT claim
+    // Create a token with CATNETPRINT claim
     let token = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
         .registered_claims(
@@ -1594,19 +1594,19 @@ fn test_cattprint_token_fingerprint_value_not_match() {
                 .with_expiration(current_timestamp() + 3600),
         )
         .custom_cbor(
-            cat_keys::CATTPRINT,
-            cattprint::create(test_fingerprint_type, test_fingerprint_value),
+            cat_keys::CATNETPRINT,
+            catnetprint::create(test_fingerprint_type, test_fingerprint_value),
         )
         .sign(key)
         .expect("Failed to sign token");
 
-    // Extract and verify the CATTPRINT claim
-    if let Some(CborValue::Map(cattprint_map)) = token.claims.custom.get(&cat_keys::CATTPRINT) {
-        use crate::constants::tprint_params;
+    // Extract and verify the CATNETPRINT claim
+    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+        use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1615,20 +1615,20 @@ fn test_cattprint_token_fingerprint_value_not_match() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            cattprint_map.get(&tprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
             panic!("Missing or invalid fingerprint value");
         }
     } else {
-        panic!("Missing or invalid CATTPRINT claim");
+        panic!("Missing or invalid CATNETPRINT claim");
     }
 
-    // Test valid TLS Fingerprint
+    // Test valid Network Fingerprint
     let test_fingerprint_value_not_match = "t65a1516h2_8daaf6152771_b186095e22d3";
     let options = VerificationOptions::new()
-        .verify_cattprint(true)
+        .verify_catnetprint(true)
         .fingerprint_type(test_fingerprint_type)
         .fingerprint_value(test_fingerprint_value_not_match);
 
@@ -1638,14 +1638,14 @@ fn test_cattprint_token_fingerprint_value_not_match() {
         "Expected error due to fingerprint type mismatch"
     );
     match result {
-        Err(crate::Error::InvalidTLSFingerprintClaim(msg)) => {
+        Err(crate::Error::InvalidNetworkFingerprintClaim(msg)) => {
             assert_eq!(
                 msg,
-                "TLS Fingerprint Value 't13d1516h2_8daaf6152771_b186095e22b6' does not match required value 't65a1516h2_8daaf6152771_b186095e22d3'",
+                "Network Fingerprint Value 't13d1516h2_8daaf6152771_b186095e22b6' does not match required value 't65a1516h2_8daaf6152771_b186095e22d3'",
                 "Error message does not match expected value"
             );
         } // Expected
-        _ => panic!("Expected InvalidTLSFingerprintClaim error"),
+        _ => panic!("Expected InvalidNetworkFingerprintClaim error"),
     }
 }
 

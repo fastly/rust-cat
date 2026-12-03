@@ -298,12 +298,12 @@ follow version 1 can opt out with `skip_catv_check(true)`, which ignores `catv`
 entirely. Like `skip_audience_check`, that isn't CTA-5007-B conformant.
 
 `catv` versions CTA-5007-B itself, so claims defined outside it, such as
-`cattprint` and the MoQ `moqt` claims, don't change it. Tokens that carry them
-still use `catv` 1, or omit it. Such claims extend a token through their own
-claim keys instead. A recipient that doesn't understand a claim ignores it
+`catnetprint` and the MoQ `moqt` claims, don't change it. Tokens that carry
+them still use `catv` 1, or omit it. Such claims extend a token through their
+own claim keys instead. A recipient that doesn't understand a claim ignores it
 (CTA-5007-B 4.3.1.5), so it doesn't enforce the restriction either: send these
 tokens only to recipients that support the claims, and enable their checks
-(`verify_cattprint`, `verify_moqt`) on the recipient.
+(`verify_catnetprint`, `verify_moqt`) on the recipient.
 
 ### Multiple Token Formats Support
 
@@ -459,6 +459,34 @@ The `cat_keys` module provides constants for all CAT-specific claim keys:
 - `CATDPOP` - Common Access Token DPoP Settings (catdpop) claim key
 - `CATIF` - Common Access Token If (catif) claim key
 - `CATR` - Common Access Token Renewal (catr) claim key
+- `CATNETPRINT` - Common Access Token Network Fingerprint (catnetprint) claim
+  key; provisional, see below
+
+### CATNETPRINT (Common Access Token Network Fingerprint)
+
+`catnetprint` restricts a token to a client with a given network fingerprint:
+JA3 or JA4 for TLS, or another JA4-family fingerprint such as JA4H (HTTP), JA4T
+(TCP) or JA4D (DHCP). It isn't part of CTA-5007-B and is intended to be proposed
+for a future revision. Until a key is registered, `cat_keys::CATNETPRINT` is
+-66000, from the RFC 8392 Private Use range, and may change.
+
+```rust
+use common_access_token::{cat_keys, catnetprint, FingerprintType, TokenBuilder, VerificationOptions};
+
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .custom_cbor(
+        cat_keys::CATNETPRINT,
+        catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"),
+    );
+
+let options = VerificationOptions::new()
+    .verify_catnetprint(true)
+    .fingerprint_type(FingerprintType::JA4)
+    .fingerprint_value("t13d1516h2_8daaf6152771_b186095e22b6");
+// A deployment that agrees on another key can read the claim there:
+// .catnetprint_label(-66001)
+```
 
 ## Media over QUIC (MoQ) Tokens
 

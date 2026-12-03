@@ -1,7 +1,7 @@
 //! Token implementation for Common Access Token
 
 use crate::claims::{Claims, ClaimsMap, RegisteredClaims};
-use crate::constants::tprint_params;
+use crate::constants::netprint_params;
 use crate::error::Error;
 use crate::header::{
     labels, Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey,
@@ -397,8 +397,8 @@ impl Token {
             self.verify_catreplay_claim(options)?;
         }
 
-        if options.verify_cattprint {
-            self.verify_cattprint_claim(options)?;
+        if options.verify_catnetprint {
+            self.verify_catnetprint_claim(options)?;
         }
 
         if options.verify_moqt {
@@ -768,16 +768,14 @@ impl Token {
         }
     }
 
-    /// Verify the CATTPRINT (TLS Fingerprint) claim against the provided fingerprint type and value
-    fn verify_cattprint_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::cat_keys;
-
+    /// Verify the CATNETPRINT (Network Fingerprint) claim against the provided fingerprint type and value
+    fn verify_catnetprint_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         // Get the Fingerprint type to verify against
         let fingerprint_type = match &options.fingerprint_type {
             Some(fingerprint_type) => fingerprint_type,
             None => {
                 return Err(Error::InvalidClaimValue(
-                    "No Fingerprint Type provided for CATTPRINT verification".to_string(),
+                    "No Fingerprint Type provided for CATNETPRINT verification".to_string(),
                 ))
             }
         };
@@ -787,60 +785,60 @@ impl Token {
             Some(fingerprint_value) => fingerprint_value,
             None => {
                 return Err(Error::InvalidClaimValue(
-                    "No Fingerprint Value provided for CATTPRINT verification".to_string(),
+                    "No Fingerprint Value provided for CATNETPRINT verification".to_string(),
                 ))
             }
         };
 
-        // Check if token has CATTPRINT claim
-        let cattprint_claim = match self.claims.custom.get(&cat_keys::CATTPRINT) {
+        // Check if token has CATNETPRINT claim
+        let catnetprint_claim = match self.claims.custom.get(&options.catnetprint_label) {
             Some(claim) => claim,
-            None => return Ok(()), // No CATTPRINT claim, so nothing to verify
+            None => return Ok(()), // No CATNETPRINT claim, so nothing to verify
         };
 
-        // CATTPRINT claim should be a map of 2 values
-        let cattprint_map = match cattprint_claim {
-            CborValue::Map(cattprint_map) => cattprint_map,
+        // CATNETPRINT claim should be a map of 2 values
+        let catnetprint_map = match catnetprint_claim {
+            CborValue::Map(catnetprint_map) => catnetprint_map,
             _ => {
-                return Err(Error::InvalidTLSFingerprintClaim(
-                    "CATTPRINT claim is not a map".to_string(),
+                return Err(Error::InvalidNetworkFingerprintClaim(
+                    "CATNETPRINT claim is not a map".to_string(),
                 ))
             }
         };
 
         // Check if the provided Fingerprint Type matches
-        let claim_fingerprint_type = cattprint_map.get(&tprint_params::FINGERPRINT_TYPE);
+        let claim_fingerprint_type = catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE);
         if let Some(CborValue::Integer(claim_type)) = claim_fingerprint_type {
             if *claim_type != (*fingerprint_type as i64) {
                 // Convert claim_type (i64) to FingerprintType for human-readable name
                 let claim_type_name = FingerprintType::from_i64(*claim_type)
                     .map(|ft| ft.as_str())
                     .unwrap_or("<unknown>");
-                return Err(Error::InvalidTLSFingerprintClaim(format!(
-                    "TLS Fingerprint Type '{}' does not match required value '{}'",
+                return Err(Error::InvalidNetworkFingerprintClaim(format!(
+                    "Network Fingerprint Type '{}' does not match required value '{}'",
                     claim_type_name,
                     fingerprint_type.as_str()
                 )));
             }
         } else {
-            return Err(Error::InvalidTLSFingerprintClaim(
-                "Missing or invalid Fingerprint Type in CATTPRINT claim".to_string(),
+            return Err(Error::InvalidNetworkFingerprintClaim(
+                "Missing or invalid Fingerprint Type in CATNETPRINT claim".to_string(),
             ));
         }
 
         // Check if the provided Fingerprint Value matches
         let fingerprint_value_lower = fingerprint_value.to_lowercase();
-        let claim_fingerprint_value = cattprint_map.get(&tprint_params::FINGERPRINT_VALUE);
+        let claim_fingerprint_value = catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE);
         if let Some(CborValue::Text(claim_value)) = claim_fingerprint_value {
             if claim_value.to_lowercase() != fingerprint_value_lower {
-                return Err(Error::InvalidTLSFingerprintClaim(format!(
-                    "TLS Fingerprint Value '{}' does not match required value '{}'",
+                return Err(Error::InvalidNetworkFingerprintClaim(format!(
+                    "Network Fingerprint Value '{}' does not match required value '{}'",
                     claim_value, fingerprint_value
                 )));
             }
         } else {
-            return Err(Error::InvalidTLSFingerprintClaim(
-                "Missing or invalid Fingerprint Value in CATTPRINT claim".to_string(),
+            return Err(Error::InvalidNetworkFingerprintClaim(
+                "Missing or invalid Fingerprint Value in CATNETPRINT claim".to_string(),
             ));
         }
 
@@ -1413,12 +1411,16 @@ pub struct VerificationOptions {
     /// verify), and the unprotected header and CWT tag aren't signed, so one
     /// token can have several valid encodings.
     pub token_seen_before: bool,
-    /// Verify CAT-specific TLS Fingerprint claim (CATTPRINT) against provided Fingerprint Type and Value
-    pub verify_cattprint: bool,
-    /// Fingerprint Type to verify against CATTPRINT claim
+    /// Verify CAT-specific Network Fingerprint claim (CATNETPRINT) against provided Fingerprint Type and Value
+    pub verify_catnetprint: bool,
+    /// Fingerprint Type to verify against CATNETPRINT claim
     pub fingerprint_type: Option<FingerprintType>,
-    /// Fingerprint Value to verify against CATTPRINT claim
+    /// Fingerprint Value to verify against CATNETPRINT claim
     pub fingerprint_value: Option<String>,
+    /// Label under which the CATNETPRINT claim is read (default
+    /// [`cat_keys::CATNETPRINT`](crate::cat_keys::CATNETPRINT), a provisional
+    /// private-use key)
+    pub catnetprint_label: i32,
     /// Verify MoQ Transport claims (moqt, moqt-reval) against `moqt_request`
     ///
     /// Tokens without a moqt claim are denied. Tokens with a `cnf` claim are
@@ -1467,7 +1469,8 @@ impl VerificationOptions {
             http_method: None,
             verify_catreplay: false,
             token_seen_before: false,
-            verify_cattprint: false,
+            verify_catnetprint: false,
+            catnetprint_label: crate::constants::cat_keys::CATNETPRINT,
             fingerprint_type: None,
             fingerprint_value: None,
             verify_moqt: false,
@@ -1633,19 +1636,30 @@ impl VerificationOptions {
         self
     }
 
-    /// Set whether to verify CAT-specific TLS Fingerprint claim (CATTPRINT)
-    pub fn verify_cattprint(mut self, verify: bool) -> Self {
-        self.verify_cattprint = verify;
+    /// Set whether to verify CAT-specific Network Fingerprint claim (CATNETPRINT)
+    pub fn verify_catnetprint(mut self, verify: bool) -> Self {
+        self.verify_catnetprint = verify;
         self
     }
 
-    /// Set fingerprint type to verify for the CATTPRINT claim
+    /// Read the CATNETPRINT claim under `label` instead of
+    /// [`cat_keys::CATNETPRINT`](crate::cat_keys::CATNETPRINT).
+    ///
+    /// `catnetprint` has no registered claim key yet, and its default is a
+    /// private-use value. Use this to follow the key a deployment agrees on,
+    /// or a registered key before this crate's default changes.
+    pub fn catnetprint_label(mut self, label: i32) -> Self {
+        self.catnetprint_label = label;
+        self
+    }
+
+    /// Set fingerprint type to verify for the CATNETPRINT claim
     pub fn fingerprint_type(mut self, fingerprint_type: FingerprintType) -> Self {
         self.fingerprint_type = Some(fingerprint_type);
         self
     }
 
-    /// Set fingerprint value to verify for the CATTPRINT claim
+    /// Set fingerprint value to verify for the CATNETPRINT claim
     pub fn fingerprint_value<S: Into<String>>(mut self, fingerprint_value: S) -> Self {
         self.fingerprint_value = Some(fingerprint_value.into());
         self

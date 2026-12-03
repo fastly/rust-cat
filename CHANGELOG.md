@@ -50,6 +50,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted as before.
 - `catv::with_version` is deprecated: recipients reject any version but 1.
   Use `catv::create()`, or leave `catv` out.
+- **Breaking:** the TLS fingerprint claim `cattprint` is now `catnetprint`
+  (Network Fingerprint), since its fingerprint types include HTTP, TCP, DHCP
+  and SSH fingerprints, not only TLS. Its claim key moves from 324 to -66000.
+  324 is unassigned, but it's the next key in the CTA-5007 block and likely to
+  be registered for another claim; `catnetprint` isn't part of CTA-5007-B, so
+  it now uses a provisional key from the RFC 8392 Private Use range, clear of
+  the MoQ placeholders. Tokens carrying the claim under 324 are no longer
+  checked. Renamed, with no deprecated aliases: `cat_keys::CATTPRINT` to
+  `CATNETPRINT`, the `cattprint` module to `catnetprint`, `tprint_params` to
+  `netprint_params`, `VerificationOptions::verify_cattprint` (field and
+  method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
+  `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
 #### Migrating from 0.5
 
@@ -73,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::UnsupportedVersion` or `Error::InvalidClaimValue`. Have the issuers
   emit `catv` 1 or leave it out. Until they do, `skip_catv_check(true)`
   ignores `catv`, which isn't CTA-5007-B conformant.
+- `cattprint`, `CATTPRINT`, `tprint_params`, `verify_cattprint` and
+  `InvalidTLSFingerprintClaim` become `catnetprint`, `CATNETPRINT`,
+  `netprint_params`, `verify_catnetprint` and `InvalidNetworkFingerprintClaim`.
+  Issuers and verifiers must upgrade together, since the claim's key changes
+  from 324 to -66000. A deployment that needs another key can read it with
+  `VerificationOptions::catnetprint_label`.
 
 ### Added
 
@@ -88,6 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::skip_catv_check`, an explicit, non-conformant
   opt-out that ignores `catv`. It's off by default.
 - `Error::UnsupportedVersion`, for a `catv` naming a version other than 1.
+- `VerificationOptions::catnetprint_label`, the key under which the
+  `catnetprint` claim is read, for deployments that agree on another key or
+  adopt a registered one before this crate's default changes.
 
 ### Fixed
 

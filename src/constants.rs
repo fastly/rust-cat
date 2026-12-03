@@ -37,8 +37,17 @@ pub mod cat_keys {
     pub const CATIF: i32 = 322;
     /// Common Access Token Renewal (catr) claim key
     pub const CATR: i32 = 323;
-    /// Common Access Token TLS Fingerprint (cattprint) claim key
-    pub const CATTPRINT: i32 = 324;
+    /// Common Access Token Network Fingerprint (catnetprint) claim key
+    ///
+    /// **Provisional.** `catnetprint` isn't part of CTA-5007-B and has no
+    /// IANA-registered key, so this is a value from the RFC 8392 Private Use
+    /// range (below -65536), clear of the MoQ placeholders in [`moqt_keys`].
+    /// It will change if the claim is registered. Verifiers can follow a
+    /// different key with
+    /// [`VerificationOptions::catnetprint_label`](crate::VerificationOptions::catnetprint_label).
+    ///
+    /// [`moqt_keys`]: crate::moqt_keys
+    pub const CATNETPRINT: i32 = -66000;
 }
 
 /// URI component identifiers for CATU claim
@@ -179,11 +188,11 @@ pub mod replay_values {
     pub const REUSE_DETECTION: i32 = 2;
 }
 
-// Parameter labels for CATTPRINT claim
-pub mod tprint_params {
-    /// TLS Fingerprint Type
+/// Parameter labels for the CATNETPRINT claim
+pub mod netprint_params {
+    /// Network Fingerprint Type
     pub const FINGERPRINT_TYPE: i32 = 0;
-    /// TLS Fingerprint Value
+    /// Network Fingerprint Value
     pub const FINGERPRINT_VALUE: i32 = 1;
 }
 
