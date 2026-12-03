@@ -2283,9 +2283,6 @@ fn normalize_percent_encoding(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
-/// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
-/// The value must be the unsigned integer 1; another unsigned integer is a
-/// version this crate doesn't support, and any other value is malformed.
 /// The most `catm` members this crate processes. CTA-5007-B 4.6.11 requires
 /// recipients to process at least 50, and a token with more members than the
 /// recipient processes is invalid.
@@ -2295,6 +2292,9 @@ const _: () = assert!(
     "CTA-5007-B 4.6.11 requires at least 50"
 );
 
+/// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
+/// The value must be the unsigned integer 1; another unsigned integer is a
+/// version this crate doesn't support, and any other value is malformed.
 fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     match catv {
         None | Some(CborValue::Integer(1)) => Ok(()),
