@@ -410,6 +410,10 @@ The CATR module provides several renewal types:
 ### CATM (Common Access Token Methods)
 
 The CATM claim limits the HTTP methods that can be used with the token.
+Methods are compared exactly, as CTA-5007-B §4.6.11 and HTTP (RFC 9110 §9.1)
+require, so a claim listing `GET` doesn't match a request method `get`. The
+claim must be a non-empty array of text, and a claim with more than
+`MAX_CATM_METHODS` (64) members makes the token invalid.
 
 ```rust
 use common_access_token::{cat_keys, catm, TokenBuilder};
