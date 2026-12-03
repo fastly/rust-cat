@@ -26,6 +26,7 @@ fn main() {
 
     // Verify the claims
     let options = VerificationOptions::new()
+        .expected_audience("example-audience")
         .verify_exp(true)
         .expected_issuer("example-issuer");
 

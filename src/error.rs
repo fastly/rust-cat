@@ -124,6 +124,11 @@ pub enum Error {
     #[error("MoQ DPoP proof required: {0}")]
     MoqtDpopRequired(String),
 
+    /// The token carries a claim the verifier was required to check but
+    /// wasn't configured for, such as an `aud` with no expected audience set
+    #[error("Unverified claim: {0}")]
+    UnverifiedClaim(String),
+
     /// Other error
     #[error("Other error: {0}")]
     Other(String),

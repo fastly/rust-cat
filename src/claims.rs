@@ -1114,12 +1114,16 @@ mod strict_decoding_tests {
         let token =
             Token::from_bytes(&token_bytes_with(keys::AUD, CborValue::Array(vec![]))).unwrap();
         assert!(token.audiences().is_empty());
-        // A present but empty aud is not a missing one (RFC 7519 §4.1.3)
+        // A present but empty aud is not a missing one (RFC 7519 §4.1.3), and
+        // no recipient can identify with it, so it's rejected either way
         assert!(matches!(
             token.verify_claims(&VerificationOptions::new().expected_audience("relay")),
             Err(Error::InvalidAudience)
         ));
-        assert!(token.verify_claims(&VerificationOptions::new()).is_ok());
+        assert!(matches!(
+            token.verify_claims(&VerificationOptions::new()),
+            Err(Error::UnverifiedClaim(_))
+        ));
     }
 
     #[test]

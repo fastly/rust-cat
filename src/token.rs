@@ -347,17 +347,34 @@ impl Token {
             _ => {}
         }
 
-        // Check audience. An array-valued aud matches if any entry does, so an
-        // empty array matches nothing. Expecting an audience also requires the
-        // claim, as for the issuer.
-        let aud_present = self.claims.registered.aud.is_some();
-        if !aud_present {
-            if options.expected_audience.is_some() || options.require_aud {
-                return Err(Error::MissingClaim("aud".to_string()));
+        // Check audience. CTA-5007-B 4.6.2 (RFC 8392 3.1.3, RFC 7519 4.1.3):
+        // a recipient MUST support aud and MUST identify with an entry of a
+        // present one, so a present aud fails unless the verifier names its
+        // audiences and one of them is listed. An empty array lists no
+        // recipient and never matches. An absent aud is fine (it's optional
+        // for issuers) unless an audience is expected or required.
+        if options.skip_audience_check && !options.expected_audiences.is_empty() {
+            return Err(Error::InvalidClaimValue(
+                "skip_audience_check and expected audiences can't both be set".to_string(),
+            ));
+        }
+        match &self.claims.registered.aud {
+            None => {
+                if !options.expected_audiences.is_empty() || options.require_aud {
+                    return Err(Error::MissingClaim("aud".to_string()));
+                }
             }
-        } else if let Some(expected_aud) = &options.expected_audience {
-            if !self.audiences().contains(&expected_aud.as_str()) {
-                return Err(Error::InvalidAudience);
+            Some(_) if options.skip_audience_check => {}
+            Some(_) if options.expected_audiences.is_empty() => {
+                return Err(Error::UnverifiedClaim(
+                    "aud: the token names its recipients, but no expected audience is set"
+                        .to_string(),
+                ));
+            }
+            Some(aud) => {
+                if !options.expected_audiences.iter().any(|e| aud.contains(e)) {
+                    return Err(Error::InvalidAudience);
+                }
             }
         }
 
@@ -1092,7 +1109,7 @@ impl Token {
     /// To match audiences, use [`Token::audiences`] or
     /// [`Audience::contains`](crate::Audience::contains), which treat both
     /// forms alike, or set
-    /// [`VerificationOptions::expected_audience`].
+    /// [`VerificationOptions::expected_audiences`].
     ///
     /// # Example
     ///
@@ -1344,12 +1361,18 @@ pub struct VerificationOptions {
     pub expected_issuer: Option<String>,
     /// Require an `iss` claim, whether or not `expected_issuer` is set
     pub require_iss: bool,
-    /// Expected audience. A token without an `aud` claim fails with
-    /// `Error::MissingClaim`, and one whose `aud` doesn't include it with
-    /// `Error::InvalidAudience`.
-    pub expected_audience: Option<String>,
-    /// Require an `aud` claim, whether or not `expected_audience` is set
+    /// The audiences this recipient answers to. A token whose `aud` lists none
+    /// of them fails with `Error::InvalidAudience`, and one without an `aud`
+    /// with `Error::MissingClaim`. While this is empty, a token that has an
+    /// `aud` fails with `Error::UnverifiedClaim` (CTA-5007-B 4.6.2), unless
+    /// `skip_audience_check` is set.
+    pub expected_audiences: Vec<String>,
+    /// Require an `aud` claim. A present one must still match an expected
+    /// audience (or `skip_audience_check` must be set).
     pub require_aud: bool,
+    /// Don't match the `aud` claim against this recipient. **Not CTA-5007-B
+    /// conformant**: see [`VerificationOptions::skip_audience_check`].
+    pub skip_audience_check: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// URI to verify against CATU claim
@@ -1425,8 +1448,9 @@ impl VerificationOptions {
             now: None,
             expected_issuer: None,
             require_iss: false,
-            expected_audience: None,
+            expected_audiences: Vec::new(),
             require_aud: false,
+            skip_audience_check: false,
             verify_catu: false,
             uri: None,
             verify_catm: false,
@@ -1488,15 +1512,51 @@ impl VerificationOptions {
         self
     }
 
-    /// Set the expected audience. Tokens without an `aud` claim are rejected.
+    /// Add an audience this recipient answers to. Tokens whose `aud` lists
+    /// none of the expected audiences are rejected, as are tokens without an
+    /// `aud`. Call it again, or use [`VerificationOptions::expected_audiences`],
+    /// for a recipient with several names.
     pub fn expected_audience<S: Into<String>>(mut self, audience: S) -> Self {
-        self.expected_audience = Some(audience.into());
+        self.expected_audiences.push(audience.into());
+        self
+    }
+
+    /// Add several audiences this recipient answers to (see
+    /// [`VerificationOptions::expected_audience`]).
+    pub fn expected_audiences<I, S>(mut self, audiences: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.expected_audiences
+            .extend(audiences.into_iter().map(Into::into));
         self
     }
 
     /// Set whether to require an `aud` claim, even without an expected audience
     pub fn require_aud(mut self, require: bool) -> Self {
         self.require_aud = require;
+        self
+    }
+
+    /// Accept a token's `aud` without matching it against this recipient.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.2 requires every recipient
+    /// to support `aud` and to identify with one of its entries, so by
+    /// default a token with an `aud` is rejected unless an expected audience
+    /// matches. Skipping the check accepts tokens issued for other recipients.
+    /// Use it only where the issuer and the recipient have agreed, out of
+    /// band, that `aud` isn't enforced (CTA-5007-B Annex C.2 has recipients
+    /// publish the claims they support), and prefer
+    /// [`VerificationOptions::expected_audiences`] where the recipient's names
+    /// are known.
+    ///
+    /// The `aud` value is still validated when the token is decoded, and
+    /// [`VerificationOptions::require_aud`] still requires it to be present.
+    /// Setting this together with an expected audience is rejected as
+    /// contradictory.
+    pub fn skip_audience_check(mut self, skip: bool) -> Self {
+        self.skip_audience_check = skip;
         self
     }
 

@@ -58,7 +58,8 @@
 //! // Verify the claims
 //! let options = VerificationOptions::new()
 //!     .verify_exp(true)
-//!     .expected_issuer("example-issuer");
+//!     .expected_issuer("example-issuer")
+//!     .expected_audience("example-audience");
 //!
 //! decoded_token.verify_claims(&options).expect("Failed to verify claims");
 //! ```
@@ -171,6 +172,8 @@ mod tests_cose;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audience;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]

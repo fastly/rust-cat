@@ -257,6 +257,29 @@ token.verify_claims(&options).expect("Failed to verify claims");
 token.verify_claims(&cat_options).expect("Failed to verify CAT-specific claims");
 ```
 
+#### Audience
+
+CTA-5007-B §4.6.2 requires every recipient to check `aud`: a token that has an
+`aud` is rejected unless it lists one of the audiences the recipient answers
+to. Name them with `expected_audience` (call it again for more) or
+`expected_audiences`:
+
+```rust
+let options = VerificationOptions::new()
+    .expected_audiences(["cdn.example.com", "edge.example.com"]);
+```
+
+| Token's `aud` | No expected audiences set | Set, and the `aud` lists one | Set, and it lists none |
+|---|---|---|---|
+| absent | accepted (`MissingClaim` with `require_aud`) | — | `MissingClaim` |
+| present | `UnverifiedClaim` | accepted | `InvalidAudience` |
+| `[]` | `UnverifiedClaim` | — | `InvalidAudience` |
+
+Matching is exact and case-sensitive. A recipient that has agreed with its
+issuers, out of band, not to enforce `aud` can opt out with
+`skip_audience_check(true)`. That isn't CTA-5007-B conformant: it accepts
+tokens issued for other recipients.
+
 ### Multiple Token Formats Support
 
 This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:
