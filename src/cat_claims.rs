@@ -952,6 +952,7 @@ pub mod cattpk {
 /// CATDPOP provides settings for Demonstrating Proof-of-Possession.
 pub mod catdpop {
     use super::*;
+    use crate::error::Error;
 
     /// Creates a CATDPOP claim with DPoP configuration
     ///
@@ -962,8 +963,8 @@ pub mod catdpop {
     /// use std::collections::BTreeMap;
     ///
     /// let mut dpop_config = BTreeMap::new();
-    /// dpop_config.insert(0, common_access_token::CborValue::Integer(1)); // version
-    /// dpop_config.insert(1, common_access_token::CborValue::Text("RS256".to_string())); // algorithm
+    /// dpop_config.insert(catdpop::WINDOW, common_access_token::CborValue::Integer(30)); // seconds
+    /// dpop_config.insert(catdpop::JTI, common_access_token::CborValue::Integer(1)); // may honor jti
     /// let catdpop_claim = catdpop::create(dpop_config);
     /// ```
     pub fn create(config: BTreeMap<i32, CborValue>) -> CborValue {
@@ -975,6 +976,92 @@ pub mod catdpop {
         let mut map = BTreeMap::new();
         map.insert(0, CborValue::Integer(1)); // required
         CborValue::Map(map)
+    }
+
+    /// The `crit` setting (CTA-5007-B 4.8.2.1): settings a recipient must
+    /// understand
+    pub const CRIT: i32 = -1;
+    /// The `window` setting (CTA-5007-B 4.8.2.2): the DPoP proof time window,
+    /// in seconds
+    pub const WINDOW: i32 = 0;
+    /// The `jti` setting (CTA-5007-B 4.8.2.3): how to treat the DPoP proof's
+    /// `jti`
+    pub const JTI: i32 = 1;
+
+    /// How a recipient treats the DPoP proof's `jti` (CTA-5007-B 4.8.2.3)
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum JtiMode {
+        /// The proof's `jti` must be ignored. Also the mode when the setting is
+        /// absent or has a value this crate doesn't understand.
+        Ignore,
+        /// The proof's `jti` may be used to detect replay, but a proof with an
+        /// unused `jti` must not be rejected within the window.
+        MayDetectReplay,
+    }
+
+    /// The DPoP settings in a `catdpop` claim, for the caller that verifies the
+    /// DPoP proof to apply
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct DpopSettings {
+        /// The proof time window in seconds. A recipient "MUST use this value
+        /// to define the window if it is provided", and may choose its own
+        /// when it's `None`.
+        pub window: Option<u64>,
+        /// How to treat the proof's `jti`
+        pub jti: JtiMode,
+    }
+
+    /// Parses and checks a `catdpop` claim (CTA-5007-B 4.8.2)
+    ///
+    /// Rejected with `Error::InvalidClaimValue`: a claim that isn't a map; a
+    /// `crit` that isn't an array of integers, lists -1, 0 or 1 (which are
+    /// always understood), or lists any other setting, since this crate
+    /// understands only `window` and `jti`; and a `window` or `jti` that isn't
+    /// an unsigned integer (a CDDL type error). Their values are never a
+    /// reason to reject, as the spec requires: a `jti` value other than 0 or 1
+    /// is treated as 0. Other settings are ignored unless listed in `crit`.
+    pub fn parse(value: &CborValue) -> Result<DpopSettings, Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catdpop: {why}"));
+        let CborValue::Map(settings) = value else {
+            return Err(invalid("expected a map of settings".to_string()));
+        };
+        if let Some(crit) = settings.get(&CRIT) {
+            let CborValue::Array(keys) = crit else {
+                return Err(invalid("crit must be an array of setting keys".to_string()));
+            };
+            // This crate understands only window and jti, which crit must not
+            // list, so any entry is a reason to reject.
+            if let Some(key) = keys.first() {
+                return Err(match key {
+                    CborValue::Integer(k) if [-1, 0, 1].contains(k) => invalid(format!(
+                        "crit must not list {k}, which is always understood"
+                    )),
+                    CborValue::Integer(k) => invalid(format!(
+                        "crit lists setting {k}, which this recipient doesn't understand"
+                    )),
+                    other => invalid(format!(
+                        "crit must list integer setting keys, got {other:?}"
+                    )),
+                });
+            }
+        }
+        let uint = |key: i32, name: &str| -> Result<Option<u64>, Error> {
+            match settings.get(&key) {
+                None => Ok(None),
+                Some(CborValue::Integer(v)) if *v >= 0 => Ok(Some(*v as u64)),
+                Some(other) => Err(invalid(format!(
+                    "{name} must be an unsigned integer, got {other:?}"
+                ))),
+            }
+        };
+        let window = uint(WINDOW, "window")?;
+        let jti = match uint(JTI, "jti")? {
+            Some(1) => JtiMode::MayDetectReplay,
+            _ => JtiMode::Ignore,
+        };
+        Ok(DpopSettings { window, jti })
     }
 }
 

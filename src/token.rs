@@ -384,6 +384,10 @@ impl Token {
             }
         }
 
+        // CTA-5007-B 4.8.2: recipients must support catdpop, and reject it
+        // when it lists a critical setting they don't understand.
+        self.dpop_settings()?;
+
         // Check CAT-specific claims
         if options.verify_catu {
             self.verify_catu_claim(options)?;
@@ -846,6 +850,18 @@ impl Token {
     }
 
     // Note: signature_input method removed as we now use mac0_input for HMAC algorithms
+
+    /// The token's DPoP settings (`catdpop`, CTA-5007-B 4.8.2), checked, or
+    /// `None` without the claim. The caller that verifies the DPoP proof
+    /// applies them: it must use the `window` when there is one, and treat
+    /// the proof's `jti` as the mode says.
+    pub fn dpop_settings(&self) -> Result<Option<crate::cat_claims::catdpop::DpopSettings>, Error> {
+        self.claims
+            .custom
+            .get(&crate::constants::cat_keys::CATDPOP)
+            .map(crate::cat_claims::catdpop::parse)
+            .transpose()
+    }
 
     /// Every claim, exactly as encoded, by label
     ///

@@ -63,6 +63,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- `verify_claims` checks a `catdpop` claim whenever it's present, as
+  CTA-5007-B 4.8.2 requires of every recipient. A claim that isn't a map, a
+  `crit` that isn't an array of integers or lists -1, 0 or 1, a `crit`
+  listing any setting this crate doesn't understand (anything but `window`
+  and `jti`), or a `window` or `jti` that isn't an unsigned integer is
+  rejected with `Error::InvalidClaimValue`. Before, `catdpop` was never
+  checked, so a critical setting the recipient didn't understand was
+  silently ignored. `window` and `jti` values are never a reason to reject.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- Issuers must not mark private DPoP settings critical in `catdpop`
+  (`crit`), since this crate rejects any critical setting other than the
+  ones it understands. Non-critical private settings are ignored.
 
 ### Added
 
@@ -109,6 +121,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- `Token::dpop_settings` and `catdpop::parse`, which return a checked
+  `catdpop` claim's `window` and `jti` mode (`catdpop::DpopSettings`,
+  `catdpop::JtiMode`) for the caller that verifies the DPoP proof, and the
+  setting keys `catdpop::CRIT`, `WINDOW` and `JTI`.
 
 ### Fixed
 

@@ -305,6 +305,18 @@ own claim keys instead. A recipient that doesn't understand a claim ignores it
 tokens only to recipients that support the claims, and enable their checks
 (`verify_catnetprint`, `verify_moqt`) on the recipient.
 
+#### DPoP settings (`catdpop`)
+
+`verify_claims` checks a `catdpop` claim whenever it's present (CTA-5007-B
+§4.8.2). It's rejected (`InvalidClaimValue`) if it isn't a map, if its `crit`
+setting lists a setting this crate doesn't understand (it understands only
+`window` and `jti`, which `crit` must not list), or if `window` or `jti` isn't
+an unsigned integer. Their values are never a reason to reject. The DPoP proof
+is verified by the caller, so `token.dpop_settings()` returns the settings for
+it to apply: the proof's time `window`, which it must use when present, and
+the `jti` mode (a missing or unrecognised `jti` means the proof's `jti` is
+ignored).
+
 ### Multiple Token Formats Support
 
 This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:

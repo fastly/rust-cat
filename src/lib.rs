@@ -175,6 +175,8 @@ mod tests;
 #[cfg(test)]
 mod tests_audience;
 #[cfg(test)]
+mod tests_catdpop;
+#[cfg(test)]
 mod tests_catnetprint;
 #[cfg(test)]
 mod tests_catu;
