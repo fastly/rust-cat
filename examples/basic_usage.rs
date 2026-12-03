@@ -126,18 +126,19 @@ fn verify_token(token_bytes: &[u8], key: &[u8], expected_token_type: &str) {
     let token = match common_access_token::Token::from_bytes(token_bytes) {
         Ok(token) => token,
         Err(err) => {
-            println!("Failed to decode {} token: {}", expected_token_type, err);
-            return;
+            fail(&format!(
+                "Failed to decode {} token: {}",
+                expected_token_type, err
+            ));
         }
     };
 
     // Verify the signature
     if let Err(err) = token.verify_with_key(VerifyingKey::HmacSha256(key)) {
-        println!(
+        fail(&format!(
             "Failed to verify {} token signature: {}",
             expected_token_type, err
-        );
-        return;
+        ));
     }
 
     // Verify the claims
@@ -148,11 +149,10 @@ fn verify_token(token_bytes: &[u8], key: &[u8], expected_token_type: &str) {
         .expected_audience("example-audience");
 
     if let Err(err) = token.verify_claims(&options) {
-        println!(
+        fail(&format!(
             "Failed to verify {} token claims: {}",
             expected_token_type, err
-        );
-        return;
+        ));
     }
 
     // Get the key ID
@@ -189,15 +189,16 @@ fn verify_nested_map_token(token_bytes: &[u8], key: &[u8]) {
     let token = match common_access_token::Token::from_bytes(token_bytes) {
         Ok(token) => token,
         Err(err) => {
-            println!("Failed to decode nested map token: {}", err);
-            return;
+            fail(&format!("Failed to decode nested map token: {}", err));
         }
     };
 
     // Verify the signature
     if let Err(err) = token.verify_with_key(VerifyingKey::HmacSha256(key)) {
-        println!("Failed to verify nested map token signature: {}", err);
-        return;
+        fail(&format!(
+            "Failed to verify nested map token signature: {}",
+            err
+        ));
     }
 
     // Verify the claims
@@ -208,8 +209,10 @@ fn verify_nested_map_token(token_bytes: &[u8], key: &[u8]) {
         .expected_audience("example-audience");
 
     if let Err(err) = token.verify_claims(&options) {
-        println!("Failed to verify nested map token claims: {}", err);
-        return;
+        fail(&format!(
+            "Failed to verify nested map token claims: {}",
+            err
+        ));
     }
 
     println!("Successfully verified nested map token");
@@ -246,4 +249,11 @@ fn verify_nested_map_token(token_bytes: &[u8], key: &[u8]) {
     } else {
         println!("  Nested map claim not found!");
     }
+}
+
+/// Report an unexpected outcome and exit non-zero, so running the example
+/// (as CI does) checks it.
+fn fail(message: &str) -> ! {
+    eprintln!("UNEXPECTED: {message}");
+    std::process::exit(1);
 }
