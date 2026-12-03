@@ -437,6 +437,20 @@ impl Token {
                 "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
             ));
         }
+        // §3 also says the relay "MUST reject the token on any other
+        // connection", so single-connection use can't be left unchecked: the
+        // caller must say whether the token was seen on another connection.
+        if matches!(
+            self.claims.custom.get(&cat_keys::CATREPLAY),
+            Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
+        ) && !options.verify_catreplay
+        {
+            return Err(Error::UnverifiedClaim(
+                "catreplay: under MoQ, catreplay 1 restricts the token to one connection; \
+                 set verify_catreplay and token_seen_before (seen on another connection)"
+                    .to_string(),
+            ));
+        }
 
         let labels = options.moqt_claim_labels;
         if let Some(reval) = self.moqt_reval_at(labels.reval)? {
@@ -1425,7 +1439,9 @@ pub struct VerificationOptions {
     ///
     /// Tokens without a moqt claim are denied. Tokens with a `cnf` claim are
     /// denied unless `moqt_dpop_verified` is set. Tokens with `catreplay` 1
-    /// but no `cti` or no `exp` are rejected.
+    /// but no `cti` or no `exp` are rejected, as are such tokens when
+    /// `verify_catreplay` isn't set to state whether they were seen on
+    /// another connection.
     pub verify_moqt: bool,
     /// MoQ request to verify against the moqt claim
     pub moqt_request: Option<MoqtRequest>,

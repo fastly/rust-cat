@@ -63,6 +63,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- Under `verify_moqt`, a token with `catreplay` 1 (single-connection use) is
+  rejected with `Error::UnverifiedClaim` unless `verify_catreplay` is set, so
+  that the relay states whether the token was seen on another connection
+  (`token_seen_before`). draft-ietf-moq-c4m-02 §3 says the relay "MUST reject
+  the token on any other connection"; before, the binding went unchecked
+  unless the caller opted in. Outside MoQ, `catreplay` stays opt-in, as
+  CTA-5007-B 4.6.6 allows.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- A MoQ relay that accepts tokens with `catreplay` 1 now gets
+  `Error::UnverifiedClaim` unless it sets `verify_catreplay(true)` and
+  `token_seen_before(..)`: `true` when the token's `cti` was already
+  accepted on another connection.
 
 ### Added
 
