@@ -27,6 +27,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the spec names, use leftmost-longest, so for alternations like `(a|ab)` the
   captured text can differ.
 
+### Fixed
+
+- CATU matching follows CTA-5007-B 4.6.10 where it differed. Most of these
+  rejected valid tokens:
+  - SHA-512/256 matches (-2) compute SHA-512/256 as FIPS 180-4 defines it.
+    Before, they compared the first 32 bytes of SHA-512, a different value,
+    so no correctly issued hash matched.
+  - The URI is percent-encoding normalized (RFC 3986 6.2.2): escapes of
+    unreserved characters are decoded and other escapes uppercased, so
+    `/%63ontent` matches `/content`. The host is lowercased for every scheme.
+  - The parent path, filename, stem and extension follow the spec's
+    definitions. The extension is taken from the filename, not the whole
+    path, so `/v1.2/file` has no extension (it was `.2/file`), and keeps its
+    full stop, so `file.` has extension `.`. A path ending in `/` has an
+    empty filename, so a filename match no longer accepts a directory of the
+    same name (this one was too permissive). A file at the root has an empty
+    parent path (it was `/`), and `.bashrc` has stem `""` and extension
+    `.bashrc`. These no longer use `std::path`, whose rules vary by
+    platform.
+
+  The spec's stem example contradicts its definition (it gives `content` as
+  the stem of `content.tar.gz`); this follows the definition, `content.tar`.
+- `VerificationOptions::uri` documents that callers must remove the token
+  from the URI first, if it's carried there, as the spec requires.
+
 ## [0.5.1] - 2026-12-02
 
 ### Security

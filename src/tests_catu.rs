@@ -184,3 +184,386 @@ fn supported_matches_still_work() {
     assert!(verify(claim.clone(), URI).is_ok());
     assert!(verify(claim, "https://example.org/users/alice/42").is_err());
 }
+
+// --- URI normalization and the path-derived components (CTA-5007-B 4.6.10).
+
+fn hex(s: &str) -> Vec<u8> {
+    use ct_codecs::{Decoder, Hex};
+    Hex::decode_to_vec(s, None).expect("hex")
+}
+
+/// Asserts that a single `component` match accepts or rejects `uri`.
+fn check(component: i32, match_type: i32, value: CborValue, uri: &str, accepts: bool) {
+    let result = verify(one_match(component, match_type, value.clone()), uri);
+    assert_eq!(
+        result.is_ok(),
+        accepts,
+        "component {component}, match {match_type} {value:?} on {uri}: {result:?}"
+    );
+}
+
+#[test]
+fn spec_examples() {
+    use match_types::{EXACT, PREFIX, SUFFIX};
+    use uri_components::*;
+    let cases: &[(i32, i32, &str, &str, bool)] = &[
+        // Exact Match: the scheme is lowercased by normalization.
+        (SCHEME, EXACT, "https", "HTTPS://example.com/", true),
+        // Multiple Match: the path is case-sensitive.
+        (
+            PATH,
+            PREFIX,
+            "/content",
+            "https://example.com/content/path/file.m3u8",
+            true,
+        ),
+        (
+            PATH,
+            PREFIX,
+            "/content",
+            "https://example.com/CONTENT/path/file.m3u8",
+            false,
+        ),
+        (
+            EXTENSION,
+            EXACT,
+            ".m3u8",
+            "https://example.com/content/path/file.m3u8",
+            true,
+        ),
+        // Extension Match
+        (
+            FILENAME,
+            SUFFIX,
+            ".tar.gz",
+            "https://example.com/file.txt.tar.gz",
+            true,
+        ),
+        (
+            EXTENSION,
+            EXACT,
+            ".tar.gz",
+            "https://example.com/file.tar.gz",
+            false,
+        ),
+        (EXTENSION, EXACT, "", "https://example.com/file", true),
+        (EXTENSION, EXACT, ".", "https://example.com/file.", true),
+        (EXTENSION, EXACT, ".", "https://example.com/file", false),
+        // Parent Path Match
+        (
+            PARENT_PATH,
+            SUFFIX,
+            "content",
+            "https://example.com/files/secret-content/secret.txt",
+            true,
+        ),
+        (
+            PARENT_PATH,
+            SUFFIX,
+            "/content",
+            "https://example.com/files/secret-content/secret.txt",
+            false,
+        ),
+        (
+            PARENT_PATH,
+            SUFFIX,
+            "/content",
+            "https://example.com/files/content/file.txt",
+            true,
+        ),
+        (
+            PARENT_PATH,
+            SUFFIX,
+            "/content",
+            "https://example.com/content/file.txt",
+            true,
+        ),
+        // Normalized Host Match
+        (
+            HOST,
+            SUFFIX,
+            ".example.net",
+            "https://NULL.eXaMpLe.nEt/content.ts",
+            true,
+        ),
+        (
+            HOST,
+            SUFFIX,
+            ".example.net",
+            "https://sub.domain.great.example.net/content.ts",
+            true,
+        ),
+        // Port Match, and default ports
+        (
+            PORT,
+            EXACT,
+            "8080",
+            "http://example.com:8080/content.ts",
+            true,
+        ),
+        (
+            PORT,
+            EXACT,
+            "8080",
+            "https://example.net:8080/content.ts",
+            true,
+        ),
+        (PORT, EXACT, "", "http://example.com/", true),
+        (PORT, EXACT, "", "http://example.com:/", true),
+        (PORT, EXACT, "", "http://example.com:80/", true),
+        (PORT, EXACT, "", "https://example.com:443/", true),
+        (PORT, EXACT, "443", "https://example.com:443/", false),
+        // Filename Match, including an unreserved character percent-encoded
+        (
+            FILENAME,
+            EXACT,
+            "content.tar.gz",
+            "https://example.com/content.tar.gz",
+            true,
+        ),
+        (
+            FILENAME,
+            EXACT,
+            "content.tar.gz",
+            "https://example.com/path/to/content.tar.gz?foo=query&bar=yes",
+            true,
+        ),
+        (
+            FILENAME,
+            EXACT,
+            "content.tar.gz",
+            "https://example.com/%63ontent.tar.gz",
+            true,
+        ),
+        (
+            FILENAME,
+            EXACT,
+            "content.tar.gz",
+            "https://example.com/a/content",
+            false,
+        ),
+        (
+            FILENAME,
+            EXACT,
+            "content.tar.gz",
+            "https://example.com/content/subcontent",
+            false,
+        ),
+        // Stem Match, for the URIs where the spec's example and definition agree
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/a/content",
+            true,
+        ),
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/content.xml",
+            true,
+        ),
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/a/CONTENT",
+            false,
+        ),
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/a-content",
+            false,
+        ),
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/content-tar-gz",
+            false,
+        ),
+        (
+            STEM,
+            EXACT,
+            "content",
+            "https://example.com/content/subcontent",
+            false,
+        ),
+    ];
+    for &(component, match_type, value, uri, accepts) in cases {
+        check(component, match_type, text(value), uri, accepts);
+    }
+}
+
+#[test]
+fn stem_follows_the_definition_where_the_spec_example_disagrees() {
+    // The spec's Stem Match example says "content" matches content.tar.gz,
+    // but its definition (up to the last full stop) gives "content.tar".
+    let uri = "https://example.com/%63ontent.tar.gz";
+    check(
+        uri_components::STEM,
+        match_types::EXACT,
+        text("content.tar"),
+        uri,
+        true,
+    );
+    check(
+        uri_components::STEM,
+        match_types::EXACT,
+        text("content"),
+        uri,
+        false,
+    );
+}
+
+#[test]
+fn spec_hash_vectors() {
+    let uri = "https://example.com/highly/nested/file/structure/that/extends/on/and/takes/quite/a/bit/of/space/and/might/consume/more/space/in/the/token/than/is/otherwise/preferable/file.txt";
+    let parent = uri_components::PARENT_PATH;
+    let sha256 = hex("14608dd0f26a05afce0b80443c6d3643bc84771469748314808d64381b99898c");
+    let sha512_256 = hex("1444a2e87a280083fdb4b8a3e32a8ea391551c1d071fba1281d7b2a4bc74ef75");
+    check(
+        parent,
+        match_types::SHA256,
+        CborValue::Bytes(sha256),
+        uri,
+        true,
+    );
+    check(
+        parent,
+        match_types::SHA512_256,
+        CborValue::Bytes(sha512_256),
+        uri,
+        true,
+    );
+}
+
+#[test]
+fn sha512_256_is_not_truncated_sha512() {
+    // FIPS 180-4 example: SHA-512/256("abc").
+    let abc = hex("53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23");
+    check(
+        uri_components::FILENAME,
+        match_types::SHA512_256,
+        CborValue::Bytes(abc),
+        "https://example.com/abc",
+        true,
+    );
+    // The first 32 bytes of SHA-512("abc"), which was compared before.
+    let truncated = hex("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a");
+    check(
+        uri_components::FILENAME,
+        match_types::SHA512_256,
+        CborValue::Bytes(truncated),
+        "https://example.com/abc",
+        false,
+    );
+}
+
+#[test]
+fn path_parts_follow_the_spec_definitions() {
+    use uri_components::*;
+    // (uri, parent path, filename, stem, extension)
+    let cases = [
+        (
+            "https://example.com/a/b/file.tar.gz",
+            "/a/b",
+            "file.tar.gz",
+            "file.tar",
+            ".gz",
+        ),
+        ("https://example.com/file", "", "file", "file", ""),
+        // A trailing separator leaves an empty final segment.
+        ("https://example.com/a/b/", "/a/b", "", "", ""),
+        ("https://example.com/", "", "", "", ""),
+        // A full stop in a directory isn't the extension.
+        ("https://example.com/v1.2/file", "/v1.2", "file", "file", ""),
+        ("https://example.com/v1.2/", "/v1.2", "", "", ""),
+        // A leading full stop starts the extension; the stem is empty.
+        ("https://example.com/.bashrc", "", ".bashrc", "", ".bashrc"),
+        ("https://example.com/dir/.a.b", "/dir", ".a.b", ".a", ".b"),
+        ("https://example.com/file.", "", "file.", "file", "."),
+        // A backslash isn't a separator (it's percent-encoded in the path).
+        (
+            "https://example.com/a%5Cb.txt",
+            "",
+            "a%5Cb.txt",
+            "a%5Cb",
+            ".txt",
+        ),
+    ];
+    for (uri, parent, filename, stem, extension) in cases {
+        for (component, want) in [
+            (PARENT_PATH, parent),
+            (FILENAME, filename),
+            (STEM, stem),
+            (EXTENSION, extension),
+        ] {
+            check(component, match_types::EXACT, text(want), uri, true);
+        }
+    }
+}
+
+#[test]
+fn a_filename_match_does_not_cover_a_directory_of_that_name() {
+    check(
+        uri_components::FILENAME,
+        match_types::EXACT,
+        text("b"),
+        "https://example.com/a/b",
+        true,
+    );
+    check(
+        uri_components::FILENAME,
+        match_types::EXACT,
+        text("b"),
+        "https://example.com/a/b/",
+        false,
+    );
+}
+
+#[test]
+fn percent_encoding_is_normalized() {
+    use uri_components::{PATH, QUERY};
+    // Unreserved characters are decoded, in the path and the query.
+    check(
+        PATH,
+        match_types::EXACT,
+        text("/a-b_c.d~e"),
+        "https://example.com/%61%2D%62%5f%63%2E%64%7e%65",
+        true,
+    );
+    check(
+        QUERY,
+        match_types::EXACT,
+        text("v=public~1"),
+        "https://example.com/?v=public%7E1",
+        true,
+    );
+    // Other escapes stay encoded, with uppercase hex digits.
+    check(
+        PATH,
+        match_types::EXACT,
+        text("/a%2Fb%E3%81%82"),
+        "https://example.com/a%2fb%e3%81%82",
+        true,
+    );
+    check(
+        PATH,
+        match_types::EXACT,
+        text("/a/b"),
+        "https://example.com/a%2Fb",
+        false,
+    );
+    // Malformed escapes are left alone.
+    check(
+        PATH,
+        match_types::EXACT,
+        text("/%G1%4"),
+        "https://example.com/%G1%4",
+        true,
+    );
+}

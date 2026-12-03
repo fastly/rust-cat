@@ -13,8 +13,6 @@ use crate::utils::{
 use crate::FingerprintType;
 use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::path::Path;
 
 use crate::moqt::{parse_moqt_reval, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation};
 
@@ -477,8 +475,16 @@ impl Token {
             }
         };
 
-        // Parse the Path from the URI
-        let parsed_path = Path::new(parsed_uri.path());
+        // CTA-5007-B 4.6.10 matches against the URI normalized per RFC 9110
+        // 4.2.3 and RFC 3986 6.2.2-6.2.3. url's parser already lowercases the
+        // scheme and (for http/https) the host, drops default ports, and
+        // removes dot segments. What's left is RFC 3986 6.2.2.1-6.2.2.2:
+        // case-insensitive hosts, and percent-encoding normalization.
+        let host =
+            normalize_percent_encoding(&parsed_uri.host_str().unwrap_or("").to_ascii_lowercase());
+        let path = normalize_percent_encoding(parsed_uri.path());
+        let query = normalize_percent_encoding(parsed_uri.query().unwrap_or(""));
+        let parts = PathParts::new(&path);
 
         // Check if token has CATU claim
         let catu_claim = match self.claims.custom.get(&cat_keys::CATU) {
@@ -498,91 +504,19 @@ impl Token {
 
         // Verify each component in the CATU claim
         for (component_key, component_value) in component_map {
-            match *component_key {
-                uri_components::SCHEME => {
-                    self.verify_uri_component(
-                        &parsed_uri.scheme().to_string(),
-                        component_value,
-                        "scheme",
-                    )?;
-                }
-                uri_components::HOST => {
-                    self.verify_uri_component(
-                        &parsed_uri.host_str().unwrap_or("").to_string(),
-                        component_value,
-                        "host",
-                    )?;
-                }
-                uri_components::PORT => {
-                    let port = parsed_uri.port().map(|p| p.to_string()).unwrap_or_default();
-                    self.verify_uri_component(&port, component_value, "port")?;
-                }
-                uri_components::PATH => {
-                    self.verify_uri_component(
-                        &parsed_uri.path().to_string(),
-                        component_value,
-                        "path",
-                    )?;
-                }
-                uri_components::QUERY => {
-                    let query = parsed_uri.query().unwrap_or("").to_string();
-                    self.verify_uri_component(&query, component_value, "query")?;
-                }
-                uri_components::PARENT_PATH => {
-                    // Extract parent directory path from URI path.
-                    // For URI "https://example.com/a/b/file.txt", this extracts "/a/b".
-                    // For root-level files, this returns an empty string.
-                    // Non-UTF8 paths are converted to empty strings.
-                    let parent_path = parsed_path
-                        .parent()
-                        .unwrap_or(Path::new(""))
-                        .to_str()
-                        .unwrap_or("")
-                        .to_string();
-                    self.verify_uri_component(&parent_path, component_value, "parent_path")?;
-                }
-                uri_components::FILENAME => {
-                    // Extract complete filename (with extension) from URI path.
-                    // For URI "https://example.com/path/video.mp4", this extracts "video.mp4".
-                    // For paths without a filename, this returns an empty string.
-                    // Non-UTF8 filenames are converted to empty strings.
-                    let filename = parsed_path
-                        .file_name()
-                        .unwrap_or(OsStr::new(""))
-                        .to_str()
-                        .unwrap_or("")
-                        .to_string();
-                    self.verify_uri_component(&filename, component_value, "filename")?;
-                }
-                uri_components::STEM => {
-                    // Extract filename without extension from URI path.
-                    // For URI "https://example.com/path/video.mp4", this extracts "video".
-                    // For "archive.tar.gz", this extracts "archive.tar" (only last extension removed).
-                    // For files without extension, returns the entire filename.
-                    // Non-UTF8 stems are converted to empty strings.
-                    let stem = parsed_path
-                        .file_stem()
-                        .unwrap_or(OsStr::new(""))
-                        .to_str()
-                        .unwrap_or("")
-                        .to_string();
-                    self.verify_uri_component(&stem, component_value, "stem")?;
-                }
-                uri_components::EXTENSION => {
-                    // Extract file extension from path
-                    let path = parsed_uri.path();
-                    let extension = path.split('.').next_back().unwrap_or("").to_string();
-                    if !path.contains('.') || path.ends_with('.') {
-                        // No extension or ends with dot
-                        self.verify_uri_component(&"".to_string(), component_value, "extension")?;
-                    } else {
-                        self.verify_uri_component(
-                            &format!(".{extension}"),
-                            component_value,
-                            "extension",
-                        )?;
-                    }
-                }
+            let (component, name) = match *component_key {
+                uri_components::SCHEME => (parsed_uri.scheme().to_string(), "scheme"),
+                uri_components::HOST => (host.clone(), "host"),
+                uri_components::PORT => (
+                    parsed_uri.port().map(|p| p.to_string()).unwrap_or_default(),
+                    "port",
+                ),
+                uri_components::PATH => (path.clone(), "path"),
+                uri_components::QUERY => (query.clone(), "query"),
+                uri_components::PARENT_PATH => (parts.parent_path.to_string(), "parent_path"),
+                uri_components::FILENAME => (parts.filename.to_string(), "filename"),
+                uri_components::STEM => (parts.stem.to_string(), "stem"),
+                uri_components::EXTENSION => (parts.extension.to_string(), "extension"),
                 // CTA-5007-B 4.6.10 defines components 0-8 only. Skipping an
                 // unknown one would accept a URI the issuer meant to restrict.
                 other => {
@@ -590,7 +524,8 @@ impl Token {
                         "Unsupported CATU URI component {other}"
                     )))
                 }
-            }
+            };
+            self.verify_uri_component(&component, component_value, name)?;
         }
 
         Ok(())
@@ -609,7 +544,7 @@ impl Token {
     ) -> Result<(), Error> {
         use crate::constants::match_types;
         use hmac_sha256::Hash as Sha256Hash;
-        use hmac_sha512::Hash as Sha512Hash;
+        use rsa::sha2::{Digest, Sha512_256};
 
         // Match conditions should be a map
         let match_map = match match_conditions {
@@ -689,10 +624,11 @@ impl Token {
                 }
                 match_types::SHA512_256 => {
                     let expected_hash = bytes()?;
-                    let hash = Sha512Hash::hash(component.as_bytes());
-                    let truncated_hash = &hash[0..32]; // Take first 256 bits (32 bytes)
+                    // SHA-512/256 (FIPS 180-4 6.7) has its own initial hash
+                    // values; it isn't SHA-512 truncated to 32 bytes.
+                    let hash = Sha512_256::digest(component.as_bytes());
 
-                    if !ct_codecs::verify(truncated_hash, &expected_hash[..]) {
+                    if !ct_codecs::verify(&hash[..], &expected_hash[..]) {
                         return Err(Error::InvalidUriClaim(format!(
                             "URI component {component_name} '{component}' SHA-512/256 hash does not match expected value"
                         )));
@@ -1384,6 +1320,11 @@ pub struct VerificationOptions {
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// URI to verify against CATU claim
+    ///
+    /// Remove the token itself from the URI first, if it's carried there
+    /// (CTA-5007-B 4.6.10): where and under what name it travels is agreed out
+    /// of band, so this library can't. The URI is normalized before matching
+    /// (see [`VerificationOptions::uri`]).
     pub uri: Option<String>,
     /// Verify CAT-specific HTTP methods claim (CATM) against provided method
     pub verify_catm: bool,
@@ -1533,6 +1474,13 @@ impl VerificationOptions {
     }
 
     /// Set URI to verify against CATU claim
+    ///
+    /// Pass the request URI with the token removed, if the token travels in
+    /// it (CTA-5007-B 4.6.10 requires the removal before matching). The URI
+    /// is then normalized as the spec requires (RFC 9110 4.2.3, RFC 3986
+    /// 6.2.2-6.2.3): scheme and host lowercased, default ports dropped, dot
+    /// segments removed, percent-encoded unreserved characters decoded and
+    /// other escapes uppercased. Matching is case-sensitive after that.
     pub fn uri<S: Into<String>>(mut self, uri: S) -> Self {
         self.uri = Some(uri.into());
         self
@@ -2089,6 +2037,76 @@ fn unsigned_to_i64(value: u64) -> Result<i64, Error> {
             "unsigned integer {value} exceeds the supported range"
         ))
     })
+}
+
+/// The CATU components derived from a URI path (CTA-5007-B 4.6.10)
+///
+/// The filename is the final path segment, so it's empty for a path ending in
+/// `/`. The parent path is everything before the separator that precedes the
+/// filename. The stem runs up to, and the extension from, the filename's last
+/// full stop; the extension keeps the full stop, and both are split from the
+/// filename even when it starts with one (`.bashrc` has stem `""` and
+/// extension `.bashrc`). Splitting at the last full stop means an extension
+/// never contains two, as the spec's `.tar.gz` example notes. (The spec's stem
+/// example, which gives `content` for `content.tar.gz`, contradicts its own
+/// definition; this follows the definition, giving `content.tar`.)
+struct PathParts<'a> {
+    parent_path: &'a str,
+    filename: &'a str,
+    stem: &'a str,
+    extension: &'a str,
+}
+
+impl<'a> PathParts<'a> {
+    fn new(path: &'a str) -> Self {
+        let (parent_path, filename) = match path.rfind('/') {
+            Some(slash) => (&path[..slash], &path[slash + 1..]),
+            None => ("", path),
+        };
+        let (stem, extension) = match filename.rfind('.') {
+            Some(dot) => (&filename[..dot], &filename[dot..]),
+            None => (filename, ""),
+        };
+        Self {
+            parent_path,
+            filename,
+            stem,
+            extension,
+        }
+    }
+}
+
+/// RFC 3986 6.2.2.1-6.2.2.2 percent-encoding normalization: decode escapes
+/// of unreserved characters (`%63` becomes `c`) and uppercase the hex digits
+/// of the rest (`%e3` becomes `%E3`). Reserved characters stay encoded, so
+/// `%2F` can't turn into a path separator.
+fn normalize_percent_encoding(input: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        (b as char).to_digit(16).map(|d| d as u8)
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                let decoded = hi << 4 | lo;
+                if decoded.is_ascii_alphanumeric() || matches!(decoded, b'-' | b'.' | b'_' | b'~') {
+                    out.push(decoded);
+                } else {
+                    out.push(b'%');
+                    out.push(bytes[i + 1].to_ascii_uppercase());
+                    out.push(bytes[i + 2].to_ascii_uppercase());
+                }
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    // Only ASCII triples were replaced, with ASCII, so UTF-8 is preserved.
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 /// Check a CATU regular-expression match (CTA-5007-B 4.6.10).
