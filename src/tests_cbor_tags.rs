@@ -24,8 +24,17 @@ fn draft_hmac_key() -> Vec<u8> {
     (0u8..32).collect()
 }
 
-/// Wrap a raw claims payload in an unsigned COSE_Mac0 so it can be decoded
+/// Wrap a raw claims payload in an unsigned COSE_Mac0 and decode it
 fn token_from_payload(payload: &[u8]) -> Token {
+    decode_payload(payload).expect("valid token structure")
+}
+
+fn tag(n: u64, v: CborValue) -> CborValue {
+    CborValue::Tag(n, Box::new(v))
+}
+
+/// Like `token_from_payload`, but returns the decoding result
+fn decode_payload(payload: &[u8]) -> Result<Token, Error> {
     let mut bytes = Vec::new();
     let mut enc = minicbor::Encoder::new(&mut bytes);
     enc.array(4).unwrap();
@@ -33,11 +42,23 @@ fn token_from_payload(payload: &[u8]) -> Token {
     enc.map(0).unwrap();
     enc.bytes(payload).unwrap();
     enc.bytes(&[]).unwrap();
-    Token::from_bytes(&bytes).expect("valid token structure")
+    Token::from_bytes(&bytes)
 }
 
-fn tag(n: u64, v: CborValue) -> CborValue {
-    CborValue::Tag(n, Box::new(v))
+#[test]
+fn test_tagged_registered_claims_are_rejected() {
+    // Tags now decode, so a tagged registered claim must still be rejected
+    // rather than dropped: {4 (exp): 1(1000)} would otherwise read as a token
+    // with no exp, which never expires. Likewise a tagged nbf, iat and iss.
+    for payload in ["a104c11903e8", "a105c11903e8", "a106c11903e8", "a101c16169"] {
+        assert!(
+            matches!(
+                decode_payload(&hex(payload)),
+                Err(Error::InvalidRegisteredClaim(_))
+            ),
+            "{payload}"
+        );
+    }
 }
 
 #[test]
