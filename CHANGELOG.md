@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-03
+
 ### Security
 
 - CATU verification no longer skips parts of the claim it doesn't handle,
@@ -26,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     It was ignored before.
   - A URI component key other than 0-8 rejects the claim. It was ignored
     before.
+
+  Tokens that relied on any of these being ignored are now rejected. This is
+  a deliberate behaviour change in a patch release: the ignored restrictions
+  let tokens through for URIs the issuer meant to exclude.
 
 ### Added
 
@@ -61,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The spec's stem example contradicts its definition (it gives `content` as
   the stem of `content.tar.gz`); this follows the definition, `content.tar`.
+  Claims written against the old derivations, such as a root file's parent
+  path matched as `/`, need updating.
 - `VerificationOptions::uri` documents that callers must remove the token
   from the URI first, if it's carried there, as the spec requires.
 
@@ -368,7 +376,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.5.1...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.5.2...HEAD
+[0.5.2]: https://github.com/fastly/rust-cat/compare/0.5.1...0.5.2
 [0.5.1]: https://github.com/fastly/rust-cat/compare/0.5.0...0.5.1
 [0.5.0]: https://github.com/fastly/rust-cat/compare/0.4.2...0.5.0
 [0.4.2]: https://github.com/fastly/rust-cat/compare/0.4.1...0.4.2
