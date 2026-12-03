@@ -104,8 +104,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
 - Issuers whose CATU regexes use Rust- or PCRE-only syntax must rewrite them
-  in POSIX ERE: `[0-9]` for `\d`, `[[:alnum:]_]` for `\w`, a capturing
-  `(..)` for `(?:..)`, and `[Aa]` for `(?i)`.
+  in POSIX ERE: `[0-9]` for `\d`, `[[:alnum:]_]` for `\w`, and a capturing
+  `(..)` for `(?:..)` (check how any group values line up). POSIX ERE has no
+  case-insensitive flag, so drop `(?i)` and give each letter both cases:
+  `(?i)^/api$` becomes `^/[Aa][Pp][Ii]$`.
 
 ### Added
 
