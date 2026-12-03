@@ -85,13 +85,24 @@ jobs:
         cache: npm
         cache-dependency-path: npm/package-lock.json
     - uses: bytecodealliance/actions/wasmtime/setup@v1
-    - name: Install wasm-bindgen-test-runner
-      # The runner must match the wasm-bindgen crate version exactly, and
-      # Cargo.lock isn't committed, so read the version after resolving.
+    - name: Install wasm-bindgen and wasm-bindgen-test-runner
+      # The CLI must match the wasm-bindgen crate version exactly, and
+      # Cargo.lock isn't committed, so read the version after resolving. The
+      # prebuilt release binaries are checked against the release's SHA-256
+      # (its .sha256sum names the file under another path, so compare the
+      # hash alone).
       run: |
         cargo generate-lockfile
         version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
-        cargo install wasm-bindgen-cli --version "$version" --locked
+        name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+        base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "$base/$name.tar.gz"
+        curl -fsSLO "$base/$name.tar.gz.sha256sum"
+        echo "$(cut -d' ' -f1 "$name.tar.gz.sha256sum")  $name.tar.gz" | sha256sum -c
+        tar -xzf "$name.tar.gz"
+        install -m 755 "$name/wasm-bindgen" "$name/wasm-bindgen-test-runner" "$HOME/.cargo/bin/"
+        wasm-bindgen --version
     - name: Test wasm32-wasip1
       run: cargo test --verbose --target wasm32-wasip1
     - name: Test wasm32-unknown-unknown (Node.js)
