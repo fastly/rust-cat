@@ -103,9 +103,9 @@ pub enum Error {
     #[error("Token replay violation: {0}")]
     ReplayViolation(String),
 
-    /// Invalid TLS Fingerprint claim
-    #[error("Invalid TLS Fingerprint claim: {0}")]
-    InvalidTLSFingerprintClaim(String),
+    /// Invalid Network Fingerprint (catnetprint) claim
+    #[error("Invalid Network Fingerprint claim: {0}")]
+    InvalidNetworkFingerprintClaim(String),
 
     /// Invalid MoQ Transport (moqt or moqt-reval) claim
     #[error("Invalid MoQ claim: {0}")]

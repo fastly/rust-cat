@@ -21,7 +21,7 @@
 //! - **CATDPOP** (Common Access Token DPoP Settings) - DPoP configuration
 //! - **CATIF** (Common Access Token If) - conditional logic
 //! - **CATIFDATA** (Common Access Token If Data) - data for conditional evaluation
-//! - **CATTPRINT** (Common Access Token TLS Fingerprint) - TLS fingerprint restrictions
+//! - **CATNETPRINT** (Common Access Token Network Fingerprint) - network fingerprint restrictions
 //!
 //! ## CATU Claim (URI Validation)
 //!
@@ -100,17 +100,17 @@
 //! );
 //! ```
 //!
-//! ## CATTPRINT Claim (TLS Fingerprint)
+//! ## CATNETPRINT Claim (Network Fingerprint)
 //!
-//! The CATTPRINT claim provides instructions for validating a TLS Fingerprint:
+//! The CATNETPRINT claim provides instructions for validating a Network Fingerprint:
 //!
 //! ```rust
-//! use common_access_token::{cattprint, FingerprintType};
+//! use common_access_token::{catnetprint, FingerprintType};
 //!
-//! // Create a tls fingerprint claim
+//! // Create a network fingerprint claim
 //! // Possible fingerprint-type values: JA3, JA4, JA4S, JA4H, JA4L, JA4X, JA4SSH, JA4T, JA4TS, JA4TScan
 //! // Example JA4 value: t13d1516h2_8daaf6152771_b186095e22b6
-//! let cattprint_claim = cattprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6");
+//! let catnetprint_claim = catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6");
 //! ```
 
 use crate::header::CborValue;
@@ -152,23 +152,25 @@ pub mod keys {
     pub const CATIF: i32 = cat_keys::CATIF;
     /// Common Access Token Renewal (catr) claim key
     pub const CATR: i32 = cat_keys::CATR;
-    /// Common Access Token TLS Fingerprint (cattprint) claim key
-    pub const CATTPRINT: i32 = cat_keys::CATTPRINT;
+    /// Common Access Token Network Fingerprint (catnetprint) claim key
+    /// (provisional; see [`cat_keys::CATNETPRINT`])
+    pub const CATNETPRINT: i32 = cat_keys::CATNETPRINT;
 }
 
-/// Helper functions for creating CATTPRINT (Common Access Token TLS Fingerprint) claims
-pub mod cattprint {
+/// Helper functions for creating CATNETPRINT (Common Access Token Network Fingerprint) claims
+pub mod catnetprint {
     use super::*;
-    use crate::{constants::tprint_params, FingerprintType};
+    use crate::{constants::netprint_params, FingerprintType};
 
+    /// Creates a CATNETPRINT claim requiring the given fingerprint
     pub fn create(fingerprint_type: FingerprintType, fingerprint_value: &str) -> CborValue {
         let mut params = BTreeMap::new();
         params.insert(
-            tprint_params::FINGERPRINT_TYPE,
+            netprint_params::FINGERPRINT_TYPE,
             CborValue::Integer(fingerprint_type as i64),
         );
         params.insert(
-            tprint_params::FINGERPRINT_VALUE,
+            netprint_params::FINGERPRINT_VALUE,
             CborValue::Text(fingerprint_value.to_string()),
         );
         CborValue::Map(params)
