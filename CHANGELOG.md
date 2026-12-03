@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also take effect on their own; before, they did nothing without an expected
   value. This is a deliberate behaviour change in a patch release: verifiers
   that name an issuer or audience expect tokens to carry it.
+- `Token::from_bytes` rejects a token whose protected and unprotected headers
+  both contain the same header parameter label (RFC 9052 §3), with
+  `Error::InvalidFormat`. With a `kid` or `alg` in both, two implementations
+  could pick different values from the same signed token. `TokenBuilder::sign`
+  refuses to sign such a header, for example when both `protected_key_id` and
+  `unprotected_key_id` are set.
 
 ## [0.5.0] - 2026-12-02
 

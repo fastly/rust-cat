@@ -187,6 +187,7 @@ impl Token {
             protected,
             unprotected,
         };
+        check_header_labels_unique(&header)?;
         check_critical_headers(&header)?;
 
         // The COSE structure tag must agree with the algorithm's class, the
@@ -1830,12 +1831,16 @@ impl TokenBuilder {
     /// `custom_cbor` entry for a registered claim key takes precedence over
     /// the typed setter. Returns [`Error::InvalidRegisteredClaim`] if a
     /// registered claim set through `custom_cbor` has the wrong type (see
-    /// [`RegisteredClaims::try_from_map`]).
+    /// [`RegisteredClaims::try_from_map`]), and [`Error::InvalidFormat`] if a
+    /// header parameter is set in both the protected and unprotected headers
+    /// (for example `protected_key_id` and `unprotected_key_id` together).
     pub fn sign(self, key: &[u8]) -> Result<Token, Error> {
         // Ensure we have an algorithm
         let alg = self.header.algorithm().ok_or_else(|| {
             Error::InvalidFormat("Missing algorithm in protected header".to_string())
         })?;
+        // Don't sign a token that `from_bytes` would reject
+        check_header_labels_unique(&self.header)?;
 
         // Read the claims back from the exact map being signed, as
         // `from_bytes` would, so the built token's view (`audiences()`,
@@ -1998,6 +2003,22 @@ fn decode_map(bytes: &[u8]) -> Result<HeaderMap, Error> {
         )));
     }
     Ok(map)
+}
+
+/// Reject a header parameter label that appears in both the protected and
+/// unprotected headers (RFC 9052 §3). With a `kid` or `alg` in both, two
+/// implementations could pick different values from the same signed token.
+fn check_header_labels_unique(header: &Header) -> Result<(), Error> {
+    match header
+        .protected
+        .keys()
+        .find(|label| header.unprotected.contains_key(label))
+    {
+        Some(label) => Err(Error::InvalidFormat(format!(
+            "header parameter {label} appears in both the protected and unprotected headers"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Header parameters this library processes, and so may be marked critical.
@@ -2324,6 +2345,36 @@ mod hardening_tests {
     }
 
     #[test]
+    fn test_labels_in_both_header_buckets_are_rejected() {
+        // RFC 9052 §3: a label must not appear in both headers
+        let kid = || CborValue::Bytes(b"key-1".to_vec());
+        let mut protected = hs256_header();
+        protected.insert(labels::KID, kid());
+        let unprotected = HeaderMap::from([(labels::KID, kid())]);
+        assert!(matches!(
+            Token::from_bytes(&mac0(&protected, &unprotected, &empty_payload())),
+            Err(Error::InvalidFormat(_))
+        ));
+        // alg in both, even with the same value
+        let unprotected = hs256_header();
+        assert!(matches!(
+            Token::from_bytes(&mac0(&hs256_header(), &unprotected, &empty_payload())),
+            Err(Error::InvalidFormat(_))
+        ));
+        // Different labels in each header are fine
+        let unprotected = HeaderMap::from([(labels::KID, kid())]);
+        assert!(verify(&mac0(&hs256_header(), &unprotected, &empty_payload())).is_ok());
+
+        // The builder refuses to sign such a token
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .protected_key_id(KeyId::binary(b"key-1".to_vec()))
+            .unprotected_key_id(KeyId::binary(b"key-1".to_vec()))
+            .sign(KEY);
+        assert!(matches!(built, Err(Error::InvalidFormat(_))));
+    }
+
+    #[test]
     fn test_understood_critical_parameters_are_accepted() {
         let mut protected = hs256_header();
         protected.insert(
@@ -2415,9 +2466,10 @@ mod decode_limit_tests {
     const HS256: &[u8] = &[0xa1, 0x01, 0x05];
     const EMPTY: &[u8] = &[0xa0];
 
-    /// `{1: <value>}`
+    /// `{99: <value>}`. Label 99 is unassigned, so the map can sit in the
+    /// unprotected header next to `HS256` without repeating a label.
     fn map_with(value: &[u8]) -> Vec<u8> {
-        let mut m = vec![0xa1, 0x01];
+        let mut m = vec![0xa1, 0x18, 0x63];
         m.extend_from_slice(value);
         m
     }
