@@ -91,7 +91,7 @@ the secret. Verify ES256 or PS256 tokens there, and sign on a server.
 
 Claim labels and claim-value codes are exported as enums: `ClaimKey`,
 `UriComponent`, `MatchType`, `ReplayValue`, `RenewalType`, `RenewalParam`,
-`NetprintParam` and `FingerprintType`.
+`NetprintParam`, `FingerprintType` and `MoqtAction`.
 
 ```js
 import { ClaimKey, MatchType, ReplayValue, UriComponent, signToken } from "@fastly/common-access-token";
@@ -112,6 +112,58 @@ signToken(
   key,
 );
 ```
+
+### Media over QUIC
+
+`moqt` and `moqt-reval` claims from
+[draft-ietf-moq-c4m-02](https://datatracker.ietf.org/doc/draft-ietf-moq-c4m/02/)
+have typed fields. Namespace fields and track names are strings (UTF-8) or
+`Uint8Array`s, and matching is bytewise.
+
+```js
+import { MoqtAction, signToken, verifyToken } from "@fastly/common-access-token";
+
+const bytes = signToken(
+  {
+    alg: "HS256",
+    expiresIn: 3600,
+    moqt: [
+      {
+        actions: [MoqtAction.PublishNamespace, MoqtAction.Publish],
+        namespace: ["example.com", "alice"], // exact matches
+        track: { prefix: "video-" },          // or { exact }, { suffix }
+      },
+    ],
+    moqtReval: 300, // recipients must revalidate every 300 s
+  },
+  key,
+);
+
+// A relay authorizing one action:
+const token = verifyToken(bytes, "HS256", key, {
+  moqt: { action: MoqtAction.Publish, namespace: ["example.com", "alice"], track: "video-hd" },
+  moqtRevalidation: 60, // omit if you can't revalidate; such tokens are then rejected
+});
+```
+
+With `moqt` set, tokens without a `moqt` claim are denied, as are tokens with
+a `cnf` claim unless you pass `moqtDpopVerified: true` after checking the DPoP
+proof yourself.
+
+Approving a namespace action (`SubscribeNamespace`, `SubscribeTracks`) checks
+only the request's namespace, not what the action then delivers. Check each
+namespace or track before delivering it:
+
+```js
+if (token.moqtMatchesName(MoqtAction.SubscribeTracks, ["live"], trackName)) {
+  deliver(trackName);
+}
+```
+
+`token.moqtClaim()` and `token.moqtReval()` read the claims. IANA hasn't
+assigned their labels yet, so the defaults are the draft's placeholders
+(`ClaimKey.Moqt`, `ClaimKey.MoqtReval`); pass `moqtLabels` when signing or
+verifying, or a label to the readers, to use others.
 
 ### Claim values
 

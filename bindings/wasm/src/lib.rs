@@ -11,17 +11,19 @@
 mod cbor;
 mod constants;
 mod error;
+mod fields;
+mod moqt;
 
 use common_access_token as cat;
 use common_access_token::{
     cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
     VerificationOptions, VerifyingKey,
 };
-use js_sys::{Array, Map, Object, Uint8Array};
+use js_sys::{Array, Map, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::cbor::{get, safe_uint};
 use crate::error::{cat_error, type_error, Result};
+use crate::fields::Fields;
 
 pub use crate::constants::*;
 
@@ -76,6 +78,58 @@ export interface TokenSpec {
    * go in the fields above instead.
    */
   claims?: CborMap;
+  /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
+  moqt?: MoqtScopeSpec[];
+  /** The `moqt-reval` claim: how often, in seconds, recipients must revalidate. */
+  moqtReval?: number;
+  /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
+  moqtLabels?: MoqtClaimLabels;
+}
+
+/** A namespace field or track name. Strings are encoded as UTF-8. */
+export type MoqtName = string | Uint8Array;
+
+/** A name to match: exact when given bare. */
+export type MoqtMatchSpec = MoqtName | { exact: MoqtName } | { prefix: MoqtName } | { suffix: MoqtName };
+
+/** A decoded match. */
+export type MoqtMatch = { exact: Uint8Array } | { prefix: Uint8Array } | { suffix: Uint8Array };
+
+/** One `moqt` scope to sign: actions, plus the names they apply to. */
+export interface MoqtScopeSpec {
+  actions: MoqtAction[];
+  /** Matches for the leading namespace fields, in order. */
+  namespace?: MoqtMatchSpec[];
+  /** The namespace must have exactly these fields (the draft's trailing nil). */
+  namespaceEnd?: boolean;
+  track?: MoqtMatchSpec;
+}
+
+/** One decoded `moqt` scope. `actions` keeps codes this library doesn't know. */
+export interface MoqtScope {
+  actions: number[];
+  namespace: MoqtMatch[];
+  namespaceEnd: boolean;
+  track?: MoqtMatch;
+}
+
+/**
+ * A MoQ action to authorize. Session actions (SETUP) take no names, namespace
+ * actions take `namespace`, and track actions take `namespace` and `track`.
+ */
+export interface MoqtRequest {
+  action: MoqtAction;
+  namespace?: MoqtName[];
+  track?: MoqtName;
+}
+
+/**
+ * Claim labels for `moqt` and `moqt-reval`. IANA hasn't assigned them; the
+ * defaults (`ClaimKey.Moqt`, `ClaimKey.MoqtReval`) are the draft's placeholders.
+ */
+export interface MoqtClaimLabels {
+  moqt?: number;
+  reval?: number;
 }
 
 /**
@@ -108,6 +162,24 @@ export interface VerifyOptions {
   tokenSeenBefore?: boolean;
   /** Network fingerprint to check the catnetprint claim against. */
   fingerprint?: { type: FingerprintType; value: string };
+  /**
+   * The MoQ action to authorize against the `moqt` claim. Tokens without a
+   * `moqt` claim are then denied, as are tokens with a `cnf` claim unless
+   * `moqtDpopVerified` is set, and tokens with `catreplay` 1 but no `cti` or
+   * `exp`. Approving a namespace action doesn't limit what it delivers: check
+   * each delivered namespace or track with `Token.moqtMatchesName`.
+   */
+  moqt?: MoqtRequest;
+  /**
+   * The shortest `moqt-reval` interval, in seconds, this recipient can honor.
+   * Omit it if you can't revalidate: tokens asking for revalidation are then
+   * rejected. Requires `moqt`.
+   */
+  moqtRevalidation?: number;
+  /** Where to read `moqt` and `moqt-reval`, if not the defaults. Requires `moqt`. */
+  moqtLabels?: MoqtClaimLabels;
+  /** Set once you've verified the DPoP proof for a `cnf`-bound token. Requires `moqt`. */
+  moqtDpopVerified?: boolean;
 }
 
 /** `CatError.code` values: the Rust `Error` variant names. */
@@ -176,6 +248,9 @@ pub fn sign_token(
             "iat",
             "cti",
             "claims",
+            "moqt",
+            "moqtReval",
+            "moqtLabels",
         ],
     )?;
 
@@ -208,6 +283,7 @@ pub fn sign_token(
     registered.aud = parse_audience(&spec.get("aud")?)?;
     builder = builder.registered_claims(registered);
 
+    let mut custom_labels = Vec::new();
     let claims = spec.get("claims")?;
     if !claims.is_undefined() {
         let CborValue::Map(entries) = cbor::from_js(&claims, "spec.claims")? else {
@@ -220,8 +296,35 @@ pub fn sign_token(
                      exp, nbf, iat or cti field"
                 )));
             }
+            custom_labels.push(label);
             builder = builder.custom_cbor(label, value);
         }
+    }
+
+    let moqt = spec.get("moqt")?;
+    let moqt_reval = spec.uint("moqtReval")?;
+    let labels_value = spec.get("moqtLabels")?;
+    if !labels_value.is_undefined() && moqt.is_undefined() && moqt_reval.is_none() {
+        return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
+    }
+    let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
+    let mut moqt_claims = Vec::new();
+    if !moqt.is_undefined() {
+        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
+        moqt_claims.push(("moqt", labels.moqt, claim.to_cbor()));
+    }
+    if let Some(secs) = moqt_reval {
+        // safe_uint caps it at 2^53 - 1, so it fits an i64.
+        moqt_claims.push(("moqtReval", labels.reval, CborValue::Integer(secs as i64)));
+    }
+    for (field, label, value) in moqt_claims {
+        if custom_labels.contains(&label) {
+            return Err(type_error(&format!(
+                "spec.{field}: label {label} is also set in spec.claims"
+            )));
+        }
+        custom_labels.push(label);
+        builder = builder.custom_cbor(label, value);
     }
 
     // The core crate checks the HMAC key length only when verifying. Check it
@@ -467,6 +570,59 @@ impl Token {
         self.inner.verify_claims(&options).map_err(cat_error)
     }
 
+    /// The `moqt` claim's scopes, read from `label` (default `ClaimKey.Moqt`).
+    /// Throws a `CatError` if the claim is malformed.
+    #[wasm_bindgen(js_name = moqtClaim, unchecked_return_type = "MoqtScope[] | undefined")]
+    pub fn moqt_claim(&self, label: Option<i32>) -> Result<JsValue> {
+        let label = label.unwrap_or(cat::moqt_keys::MOQT);
+        match self.inner.moqt_claim_at(label).map_err(cat_error)? {
+            Some(claim) => moqt::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// The `moqt-reval` interval in seconds, read from `label` (default
+    /// `ClaimKey.MoqtReval`); `undefined` when absent or 0. When set, re-run
+    /// `verifyClaims` at least this often for ongoing actions.
+    #[wasm_bindgen(js_name = moqtReval)]
+    pub fn moqt_reval(&self, label: Option<i32>) -> Result<Option<f64>> {
+        let label = label.unwrap_or(cat::moqt_keys::MOQT_REVAL);
+        self.inner.moqt_reval_at(label).map_err(cat_error)
+    }
+
+    /// Whether a scope that lists `action` matches this namespace (and track).
+    ///
+    /// Use it to filter what an approved namespace action delivers:
+    /// `verifyClaims` only checks the request's own namespace, so a permitted
+    /// SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS can cover names the scope
+    /// doesn't match. Check each namespace or track before delivering it.
+    /// Returns false when the token has no `moqt` claim.
+    #[wasm_bindgen(js_name = moqtMatchesName)]
+    pub fn moqt_matches_name(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "MoqtAction")] action: f64,
+        #[wasm_bindgen(unchecked_param_type = "MoqtName[]")] namespace: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "MoqtName")] track: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "number")] label: JsValue,
+    ) -> Result<bool> {
+        if action.fract() != 0.0 {
+            return Err(type_error("action: must be a MoqtAction value"));
+        }
+        let namespace = moqt::names(&namespace, "namespace")?;
+        let track = moqt::name_opt(&track, "track")?;
+        let label = match label.as_f64() {
+            None if label.is_undefined() => cat::moqt_keys::MOQT,
+            Some(n) if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) => {
+                n as i32
+            }
+            _ => return Err(type_error("label: must be an integer claim label")),
+        };
+        Ok(match self.inner.moqt_claim_at(label).map_err(cat_error)? {
+            Some(claim) => moqt::matches_name(&claim, action as i64, &namespace, track.as_deref()),
+            None => false,
+        })
+    }
+
     /// Whether `exp` has passed, by `Date.now()`.
     #[wasm_bindgen(js_name = isExpired)]
     pub fn is_expired(&self) -> bool {
@@ -483,105 +639,6 @@ impl Token {
 // ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
-
-/// A plain options object whose keys have been checked against a list.
-struct Fields<'a> {
-    object: Object,
-    path: &'a str,
-}
-
-impl<'a> Fields<'a> {
-    fn required(value: &JsValue, path: &'a str, allowed: &[&str]) -> Result<Self> {
-        Self::optional(value, path, allowed)?
-            .ok_or_else(|| type_error(&format!("{path}: an options object is required")))
-    }
-
-    /// `undefined` gives `None`.
-    fn optional(value: &JsValue, path: &'a str, allowed: &[&str]) -> Result<Option<Self>> {
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        if !value.is_object() || Array::is_array(value) || value.is_function() {
-            return Err(type_error(&format!("{path}: must be an object")));
-        }
-        let object: Object = value.clone().unchecked_into();
-        for key in Object::keys(&object).iter() {
-            let key = key.as_string().unwrap_or_default();
-            if !allowed.contains(&key.as_str()) {
-                return Err(type_error(&format!(
-                    "{path}: unknown option {key:?} (expected one of {})",
-                    allowed.join(", ")
-                )));
-            }
-        }
-        Ok(Some(Self { object, path }))
-    }
-
-    fn get(&self, key: &str) -> Result<JsValue> {
-        get(&self.object, key)
-    }
-
-    fn path(&self, key: &str) -> String {
-        format!("{}.{key}", self.path)
-    }
-
-    fn string(&self, key: &str) -> Result<Option<String>> {
-        let value = self.get(key)?;
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        value
-            .as_string()
-            .map(Some)
-            .ok_or_else(|| type_error(&format!("{}: must be a string", self.path(key))))
-    }
-
-    fn boolean(&self, key: &str) -> Result<Option<bool>> {
-        let value = self.get(key)?;
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        value
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| type_error(&format!("{}: must be a boolean", self.path(key))))
-    }
-
-    fn uint(&self, key: &str) -> Result<Option<u64>> {
-        let value = self.get(key)?;
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        safe_uint(&value, &self.path(key)).map(Some)
-    }
-
-    fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let value = self.get(key)?;
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        value
-            .dyn_ref::<Uint8Array>()
-            .map(|b| Some(b.to_vec()))
-            .ok_or_else(|| type_error(&format!("{}: must be a Uint8Array", self.path(key))))
-    }
-
-    fn key_id(&self, key: &str) -> Result<Option<KeyId>> {
-        let value = self.get(key)?;
-        if value.is_undefined() {
-            Ok(None)
-        } else if let Some(s) = value.as_string() {
-            Ok(Some(KeyId::string(s)))
-        } else if let Some(b) = value.dyn_ref::<Uint8Array>() {
-            Ok(Some(KeyId::binary(b.to_vec())))
-        } else {
-            Err(type_error(&format!(
-                "{}: must be a string or a Uint8Array",
-                self.path(key)
-            )))
-        }
-    }
-}
 
 fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
     if value.is_undefined() {
@@ -621,6 +678,10 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "method",
             "tokenSeenBefore",
             "fingerprint",
+            "moqt",
+            "moqtRevalidation",
+            "moqtLabels",
+            "moqtDpopVerified",
         ],
     )?
     else {
@@ -673,6 +734,27 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .verify_catnetprint(true)
             .fingerprint_type(kind)
             .fingerprint_value(value);
+    }
+
+    let request = fields.get("moqt")?;
+    let revalidation = fields.uint("moqtRevalidation")?;
+    let labels = fields.get("moqtLabels")?;
+    let dpop_verified = fields.boolean("moqtDpopVerified")?;
+    if request.is_undefined() {
+        // These only apply to the moqt check, so without a request they'd be
+        // silently ignored.
+        if revalidation.is_some() || !labels.is_undefined() || dpop_verified.is_some() {
+            return Err(type_error(
+                "options: moqtRevalidation, moqtLabels and moqtDpopVerified need options.moqt",
+            ));
+        }
+    } else {
+        options = options
+            .verify_moqt(true)
+            .moqt_request(moqt::parse_request(&request, "options.moqt")?)
+            .moqt_revalidation(moqt::revalidation(revalidation))
+            .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?)
+            .dpop_verified(dpop_verified.unwrap_or(false));
     }
     Ok(options)
 }

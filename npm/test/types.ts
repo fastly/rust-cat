@@ -5,6 +5,7 @@ import {
   ClaimKey,
   FingerprintType,
   MatchType,
+  MoqtAction,
   UriComponent,
   decodeToken,
   signToken,
@@ -12,6 +13,8 @@ import {
   type Algorithm,
   type CatError,
   type CborValue,
+  type MoqtScope,
+  type MoqtScopeSpec,
   type Token,
   type TokenSpec,
   type VerifyOptions,
@@ -51,6 +54,26 @@ const claim: CborValue | undefined = token.claim(ClaimKey.Catu);
 const claims: Map<number, CborValue> = token.claims();
 decodeToken(bytes).verifyClaims();
 
+// MoQ
+const scopes: MoqtScopeSpec[] = [
+  { actions: [MoqtAction.Subscribe], namespace: ["live", { prefix: new Uint8Array(1) }], track: { suffix: "-hd" } },
+];
+const moqtBytes = signToken({ alg, moqt: scopes, moqtReval: 60, moqtLabels: { moqt: -70000 } }, key);
+const moqtToken = verifyToken(moqtBytes, "HS256", key, {
+  moqt: { action: MoqtAction.Subscribe, namespace: ["live", "a"], track: "x-hd" },
+  moqtRevalidation: 60,
+  moqtLabels: { moqt: -70000 },
+});
+const decodedScopes: MoqtScope[] | undefined = moqtToken.moqtClaim(-70000);
+const reval: number | undefined = moqtToken.moqtReval();
+const deliverable: boolean = moqtToken.moqtMatchesName(MoqtAction.SubscribeTracks, ["live"], "x-hd");
+const firstMatch = decodedScopes![0].namespace[0] as { exact: Uint8Array };
+const asBytes: Uint8Array = firstMatch.exact;
+// @ts-expect-error decoded matches are bytes, not strings
+const notAString: string = firstMatch.exact;
+// @ts-expect-error a MoQ request needs an action
+verifyToken(moqtBytes, "HS256", key, { moqt: { namespace: ["live"] } });
+
 try {
   verifyToken(bytes, "HS256", key);
 } catch (e) {
@@ -71,4 +94,4 @@ signToken({ alg, claims: new Map([[900, true]]) }, key);
 // @ts-expect-error codes are a closed set
 const badCode: CatError["code"] = "Nope";
 
-export { issuer, exp, kid, tokenAlg, claim, claims, badCode };
+export { issuer, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString };

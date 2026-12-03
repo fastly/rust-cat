@@ -38,6 +38,21 @@ pub enum ClaimKey {
     MoqtReval = -65538,
 }
 
+/// MoQ Transport actions in a `moqt` claim (draft-ietf-moq-c4m-02).
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoqtAction {
+    Setup = 1,
+    PublishNamespace = 2,
+    SubscribeNamespace = 3,
+    Subscribe = 4,
+    RequestUpdate = 5,
+    Publish = 6,
+    Fetch = 7,
+    TrackStatus = 8,
+    SubscribeTracks = 9,
+}
+
 /// URI component keys inside a catu claim.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,8 +146,8 @@ mod tests {
     use super::*;
     use common_access_token as cat;
     use common_access_token::{
-        cat_keys, cwt_keys, match_types, moqt_keys, netprint_params, renewal_params, renewal_types,
-        replay_values, uri_components,
+        cat_keys, cwt_keys, match_types, moqt_actions, moqt_keys, netprint_params, renewal_params,
+        renewal_types, replay_values, uri_components,
     };
 
     #[test]
@@ -226,6 +241,35 @@ mod tests {
         for (i, (js, core)) in pairs.into_iter().enumerate() {
             assert_eq!(js, core, "pair {i}");
         }
+    }
+
+    #[test]
+    fn moqt_actions_match_core() {
+        let pairs = [
+            (MoqtAction::Setup, moqt_actions::SETUP),
+            (
+                MoqtAction::PublishNamespace,
+                moqt_actions::PUBLISH_NAMESPACE,
+            ),
+            (
+                MoqtAction::SubscribeNamespace,
+                moqt_actions::SUBSCRIBE_NAMESPACE,
+            ),
+            (MoqtAction::Subscribe, moqt_actions::SUBSCRIBE),
+            (MoqtAction::RequestUpdate, moqt_actions::REQUEST_UPDATE),
+            (MoqtAction::Publish, moqt_actions::PUBLISH),
+            (MoqtAction::Fetch, moqt_actions::FETCH),
+            (MoqtAction::TrackStatus, moqt_actions::TRACK_STATUS),
+            (MoqtAction::SubscribeTracks, moqt_actions::SUBSCRIBE_TRACKS),
+        ];
+        for (js, core) in pairs {
+            assert_eq!(js as i64, core, "{js:?}");
+            assert!(cat::MoqtAction::from_code(core).is_some(), "{js:?}");
+        }
+        assert!(
+            cat::MoqtAction::from_code(10).is_none(),
+            "core added an action"
+        );
     }
 
     #[test]

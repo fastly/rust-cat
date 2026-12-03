@@ -1,0 +1,381 @@
+// Media over QUIC (draft-ietf-moq-c4m-02) tests for the built package.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ClaimKey,
+  MoqtAction,
+  ReplayValue,
+  decodeToken,
+  signToken,
+  verifyToken,
+} from "@fastly/common-access-token";
+
+const KEY = new TextEncoder().encode("moqt-test-hmac-key-at-least-32-bytes");
+const DRAFT_KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
+const fromHex = (hex) => new Uint8Array(Buffer.from(hex, "hex"));
+const bytes = (s) => new TextEncoder().encode(s);
+
+function throwsCat(fn, code) {
+  assert.throws(fn, (e) => {
+    assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
+    assert.equal(e.code, code, e.message);
+    return true;
+  });
+}
+
+/** The request a relay checks for `action`: only the names the action carries. */
+function requestFor(action, namespace, track) {
+  if (action === MoqtAction.Setup) return { action };
+  if ([MoqtAction.PublishNamespace, MoqtAction.SubscribeNamespace, MoqtAction.SubscribeTracks].includes(action)) {
+    return { action, namespace };
+  }
+  return { action, namespace, track };
+}
+
+// draft-ietf-moq-c4m-02 Appendix A.5 scope vectors, as in src/tests_moqt.rs:
+// [action, namespace, track, expected] per test.
+const SCOPE_VECTORS = [
+  {
+    "id": "moqt_publisher_exact",
+    "cose": "d18448a201051063434154a0584aa301781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542803a00010000a1008183820206824b6578616d706c652e636f6d45616c696365820146766964656f2d5820467c57ade72d6be629b745ef33d6e28ec38ba1ca8bd3feb851f3832af94fe686",
+    "tests": [
+      [
+        2,
+        [
+          "example.com",
+          "alice"
+        ],
+        "video-hd",
+        true
+      ],
+      [
+        6,
+        [
+          "example.com",
+          "alice"
+        ],
+        "video-sd",
+        true
+      ],
+      [
+        6,
+        [
+          "example.com",
+          "alice"
+        ],
+        "audio-main",
+        false
+      ],
+      [
+        4,
+        [
+          "example.com",
+          "alice"
+        ],
+        "video-hd",
+        false
+      ],
+      [
+        6,
+        [
+          "example.com",
+          "bob"
+        ],
+        "video-hd",
+        false
+      ]
+    ]
+  },
+  {
+    "id": "moqt_subscriber_prefix",
+    "cose": "d18448a201051063434154a05845a301781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542803a00010000a10081828303040781820152636f6e666572656e63652e6578616d706c655820e0502202b8c01d5ab61508cd19b7dd943b287be0f26c3d37c12e583ca87a937b",
+    "tests": [
+      [
+        4,
+        [
+          "conference.example.room1"
+        ],
+        "audio",
+        true
+      ],
+      [
+        7,
+        [
+          "conference.example.room2"
+        ],
+        "video",
+        true
+      ],
+      [
+        4,
+        [
+          "other.domain"
+        ],
+        "audio",
+        false
+      ],
+      [
+        6,
+        [
+          "conference.example.room1"
+        ],
+        "audio",
+        false
+      ]
+    ]
+  },
+  {
+    "id": "moqt_multi_scope",
+    "cose": "d18448a201051063434154a05861a401781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542803a00010000a1008282820206824c6c6976652e6578616d706c654873747564696f2d61828204078182014c6c6976652e6578616d706c653a0001000119012c5820f1080af59a719fbcb7a036aa6f9714f52ada467b8c1677c87ade0fcfccaaf50f",
+    "tests": [
+      [
+        6,
+        [
+          "live.example",
+          "studio-a"
+        ],
+        "cam1",
+        true
+      ],
+      [
+        4,
+        [
+          "live.example.studio-b"
+        ],
+        "cam1",
+        true
+      ],
+      [
+        6,
+        [
+          "live.example",
+          "studio-b"
+        ],
+        "cam1",
+        false
+      ],
+      [
+        2,
+        [
+          "other.example",
+          "studio-a"
+        ],
+        "",
+        false
+      ]
+    ]
+  },
+  {
+    "id": "moqt_admin_wildcard",
+    "cose": "d18448a201051063434154a05835a301781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542803a00010000a1008181890001020304050607085820172ebe07f227a41c319684ef916fdbf142d391fac6902e38bcdcfb3966b46a50",
+    "tests": [
+      [
+        6,
+        [
+          "any.namespace"
+        ],
+        "any-track",
+        true
+      ],
+      [
+        8,
+        [
+          "any.namespace"
+        ],
+        "status",
+        true
+      ]
+    ]
+  },
+  {
+    "id": "moqt_suffix_match",
+    "cose": "d18448a201051063434154a05846a301781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542803a00010000a100818381048182024c2e6578616d706c652e636f6d8202462d617564696f5820602c1ceb2729485a2b5eb09249e254a41d42abd0b63b2846fd677d7fbf593920",
+    "tests": [
+      [
+        4,
+        [
+          "cdn.example.com"
+        ],
+        "stream1-audio",
+        true
+      ],
+      [
+        4,
+        [
+          "cdn.example.com"
+        ],
+        "stream1-video",
+        false
+      ],
+      [
+        4,
+        [
+          "cdn.other.org"
+        ],
+        "stream1-audio",
+        false
+      ]
+    ]
+  }
+];
+
+test("draft-ietf-moq-c4m-02 A.5 scope vectors", () => {
+  for (const vector of SCOPE_VECTORS) {
+    const token = verifyToken(fromHex(vector.cose), "HS256", DRAFT_KEY, { verifyExp: false });
+    assert.ok(token.moqtClaim(), vector.id);
+    for (const [action, namespace, track, expected] of vector.tests) {
+      const options = {
+        verifyExp: false,
+        // moqt_multi_scope carries moqt-reval 300.
+        moqtRevalidation: 60,
+        moqt: requestFor(action, namespace, track),
+      };
+      const label = `${vector.id}: ${action} ${namespace.join("/")} ${track}`;
+      if (expected) {
+        assert.doesNotThrow(() => token.verifyClaims(options), label);
+      } else {
+        assert.throws(() => token.verifyClaims(options), { code: "MoqtNotAuthorized" }, label);
+      }
+    }
+  }
+});
+
+test("signing a moqt claim and reading it back", () => {
+  const scopes = [
+    {
+      actions: [MoqtAction.PublishNamespace, MoqtAction.Publish],
+      namespace: ["example.com", bytes("alice")],
+      namespaceEnd: true,
+      track: { prefix: "video-" },
+    },
+    { actions: [MoqtAction.Subscribe], namespace: [{ suffix: ".example.com" }] },
+  ];
+  const token = decodeToken(signToken({ alg: "HS256", moqt: scopes, moqtReval: 300 }, KEY));
+  assert.deepEqual(token.moqtClaim(), [
+    {
+      actions: [2, 6],
+      namespace: [{ exact: bytes("example.com") }, { exact: bytes("alice") }],
+      namespaceEnd: true,
+      track: { prefix: bytes("video-") },
+    },
+    { actions: [4], namespace: [{ suffix: bytes(".example.com") }], namespaceEnd: false },
+  ]);
+  assert.equal(token.moqtReval(), 300);
+  // The same draft byte layout the Rust crate writes, at the placeholder label.
+  assert.ok(token.claims().has(ClaimKey.Moqt));
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, KEY)).moqtClaim(), undefined);
+});
+
+test("verifying MoQ requests", () => {
+  const bytes_ = signToken(
+    {
+      alg: "HS256",
+      expiresIn: 60,
+      moqt: [
+        { actions: [MoqtAction.Setup] },
+        {
+          actions: [MoqtAction.Subscribe, MoqtAction.SubscribeTracks],
+          namespace: ["live"],
+          track: "public",
+        },
+      ],
+    },
+    KEY,
+  );
+  const verify = (moqt, extra = {}) => verifyToken(bytes_, "HS256", KEY, { moqt, ...extra });
+
+  verify({ action: MoqtAction.Setup });
+  verify({ action: MoqtAction.Subscribe, namespace: ["live"], track: "public" });
+  throwsCat(
+    () => verify({ action: MoqtAction.Subscribe, namespace: ["live"], track: "private" }),
+    "MoqtNotAuthorized",
+  );
+  throwsCat(() => verify({ action: MoqtAction.Publish, namespace: ["live"], track: "public" }), "MoqtNotAuthorized");
+
+  // SUBSCRIBE_TRACKS targets the namespace, so it's permitted, but it would
+  // also deliver "private". moqtMatchesName filters what gets delivered.
+  const token = verify({ action: MoqtAction.SubscribeTracks, namespace: ["live"] });
+  assert.equal(token.moqtMatchesName(MoqtAction.SubscribeTracks, ["live"], "public"), true);
+  assert.equal(token.moqtMatchesName(MoqtAction.SubscribeTracks, ["live"], "private"), false);
+  assert.equal(token.moqtMatchesName(MoqtAction.Publish, ["live"], "public"), false);
+  assert.equal(token.moqtMatchesName(MoqtAction.SubscribeTracks, [bytes("live")], bytes("public")), true);
+
+  // A token with no moqt claim is denied once a MoQ request is checked.
+  const plain = signToken({ alg: "HS256" }, KEY);
+  throwsCat(() => verifyToken(plain, "HS256", KEY, { moqt: { action: MoqtAction.Setup } }), "MoqtNotAuthorized");
+  assert.equal(decodeToken(plain).moqtMatchesName(MoqtAction.Setup, []), false);
+});
+
+test("moqt-reval needs a recipient that can revalidate often enough", () => {
+  const token = signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtReval: 30 }, KEY);
+  const request = { action: MoqtAction.Setup };
+  throwsCat(() => verifyToken(token, "HS256", KEY, { moqt: request }), "MoqtRevalidationUnsupported");
+  throwsCat(() => verifyToken(token, "HS256", KEY, { moqt: request, moqtRevalidation: 60 }), "MoqtRevalidationUnsupported");
+  verifyToken(token, "HS256", KEY, { moqt: request, moqtRevalidation: 30 });
+});
+
+test("cnf-bound tokens need a verified DPoP proof", () => {
+  const token = signToken(
+    {
+      alg: "HS256",
+      moqt: [{ actions: [MoqtAction.Setup] }],
+      claims: { [ClaimKey.Cnf]: { 3: Uint8Array.of(1, 2, 3) } },
+    },
+    KEY,
+  );
+  const request = { action: MoqtAction.Setup };
+  throwsCat(() => verifyToken(token, "HS256", KEY, { moqt: request }), "MoqtDpopRequired");
+  verifyToken(token, "HS256", KEY, { moqt: request, moqtDpopVerified: true });
+});
+
+test("single-connection tokens need cti and exp", () => {
+  const moqt = [{ actions: [MoqtAction.Setup] }];
+  const replay = { [ClaimKey.Catreplay]: ReplayValue.Prohibited };
+  const request = { moqt: { action: MoqtAction.Setup }, tokenSeenBefore: false };
+  const without = signToken({ alg: "HS256", moqt, claims: replay }, KEY);
+  throwsCat(() => verifyToken(without, "HS256", KEY, request), "InvalidClaimValue");
+  const withBoth = signToken({ alg: "HS256", moqt, claims: replay, cti: Uint8Array.of(9), expiresIn: 60 }, KEY);
+  verifyToken(withBoth, "HS256", KEY, request);
+});
+
+test("custom claim labels", () => {
+  const labels = { moqt: -70000, reval: -70001 };
+  const token = signToken(
+    { alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtReval: 10, moqtLabels: labels },
+    KEY,
+  );
+  const decoded = decodeToken(token);
+  assert.equal(decoded.moqtClaim(), undefined);
+  assert.deepEqual(decoded.moqtClaim(-70000), [{ actions: [1], namespace: [], namespaceEnd: false }]);
+  assert.equal(decoded.moqtReval(-70001), 10);
+  assert.equal(decoded.moqtMatchesName(MoqtAction.Setup, [], undefined, -70000), true);
+  verifyToken(token, "HS256", KEY, {
+    moqt: { action: MoqtAction.Setup },
+    moqtLabels: labels,
+    moqtRevalidation: 10,
+  });
+  // At the default labels, the token has no moqt claim.
+  throwsCat(() => verifyToken(token, "HS256", KEY, { moqt: { action: MoqtAction.Setup } }), "MoqtNotAuthorized");
+});
+
+test("malformed MoQ input is rejected", () => {
+  const sign = (spec) => signToken({ alg: "HS256", ...spec }, KEY);
+  throwsCat(() => sign({ moqt: [] }), "InvalidMoqtClaim");
+  throwsCat(() => sign({ moqt: [{ actions: [] }] }), "InvalidMoqtClaim");
+  assert.throws(() => sign({ moqt: [{ actions: [1], tracks: "x" }] }), /unknown option "tracks"/);
+  assert.throws(() => sign({ moqt: [{ actions: [1], track: { prefix: "a", suffix: "b" } }] }), /exactly one of/);
+  assert.throws(() => sign({ moqt: [{ actions: [1], namespace: [42] }] }), TypeError);
+  assert.throws(() => sign({ moqtLabels: { moqt: -1 } }), /set moqt or moqtReval too/);
+  assert.throws(
+    () => sign({ moqt: [{ actions: [1] }], claims: { [ClaimKey.Moqt]: 1 } }),
+    /also set in spec.claims/,
+  );
+
+  const token = sign({ moqt: [{ actions: [1] }] });
+  assert.throws(() => verifyToken(token, "HS256", KEY, { moqt: { action: 99 } }), /unknown MoQ action 99/);
+  assert.throws(() => verifyToken(token, "HS256", KEY, { moqtDpopVerified: true }), /need options.moqt/);
+  assert.throws(() => verifyToken(token, "HS256", KEY, { moqtRevalidation: 60 }), /need options.moqt/);
+  // A malformed claim throws when read.
+  throwsCat(() => decodeToken(sign({ claims: { [ClaimKey.Moqt]: "nope" } })).moqtClaim(), "InvalidMoqtClaim");
+});
