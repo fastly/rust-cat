@@ -297,6 +297,14 @@ A recipient whose issuers emit a `catv` other than 1 for tokens that otherwise
 follow version 1 can opt out with `skip_catv_check(true)`, which ignores `catv`
 entirely. Like `skip_audience_check`, that isn't CTA-5007-B conformant.
 
+`catv` versions CTA-5007-B itself, so claims defined outside it, such as
+`cattprint` and the MoQ `moqt` claims, don't change it. Tokens that carry them
+still use `catv` 1, or omit it. Such claims extend a token through their own
+claim keys instead. A recipient that doesn't understand a claim ignores it
+(CTA-5007-B 4.3.1.5), so it doesn't enforce the restriction either: send these
+tokens only to recipients that support the claims, and enable their checks
+(`verify_cattprint`, `verify_moqt`) on the recipient.
+
 ### Multiple Token Formats Support
 
 This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:
