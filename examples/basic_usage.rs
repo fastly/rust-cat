@@ -156,10 +156,11 @@ fn verify_token(token_bytes: &[u8], key: &[u8], expected_token_type: &str) {
     }
 
     // Get the key ID
+    // A string key ID is written as bytes; read it back as text when it is.
     let kid = token.header.key_id().expect("No key ID in token");
-    let kid_str = match &kid {
-        KeyId::Binary(data) => format!("Binary key ID: {:?}", data),
-        KeyId::String(data) => format!("String key ID: {}", data),
+    let kid_str = match kid.as_text().filter(|t| !t.chars().any(char::is_control)) {
+        Some(text) => format!("key ID: {}", text),
+        None => format!("binary key ID: {:?}", kid.as_bytes()),
     };
 
     println!(

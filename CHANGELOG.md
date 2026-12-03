@@ -63,6 +63,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- **Breaking:** `KeyId::String` is written as the byte string of its UTF-8
+  bytes. RFC 9052 3.1 makes `kid` a byte string, and the crate wrote a text
+  string, so its tokens differed from other COSE implementations (and from
+  the JavaScript bindings) for the same key ID. A decoded byte-string `kid`
+  is `KeyId::Binary`, so a key ID set with `KeyId::string` now reads back as
+  `Binary`. To keep lookups working, `KeyId` equality and hashing compare the
+  bytes, whichever the variant: `KeyId::string("k1") ==
+  KeyId::binary(b"k1".to_vec())`. A text `kid` from an older token still
+  decodes, as `KeyId::String`.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- Code that matches on `KeyId::String(..)` to read a decoded key ID gets
+  `KeyId::Binary` for tokens this version signs. Read it with
+  `header.key_id_text()` or `KeyId::as_text()`, or compare `KeyId` values,
+  which match across variants. Verifiers that pick keys by key ID keep
+  accepting tokens from older issuers, whose text `kid` still decodes.
 
 ### Added
 
@@ -109,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- `KeyId::as_text` and `Header::key_id_text`, the key ID as text when it's
+  valid UTF-8, and a `Hash` implementation for `KeyId`.
 
 ### Fixed
 
