@@ -90,3 +90,31 @@ fn a_malformed_cnf_is_rejected_even_with_a_proof() {
         }
     }
 }
+
+#[test]
+#[allow(deprecated)]
+fn a_confirmation_can_be_revoked_whichever_way_it_was_given() {
+    let token = with_cnf(jkt(32));
+    let rejected = |options: &VerificationOptions| {
+        matches!(token.verify_claims(options), Err(Error::UnverifiedClaim(_)))
+    };
+    // The deprecated builder, then its field.
+    let mut options = VerificationOptions::new().moqt_dpop_verified(true);
+    options.moqt_dpop_verified = false;
+    assert!(rejected(&options));
+    // The deprecated field, then the new builder.
+    let mut options = VerificationOptions::new();
+    options.moqt_dpop_verified = true;
+    assert!(rejected(&options.dpop_verified(false)));
+    // Each builder, then the other one set to false.
+    assert!(rejected(
+        &VerificationOptions::new()
+            .moqt_dpop_verified(true)
+            .dpop_verified(false)
+    ));
+    assert!(rejected(
+        &VerificationOptions::new()
+            .dpop_verified(true)
+            .moqt_dpop_verified(false)
+    ));
+}

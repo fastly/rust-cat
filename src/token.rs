@@ -1738,6 +1738,12 @@ impl VerificationOptions {
     /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
     pub fn dpop_verified(mut self, verified: bool) -> Self {
         self.dpop_verified = verified;
+        // The deprecated field is ORed in, so clear it: dpop_verified(false)
+        // must revoke a confirmation however it was given.
+        #[allow(deprecated)]
+        {
+            self.moqt_dpop_verified = false;
+        }
         self
     }
 
@@ -1746,8 +1752,13 @@ impl VerificationOptions {
         since = "0.6.0",
         note = "use `dpop_verified`, which covers every token"
     )]
-    pub fn moqt_dpop_verified(self, verified: bool) -> Self {
-        self.dpop_verified(verified)
+    #[allow(deprecated)]
+    pub fn moqt_dpop_verified(mut self, verified: bool) -> Self {
+        // Writes its own field, so assigning the field afterwards still
+        // controls the outcome, and clears the new one, which is ORed in.
+        self.moqt_dpop_verified = verified;
+        self.dpop_verified = false;
+        self
     }
 }
 
@@ -2310,9 +2321,8 @@ fn normalize_percent_encoding(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
-/// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
-/// The value must be the unsigned integer 1; another unsigned integer is a
-/// version this crate doesn't support, and any other value is malformed.
+/// Check the shape of a `cnf` claim (RFC 8747, CTA-5007-B 4.8.1): a map
+/// naming a confirmation method, with a `jkt` a 32-byte SHA-256 thumbprint.
 fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     use crate::constants::cnf_methods;
     let CborValue::Map(methods) = cnf else {
@@ -2336,6 +2346,9 @@ fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     }
 }
 
+/// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
+/// The value must be the unsigned integer 1; another unsigned integer is a
+/// version this crate doesn't support, and any other value is malformed.
 fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     match catv {
         None | Some(CborValue::Integer(1)) => Ok(()),
