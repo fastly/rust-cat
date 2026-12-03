@@ -10,6 +10,7 @@
 //! Claims are used to convey information about the token subject and context, and can be used for
 //! authorization decisions by the token verifier.
 
+use crate::error::Error;
 use crate::header::CborValue;
 use std::collections::BTreeMap;
 
@@ -371,15 +372,15 @@ impl RegisteredClaims {
         }
 
         if let Some(exp) = self.exp {
-            map.insert(keys::EXP, CborValue::Integer(exp as i64));
+            map.insert(keys::EXP, encode_numeric_date(exp));
         }
 
         if let Some(nbf) = self.nbf {
-            map.insert(keys::NBF, CborValue::Integer(nbf as i64));
+            map.insert(keys::NBF, encode_numeric_date(nbf));
         }
 
         if let Some(iat) = self.iat {
-            map.insert(keys::IAT, CborValue::Integer(iat as i64));
+            map.insert(keys::IAT, encode_numeric_date(iat));
         }
 
         if let Some(cti) = &self.cti {
@@ -389,9 +390,57 @@ impl RegisteredClaims {
         map
     }
 
-    /// Extracts registered claims from a claims map.
+    /// Strictly decode registered claims from a claims map.
     ///
-    /// This method is primarily used internally for token decoding.
+    /// Unlike [`RegisteredClaims::from_map`], which skips values of the wrong
+    /// type, this rejects any registered claim that is present but malformed,
+    /// so a claim that would restrict the token can never be silently dropped:
+    ///
+    /// - `iss` and `sub` must be text strings.
+    /// - `aud` must be a text string, or an array of text strings (exposed by
+    ///   [`Token::audiences`](crate::Token::audiences); `aud` here is then `None`).
+    /// - `exp`, `nbf`, and `iat` must be NumericDates (integers or floats). A negative value
+    ///   (before the epoch, which CTA-5007-B §4.5 allows) clamps to 0: an
+    ///   `exp` that has passed, or an `nbf` that has been reached.
+    /// - `cti` must be a byte string.
+    ///
+    /// `Token::from_bytes` uses this, and returns
+    /// [`Error::InvalidRegisteredClaim`] on failure.
+    pub fn try_from_map(map: &ClaimsMap) -> Result<Self, Error> {
+        Ok(Self {
+            iss: text_claim(map, keys::ISS, "iss")?,
+            sub: text_claim(map, keys::SUB, "sub")?,
+            aud: match map.get(&keys::AUD) {
+                None => None,
+                Some(CborValue::Text(aud)) => Some(aud.clone()),
+                Some(CborValue::Array(_)) => {
+                    audience_list(map)?;
+                    None
+                }
+                Some(_) => {
+                    return Err(invalid(
+                        "aud",
+                        "must be a text string or array of text strings",
+                    ))
+                }
+            },
+            exp: numeric_date(map, keys::EXP, "exp")?,
+            nbf: numeric_date(map, keys::NBF, "nbf")?,
+            iat: numeric_date(map, keys::IAT, "iat")?,
+            cti: match map.get(&keys::CTI) {
+                None => None,
+                Some(CborValue::Bytes(cti)) => Some(cti.clone()),
+                Some(_) => return Err(invalid("cti", "must be a byte string")),
+            },
+        })
+    }
+
+    /// Extracts registered claims from a claims map, skipping any that are
+    /// malformed.
+    ///
+    /// This is lenient: a claim of the wrong type or with an invalid value is
+    /// left as `None`. Use [`RegisteredClaims::try_from_map`] (as
+    /// `Token::from_bytes` does) to reject malformed claims instead.
     ///
     /// # Example
     ///
@@ -422,14 +471,16 @@ impl RegisteredClaims {
             claims.aud = Some(aud.clone());
         }
 
+        // A negative NumericDate is before the epoch, so it clamps to 0
+        // (casting would turn exp = -1 into "never expires").
         match map.get(&keys::EXP) {
-            Some(CborValue::Integer(exp)) => claims.exp = Some(*exp as u64),
+            Some(CborValue::Integer(exp)) => claims.exp = Some(clamp_numeric_date(*exp)),
             Some(CborValue::Float(exp)) => claims.exp = Some(float_numeric_date(*exp, false, 0)),
             _ => {}
         }
 
         match map.get(&keys::NBF) {
-            Some(CborValue::Integer(nbf)) => claims.nbf = Some(*nbf as u64),
+            Some(CborValue::Integer(nbf)) => claims.nbf = Some(clamp_numeric_date(*nbf)),
             Some(CborValue::Float(nbf)) => {
                 claims.nbf = Some(float_numeric_date(*nbf, true, u64::MAX))
             }
@@ -437,7 +488,7 @@ impl RegisteredClaims {
         }
 
         match map.get(&keys::IAT) {
-            Some(CborValue::Integer(iat)) => claims.iat = Some(*iat as u64),
+            Some(CborValue::Integer(iat)) => claims.iat = Some(clamp_numeric_date(*iat)),
             Some(CborValue::Float(iat)) => claims.iat = Some(float_numeric_date(*iat, false, 0)),
             _ => {}
         }
@@ -736,6 +787,14 @@ impl Claims {
         map
     }
 
+    /// Strictly decode claims from a map, rejecting malformed registered
+    /// claims (see [`RegisteredClaims::try_from_map`])
+    pub fn try_from_map(map: &ClaimsMap) -> Result<Self, Error> {
+        let mut claims = Self::from_map(map);
+        claims.registered = RegisteredClaims::try_from_map(map)?;
+        Ok(claims)
+    }
+
     /// Creates a Claims struct from a claims map.
     ///
     /// This method is primarily used internally for token decoding.
@@ -769,5 +828,343 @@ impl Claims {
         }
 
         Self { registered, custom }
+    }
+}
+
+fn invalid(claim: &str, reason: &str) -> Error {
+    Error::InvalidRegisteredClaim(format!("{claim} {reason}"))
+}
+
+fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, Error> {
+    match map.get(&key) {
+        None => Ok(None),
+        Some(CborValue::Text(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(invalid(name, "must be a text string")),
+    }
+}
+
+/// A NumericDate (RFC 8392 §2): seconds since the Unix epoch. CTA-5007-B
+/// allows integers and floats; floats round toward rejection (`nbf` up, `exp`
+/// and `iat` down), and NaN or negative zero is invalid (CTA-5007-B §4.5).
+fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Error> {
+    match map.get(&key) {
+        None => Ok(None),
+        Some(CborValue::Integer(i)) => Ok(Some(clamp_numeric_date(*i))),
+        Some(CborValue::Float(f)) if !f.is_finite() || (*f == 0.0 && f.is_sign_negative()) => {
+            Err(invalid(name, "must not be NaN, infinite or negative zero"))
+        }
+        Some(CborValue::Float(f)) => Ok(Some(float_numeric_date(*f, key == keys::NBF, 0))),
+        Some(_) => Err(invalid(name, "must be a NumericDate")),
+    }
+}
+
+/// Encode a NumericDate as a CBOR integer. `CborValue::Integer` is an `i64`,
+/// so a date above `i64::MAX` saturates rather than wrapping to a negative
+/// value, which a decoder would read as before the epoch (an `nbf` of
+/// `u64::MAX` would become valid at once). `i64::MAX` seconds is about 2.9e11
+/// years, so the meaning is kept.
+fn encode_numeric_date(value: u64) -> CborValue {
+    CborValue::Integer(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+/// CTA-5007-B §4.5 allows negative NumericDates. Every check compares against
+/// the current time, which is never before the epoch, so a negative value
+/// behaves exactly like 0.
+fn clamp_numeric_date(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// The audiences of an array-valued `aud` claim, or `None` if `aud` is absent
+/// or a single text string.
+pub(crate) fn audience_list(map: &ClaimsMap) -> Result<Option<Vec<String>>, Error> {
+    match map.get(&keys::AUD) {
+        Some(CborValue::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                CborValue::Text(aud) => Ok(aud.clone()),
+                _ => Err(invalid("aud", "array must contain only text strings")),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod strict_decoding_tests {
+    use super::keys;
+    use crate::{Algorithm, CborValue, Error, Token, TokenBuilder, VerificationOptions};
+
+    const KEY: &[u8] = b"strict-claims-key";
+
+    /// MAC a token whose registered claim `key` carries `value` verbatim.
+    ///
+    /// Encoded by hand rather than with `TokenBuilder`, whose `sign` rejects
+    /// a malformed registered claim.
+    fn token_bytes_with(key: i32, value: CborValue) -> Vec<u8> {
+        let mut map = super::ClaimsMap::new();
+        map.insert(key, value);
+        let payload = crate::token::encode_map(&map).unwrap();
+        // Protected header { 1 (alg): 5 (HS256) }
+        crate::tests::build_mac0_token_bytes(&[0xa1, 0x01, 0x05], &payload, KEY)
+    }
+
+    /// Round-trip a built token through its wire encoding.
+    fn decode(token: &Token) -> Token {
+        Token::from_bytes(&token.to_bytes().unwrap()).unwrap()
+    }
+
+    fn rejects(key: i32, value: CborValue) -> bool {
+        matches!(
+            Token::from_bytes(&token_bytes_with(key, value)),
+            Err(Error::InvalidRegisteredClaim(_))
+        )
+    }
+
+    #[test]
+    fn test_negative_numeric_dates_are_before_the_epoch() {
+        let decode = |key| Token::from_bytes(&token_bytes_with(key, CborValue::Integer(-1)));
+        // exp = -1 has passed: previously it was cast to a far-future time
+        let expired = decode(keys::EXP).unwrap();
+        assert_eq!(expired.expiration(), Some(0));
+        assert!(matches!(
+            expired.verify_claims(&VerificationOptions::new()),
+            Err(Error::Expired)
+        ));
+        // nbf = -1 has been reached
+        let started = decode(keys::NBF).unwrap();
+        assert!(started.verify_claims(&VerificationOptions::new()).is_ok());
+        assert!(decode(keys::IAT).is_ok());
+    }
+
+    #[test]
+    fn test_non_integer_numeric_dates_are_rejected() {
+        for key in [keys::EXP, keys::NBF, keys::IAT] {
+            assert!(
+                rejects(key, CborValue::Text("2000000000".into())),
+                "key {key}"
+            );
+            assert!(rejects(key, CborValue::Bytes(vec![1])), "key {key}");
+            assert!(rejects(key, CborValue::Null), "key {key}");
+        }
+    }
+
+    #[test]
+    fn test_text_claims_of_wrong_type_are_rejected() {
+        for key in [keys::ISS, keys::SUB] {
+            assert!(
+                rejects(key, CborValue::Bytes(b"issuer".to_vec())),
+                "key {key}"
+            );
+            assert!(rejects(key, CborValue::Integer(1)), "key {key}");
+        }
+        assert!(rejects(keys::AUD, CborValue::Bytes(b"aud".to_vec())));
+        assert!(rejects(
+            keys::AUD,
+            CborValue::Array(vec![CborValue::Text("ok".into()), CborValue::Integer(1)])
+        ));
+        assert!(rejects(keys::CTI, CborValue::Integer(7)));
+    }
+
+    #[test]
+    fn test_well_formed_claims_still_decode() {
+        let token = Token::from_bytes(&token_bytes_with(
+            keys::EXP,
+            CborValue::Integer(4_000_000_000),
+        ))
+        .unwrap();
+        assert_eq!(token.expiration(), Some(4_000_000_000));
+        let token = Token::from_bytes(&token_bytes_with(
+            keys::ISS,
+            CborValue::Text("issuer".into()),
+        ))
+        .unwrap();
+        assert_eq!(token.issuer(), Some("issuer"));
+    }
+
+    #[test]
+    fn test_array_audience_is_matched_by_any_entry() {
+        let token = Token::from_bytes(&token_bytes_with(
+            keys::AUD,
+            CborValue::Array(vec![
+                CborValue::Text("relay-a".into()),
+                CborValue::Text("relay-b".into()),
+            ]),
+        ))
+        .unwrap();
+        assert_eq!(token.audience(), None);
+        assert_eq!(token.audiences(), vec!["relay-a", "relay-b"]);
+
+        let check =
+            |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
+        assert!(check("relay-b").is_ok());
+        // Previously an array aud was dropped, so any expected audience passed
+        assert!(matches!(check("relay-c"), Err(Error::InvalidAudience)));
+    }
+
+    #[test]
+    fn test_lenient_from_map_skips_malformed_claims() {
+        let mut map = super::ClaimsMap::new();
+        map.insert(keys::EXP, CborValue::Integer(-1));
+        map.insert(keys::ISS, CborValue::Bytes(b"x".to_vec()));
+        let claims = super::RegisteredClaims::from_map(&map);
+        assert_eq!(claims.exp, Some(0));
+        assert_eq!(claims.iss, None);
+        assert!(super::RegisteredClaims::try_from_map(&map).is_err());
+    }
+
+    #[test]
+    fn test_empty_array_audience_matches_nothing() {
+        let token =
+            Token::from_bytes(&token_bytes_with(keys::AUD, CborValue::Array(vec![]))).unwrap();
+        assert!(token.audiences().is_empty());
+        // A present but empty aud is not a missing one (RFC 7519 §4.1.3)
+        assert!(matches!(
+            token.verify_claims(&VerificationOptions::new().expected_audience("relay")),
+            Err(Error::InvalidAudience)
+        ));
+        assert!(token.verify_claims(&VerificationOptions::new()).is_ok());
+    }
+
+    #[test]
+    fn test_built_token_array_audience_is_checked() {
+        let token = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(
+                keys::AUD,
+                CborValue::Array(vec![
+                    CborValue::Text("relay-a".into()),
+                    CborValue::Text("relay-b".into()),
+                ]),
+            )
+            .sign(KEY)
+            .unwrap();
+        assert_eq!(token.audiences(), vec!["relay-a", "relay-b"]);
+        let check =
+            |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
+        assert!(check("relay-a").is_ok());
+        assert!(matches!(check("relay-c"), Err(Error::InvalidAudience)));
+    }
+
+    #[test]
+    fn test_numeric_dates_above_i64_max_saturate_on_encode() {
+        // A u64 date used to be cast to a negative i64, which decodes as
+        // before the epoch: nbf = u64::MAX became valid at once
+        let sign = |claims: super::RegisteredClaims| {
+            TokenBuilder::new()
+                .algorithm(Algorithm::HmacSha256)
+                .registered_claims(claims)
+                .sign(KEY)
+                .unwrap()
+        };
+        let opts = VerificationOptions::new();
+
+        let built = sign(super::RegisteredClaims::new().with_not_before(u64::MAX));
+        assert_eq!(built.not_before(), Some(i64::MAX as u64));
+        assert!(matches!(
+            built.verify_claims(&opts),
+            Err(Error::NotYetValid)
+        ));
+        let decoded = decode(&built);
+        assert_eq!(decoded.not_before(), Some(i64::MAX as u64));
+        assert!(matches!(
+            decoded.verify_claims(&opts),
+            Err(Error::NotYetValid)
+        ));
+
+        // exp = u64::MAX ("never expires") must not become expired
+        let built = sign(super::RegisteredClaims::new().with_expiration(u64::MAX));
+        assert!(built.verify_claims(&opts).is_ok());
+        let decoded = decode(&built);
+        assert_eq!(decoded.expiration(), Some(i64::MAX as u64));
+        assert!(decoded.verify_claims(&opts).is_ok());
+
+        let built = sign(super::RegisteredClaims::new().with_issued_at(u64::MAX));
+        assert_eq!(decode(&built).issued_at(), Some(i64::MAX as u64));
+    }
+
+    #[test]
+    fn test_custom_array_aud_overrides_registered_aud_on_built_token() {
+        // `custom_cbor` wins over the typed setter in the signed payload, so
+        // the built token must see the array aud too, not the text one
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(super::RegisteredClaims::new().with_audience("x"))
+            .custom_cbor(
+                keys::AUD,
+                CborValue::Array(vec![CborValue::Text("a".into())]),
+            )
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.audience(), None);
+            assert_eq!(token.audiences(), vec!["a"]);
+            let check =
+                |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
+            assert!(check("a").is_ok());
+            assert!(matches!(check("x"), Err(Error::InvalidAudience)));
+        }
+        assert!(built
+            .verify_with_key(crate::VerifyingKey::HmacSha256(KEY))
+            .is_ok());
+    }
+
+    #[test]
+    fn test_custom_text_aud_overrides_registered_aud_on_built_token() {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(super::RegisteredClaims::new().with_audience("x"))
+            .custom_cbor(keys::AUD, CborValue::Text("a".into()))
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.audience(), Some("a"));
+            assert_eq!(token.audiences(), vec!["a"]);
+            assert!(matches!(
+                token.verify_claims(&VerificationOptions::new().expected_audience("x")),
+                Err(Error::InvalidAudience)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_custom_negative_exp_on_built_token_is_expired() {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(keys::EXP, CborValue::Integer(-1))
+            .sign(KEY)
+            .unwrap();
+        for token in [&built, &decode(&built)] {
+            assert_eq!(token.expiration(), Some(0));
+            assert!(matches!(
+                token.verify_claims(&VerificationOptions::new()),
+                Err(Error::Expired)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_sign_rejects_malformed_registered_claims() {
+        let sign = |key, value| {
+            TokenBuilder::new()
+                .algorithm(Algorithm::HmacSha256)
+                .custom_cbor(key, value)
+                .sign(KEY)
+        };
+        assert!(matches!(
+            sign(
+                keys::AUD,
+                CborValue::Array(vec![CborValue::Text("ok".into()), CborValue::Integer(1)])
+            ),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
+        assert!(matches!(
+            sign(keys::CTI, CborValue::Text("id".into())),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
+        assert!(matches!(
+            sign(keys::EXP, CborValue::Text("2000000000".into())),
+            Err(Error::InvalidRegisteredClaim(_))
+        ));
     }
 }

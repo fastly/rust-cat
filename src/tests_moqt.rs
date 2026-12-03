@@ -1390,17 +1390,38 @@ fn test_float_numeric_dates_are_enforced() {
         Err(Error::NotYetValid)
     ));
     // NaN, infinities and negative zero are not valid NumericDates
-    // (CTA-5007-B §4.5), so they fail the check
-    assert!(matches!(check("a104f97e00"), Err(Error::Expired)));
-    assert!(matches!(check("a105f97e00"), Err(Error::NotYetValid)));
-    assert!(matches!(check("a104f98000"), Err(Error::Expired)));
-    assert!(matches!(check("a105f98000"), Err(Error::NotYetValid)));
-    // exp +Infinity would otherwise never expire, and nbf -Infinity would
-    // otherwise always be valid
-    assert!(matches!(check("a104f97c00"), Err(Error::Expired)));
-    assert!(matches!(check("a105f9fc00"), Err(Error::NotYetValid)));
-    assert!(matches!(check("a104f9fc00"), Err(Error::Expired)));
-    assert!(matches!(check("a105f97c00"), Err(Error::NotYetValid)));
+    // (CTA-5007-B §4.5), so the strict claims decoder rejects them. Without
+    // that, exp +Infinity would never expire and nbf -Infinity would always be
+    // valid.
+    for hex in [
+        "a104f97e00",
+        "a105f97e00",
+        "a104f98000",
+        "a105f98000",
+        "a104f97c00",
+        "a105f9fc00",
+        "a104f9fc00",
+        "a105f97c00",
+    ] {
+        let payload = Hex::decode_to_vec(hex, None).unwrap();
+        let header = [
+            0x84,
+            0x43,
+            0xa1,
+            0x01,
+            0x05,
+            0xa0,
+            0x40 | payload.len() as u8,
+        ];
+        let bytes = [&header[..], &payload, &[0x40]].concat();
+        assert!(
+            matches!(
+                Token::from_bytes(&bytes),
+                Err(Error::InvalidRegisteredClaim(_))
+            ),
+            "{hex}"
+        );
+    }
 }
 
 #[test]

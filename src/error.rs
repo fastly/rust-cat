@@ -31,6 +31,11 @@ pub enum Error {
     #[error("Invalid algorithm: {0}")]
     InvalidAlgorithm(String),
 
+    /// A critical header parameter (COSE `crit`, RFC 9052 §3.1) is malformed
+    /// or not understood by this library
+    #[error("Unsupported critical header parameter: {0}")]
+    UnsupportedCriticalHeader(String),
+
     /// Invalid cryptographic key
     #[error("Invalid key: {0}")]
     InvalidKey(String),
@@ -38,6 +43,20 @@ pub enum Error {
     /// Signature verification failed
     #[error("Signature verification failed. The token's signature does not match the expected signature")]
     SignatureVerification,
+
+    /// The COSE structure tag disagrees with the protected header's algorithm,
+    /// e.g. a COSE_Mac0 (17) token declaring a signature algorithm
+    #[error(
+        "COSE structure tag {tag} does not match algorithm {algorithm:?} (expected tag {expected})"
+    )]
+    StructureTagMismatch {
+        /// The COSE structure tag on the token (17 or 18)
+        tag: u64,
+        /// The algorithm declared in the protected header
+        algorithm: crate::header::Algorithm,
+        /// The tag that algorithm requires
+        expected: u64,
+    },
 
     /// Missing required claim
     #[error("Missing required claim: {0}. The token does not contain a required claim")]
@@ -62,6 +81,11 @@ pub enum Error {
     /// Invalid claim value
     #[error("Invalid claim value: {0}")]
     InvalidClaimValue(String),
+
+    /// A registered claim (RFC 8392 §3.1) is present but has the wrong type or
+    /// an invalid value
+    #[error("Invalid registered claim: {0}")]
+    InvalidRegisteredClaim(String),
 
     /// Invalid URI claim
     #[error("Invalid URI claim: {0}")]

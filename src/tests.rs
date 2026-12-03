@@ -144,6 +144,43 @@ fn test_expired_token() {
 }
 
 #[test]
+fn test_default_verification_options_check_exp_and_nbf() {
+    let key = b"test-key-for-hmac-sha256-algorithm";
+    let sign = |claims: RegisteredClaims| {
+        TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(claims)
+            .sign(key)
+            .expect("Failed to sign token")
+    };
+    let expired = sign(RegisteredClaims::new().with_expiration(current_timestamp() - 3600));
+    let early = sign(RegisteredClaims::new().with_not_before(current_timestamp() + 3600));
+
+    // A struct literal ending in ..Default::default() keeps both checks
+    let options = VerificationOptions {
+        expected_issuer: None,
+        ..Default::default()
+    };
+    assert!(matches!(
+        expired.verify_claims(&options),
+        Err(crate::Error::Expired)
+    ));
+    assert!(matches!(
+        early.verify_claims(&options),
+        Err(crate::Error::NotYetValid)
+    ));
+
+    // Turning them off is explicit
+    let off = VerificationOptions {
+        verify_exp: false,
+        verify_nbf: false,
+        ..Default::default()
+    };
+    assert!(expired.verify_claims(&off).is_ok());
+    assert!(early.verify_claims(&off).is_ok());
+}
+
+#[test]
 fn test_not_yet_valid_token() {
     let key = b"test-key-for-hmac-sha256-algorithm";
 
@@ -733,7 +770,7 @@ fn push_text(buf: &mut Vec<u8>, s: &str) {
 
 /// Hand-build a tagged COSE_Mac0 (CWT) token from raw protected/payload bstr
 /// contents, MACed with HMAC-SHA256 over the `MAC_structure` using `key`.
-fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u8> {
+pub(crate) fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u8> {
     // MAC_structure = ["MAC0", protected : bstr, external_aad : bstr(empty), payload : bstr]
     let mut mac_structure = vec![0x84]; // array(4)
     push_text(&mut mac_structure, "MAC0");
@@ -750,6 +787,43 @@ fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u
     push_bstr(&mut token, payload); // 3. payload
     push_bstr(&mut token, &mac); // 4. MAC
     token
+}
+
+#[test]
+fn test_duplicate_map_keys_are_rejected() {
+    let key = b"duplicate-key-test";
+    let rejected = |bytes: &[u8]| {
+        matches!(
+            Token::from_bytes(bytes),
+            Err(crate::error::Error::InvalidFormat(_))
+        )
+    };
+    let hs256 = [0xa1, 0x01, 0x05];
+
+    // {4: 1, 4: 4000000000}: which exp applies would depend on the parser
+    let payload = [0xa2, 0x04, 0x01, 0x04, 0x1a, 0xee, 0x6b, 0x28, 0x00];
+    assert!(rejected(&build_mac0_token_bytes(&hs256, &payload, key)));
+
+    // Protected header {1: 5, 1: -7}
+    let protected = [0xa2, 0x01, 0x05, 0x01, 0x26];
+    assert!(rejected(&build_mac0_token_bytes(&protected, &[0xa0], key)));
+
+    // A duplicate inside a nested claim map: {900: {1: 1, 1: 2}}
+    let nested = [0xa1, 0x19, 0x03, 0x84, 0xa2, 0x01, 0x01, 0x01, 0x02];
+    assert!(rejected(&build_mac0_token_bytes(&hs256, &nested, key)));
+
+    // Unprotected header {4: h'61', 4: h'62'}; the MAC doesn't cover it
+    let mut token = build_mac0_token_bytes(&hs256, &[0xa0], key);
+    let at = token.iter().position(|&b| b == 0xa0).unwrap();
+    token.splice(at..=at, [0xa2, 0x04, 0x41, 0x61, 0x04, 0x41, 0x62]);
+    assert!(rejected(&token));
+
+    // Distinct keys still decode and verify
+    let ok = [0xa2, 0x04, 0x1a, 0xee, 0x6b, 0x28, 0x00, 0x01, 0x61, 0x78];
+    let token = Token::from_bytes(&build_mac0_token_bytes(&hs256, &ok, key)).unwrap();
+    token
+        .verify_with_key(VerifyingKey::HmacSha256(key))
+        .expect("distinct keys verify");
 }
 
 #[test]
@@ -777,6 +851,9 @@ fn test_aud_as_array_verifies_and_roundtrips() {
         token.claims.registered.aud, None,
         "array-valued aud cannot be represented by Option<String> and is dropped"
     );
+
+    // The entries are readable through `Token::audiences`.
+    assert_eq!(token.audiences(), vec!["aud-one", "aud-two"]);
 
     // Regression: an unmutated token must still verify against the original key.
     assert!(
@@ -831,10 +908,9 @@ fn test_aud_as_array_mutation_is_reflected() {
 }
 
 #[test]
-fn test_cti_as_text_verifies_and_roundtrips() {
-    // A second lossy trigger: `cti` (key 7) carried as text rather than bytes.
-    // `RegisteredClaims::from_map` only accepts `cti` as bytes, so it is dropped,
-    // yet the token must still verify and round-trip byte-faithfully.
+fn test_cti_as_text_is_rejected() {
+    // RFC 8392 §3.1.7: `cti` (key 7) is a byte string. A text `cti` is
+    // malformed and is rejected on decode rather than silently dropped.
     let key = b"testSecret";
 
     let protected: &[u8] = &[0xa1, 0x01, 0x05];
@@ -843,20 +919,10 @@ fn test_cti_as_text_verifies_and_roundtrips() {
     push_text(&mut payload, "cti-as-text");
     let token_bytes = build_mac0_token_bytes(protected, &payload, key);
 
-    let token = Token::from_bytes(&token_bytes).expect("decode cti-as-text token");
-    assert_eq!(
-        token.claims.registered.cti, None,
-        "text-valued cti cannot be represented as bytes and is dropped"
-    );
-    assert!(
-        token.verify_with_key(VerifyingKey::HmacSha256(key)).is_ok(),
-        "unmutated cti-as-text token must verify"
-    );
-    assert_eq!(
-        token.to_bytes().expect("re-encode cti-as-text token"),
-        token_bytes,
-        "unmutated lossy token must re-encode byte-faithfully"
-    );
+    assert!(matches!(
+        Token::from_bytes(&token_bytes),
+        Err(crate::Error::InvalidRegisteredClaim(_))
+    ));
 }
 
 #[test]
@@ -2011,6 +2077,28 @@ fn test_ps256_signatures_are_randomized() {
 }
 
 #[test]
+fn test_ps256_requires_rfc8230_salt_length() {
+    // RFC 8230 §2: PS256 uses a salt as long as the SHA-256 output (32 bytes).
+    // Signatures with any other salt length are refused.
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let (private_key, public_key) = ps256_keys();
+    let rsa_key = rsa::PrivateKey::from_pkcs8_der(&private_key).unwrap();
+    let data = b"ps256 salt length";
+    for (salt_len, accepted) in [(32, true), (0, false), (20, false), (64, false)] {
+        let signer =
+            rsa::pss::SigningKey::<rsa::sha2::Sha256>::new_with_salt_len(rsa_key.clone(), salt_len);
+        let signature = signer.sign(data).to_vec();
+        assert_eq!(
+            crate::utils::verify_ps256(&public_key, data, &signature).is_ok(),
+            accepted,
+            "salt length {salt_len}"
+        );
+    }
+}
+
+#[test]
 fn test_es256_invalid_private_key_errors() {
     let result = TokenBuilder::new()
         .algorithm(Algorithm::Es256)
@@ -2106,18 +2194,18 @@ fn test_es256_signatures_are_low_s() {
 }
 
 #[test]
-fn test_es256_high_s_signature_is_rejected() {
+fn test_es256_high_s_signature_is_accepted() {
     // ECDSA is malleable: given a valid (r, s) signature, (r, n - s) is an
-    // equally valid signature over the same message. A high-S twin must be
-    // rejected so the accepted signature is canonical and cannot be duplicated
-    // by a third party without the private key.
+    // equally valid signature over the same message. COSE doesn't require
+    // low-S, and many signers emit unnormalized RFC 6979 output, so verify
+    // accepts both forms. This crate still only *emits* low-S (see
+    // test_es256_signatures_are_low_s).
     use p256::ecdsa::Signature;
 
     let (private_key, public_key) = es256_keys();
     let data = b"es256 malleability check";
 
     let low_s_bytes = crate::utils::compute_es256(&private_key, data).expect("sign");
-    // Sanity: the freshly produced signature verifies and is low-S.
     crate::utils::verify_es256(&public_key, data, &low_s_bytes)
         .expect("canonical low-S signature should verify");
 
@@ -2125,26 +2213,58 @@ fn test_es256_high_s_signature_is_rejected() {
     let low_s = Signature::from_slice(&low_s_bytes).expect("64-byte signature");
     let (r, s) = low_s.split_scalars();
     let high_s = Signature::from_scalars(r, -s).expect("non-zero scalars");
-    // The twin really is the high-S form (normalize_s flips it back).
     assert!(
         high_s.normalize_s() != high_s,
         "negated-s signature should be high-S"
     );
     let high_s_bytes = high_s.to_bytes().to_vec();
-    assert_ne!(
-        high_s_bytes, low_s_bytes,
-        "the malleable twin must differ from the canonical signature"
-    );
+    assert_ne!(high_s_bytes, low_s_bytes);
 
-    // The high-S twin is a mathematically valid ECDSA signature, but our
-    // verifier must reject it as non-canonical.
+    crate::utils::verify_es256(&public_key, data, &high_s_bytes)
+        .expect("high-S signature should verify");
+
+    // Malleability never lets the claims change: the high-S twin still fails
+    // over different data.
+    assert!(matches!(
+        crate::utils::verify_es256(&public_key, b"tampered", &high_s_bytes),
+        Err(crate::error::Error::SignatureVerification)
+    ));
+}
+
+#[test]
+fn test_es256_draft_moq_c4m_02_high_s_vector() {
+    // draft-ietf-moq-c4m-02 Appendix A.3 `token_es256`: a COSE_Sign1 token
+    // signed with deterministic RFC 6979 ES256 and not normalized, so its S is
+    // high. It must verify with the draft's published public key.
+    use p256::ecdsa::Signature;
+
+    let token_bytes = Hex::decode_to_vec(
+        "d28448a201261063434154a05849a401781868747470733a2f2f617574682e6578616d706c652e636f6d\
+         0381781d68747470733a2f2f6d6f712d72656c61792e6578616d706c652e636f6d041a65554280051a65\
+         53f1005840ed8cf586f32ba410f2b3097642eb32255c8dc555e9e058c48084809df557887bc5ee4974a9\
+         ef5c4557c1557de799628b634cafaa1b74c936968e0c9c3a48f222",
+        None,
+    )
+    .unwrap();
+    // SPKI DER for the draft's ES256 test key (Appendix A.1)
+    let public_key = Hex::decode_to_vec(
+        "3059301306072a8648ce3d020106082a8648ce3d03010703420004\
+         60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\
+         7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        None,
+    )
+    .unwrap();
+
+    let token = Token::from_bytes(&token_bytes).expect("decode draft vector");
+    let signature = Signature::from_slice(&token_bytes[token_bytes.len() - 64..]).unwrap();
     assert!(
-        matches!(
-            crate::utils::verify_es256(&public_key, data, &high_s_bytes),
-            Err(crate::error::Error::SignatureVerification)
-        ),
-        "high-S (malleable) signature must be rejected"
+        signature.normalize_s() != signature,
+        "vector should be high-S"
     );
+    token
+        .verify_with_key(VerifyingKey::Es256(&public_key))
+        .expect("draft ES256 vector verifies");
+    assert_eq!(token.issuer(), Some("https://auth.example.com"));
 }
 
 /// Regression test for the COSE protected-header interop bug.
@@ -2348,4 +2468,49 @@ fn test_deprecated_verify_still_works_for_hmac() {
     decoded
         .verify(key)
         .expect("HMAC verify should still succeed");
+}
+
+#[test]
+fn test_checked_hmac_key_enforces_minimum_length() {
+    assert!(VerifyingKey::hmac_sha256(&[0u8; 32]).is_ok());
+    assert!(matches!(
+        VerifyingKey::hmac_sha256(&[0u8; 31]),
+        Err(crate::Error::InvalidKey(_))
+    ));
+}
+
+#[test]
+fn test_checked_es256_key_validates_spki() {
+    let (private_key, public_key) = es256_keys();
+    let key = VerifyingKey::es256_spki(&public_key).expect("valid ES256 SPKI");
+    let token = build_signed_token(Algorithm::Es256, &private_key);
+    assert!(token.verify_with_key(key).is_ok());
+
+    for bad in [
+        &b"not a key"[..],
+        &public_key[..public_key.len() - 1],
+        &private_key,
+    ] {
+        assert!(matches!(
+            VerifyingKey::es256_spki(bad),
+            Err(crate::Error::InvalidKey(_))
+        ));
+    }
+}
+
+#[test]
+fn test_checked_ps256_key_validates_spki_and_size() {
+    let (_, public_key) = ps256_keys();
+    assert!(VerifyingKey::ps256_spki(&public_key).is_ok());
+
+    let small = ct_codecs::Base64::decode_to_vec(PS256_1024_PUBLIC_KEY_B64, None).unwrap();
+    assert!(matches!(
+        VerifyingKey::ps256_spki(&small),
+        Err(crate::Error::InvalidKey(_))
+    ));
+    let (_, es256_public) = es256_keys();
+    assert!(matches!(
+        VerifyingKey::ps256_spki(&es256_public),
+        Err(crate::Error::InvalidKey(_))
+    ));
 }

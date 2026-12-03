@@ -140,6 +140,9 @@ pub mod moqt;
 pub mod token;
 pub mod utils;
 
+#[cfg(test)]
+mod tests_clock;
+
 pub use cat_claims::{
     catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm, catnip,
     catpor, catr, catreplay, cattpk, cattprint, catu, catv,
@@ -164,6 +167,11 @@ pub use moqt::{
 pub use minicbor;
 
 #[cfg(test)]
+mod tests_cose;
+
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_moqt;

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `VerificationOptions::now` sets the current time (Unix seconds) used by
+  `verify_claims` for the `exp` and `nbf` checks, so callers can inject a
+  clock. By default the system clock is used, as before.
+- `CborValue::Tag(u64, Box<CborValue>)`. CBOR tags (major type 6) are now decoded
+  and encoded anywhere in header and claim values. Previously, any token whose
+  claims contained a tag failed with an "Unsupported CBOR type" error. That
+  included every RFC 9164 tagged `catnip` claim, and the draft-ietf-moq-c4m-02
+  test vectors `token_hmac_full` and `composite_and`.
+- `catnip::NetworkIdentifier` (address, prefix, ASN, ASN range), with `parse`,
+  `prefix`, `to_cbor` and `from_cbor`, plus `catnip::from_identifiers` and
+  `catnip::parse` for reading a whole claim. `catnip::TAG_IPV4` (52) and
+  `catnip::TAG_IPV6` (54) are the RFC 9164 tags. `from_cbor` rejects a prefix
+  that is longer than its address, has host bits set, or whose address ends in
+  a zero byte (RFC 9164 §4.3), the RFC 9164 interface form, and a reversed ASN
+  range. `to_cbor` and `from_identifiers` reject entries that decoding would
+  reject: a prefix longer than its address or with host bits set, and a
+  reversed ASN range.
 - **Media over QUIC (MoQ)** support for draft-ietf-moq-c4m-02 (only -02;
   claims in draft -01's array form are rejected):
   - The `moqt` module with typed `MoqtClaim` / `MoqtScope` / `BinMatch` scopes,
@@ -53,11 +70,140 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING:** `CborValue` is now `#[non_exhaustive]` and gained a `Float`
-  variant.
-- **BREAKING:** `VerificationOptions` has new public fields, so struct literals
-  must use `..VerificationOptions::new()` or the builder methods. Don't use
-  `..Default::default()`: it turns off the `exp` and `nbf` checks.
+- `Token::from_bytes` rejects malformed registered claims (RFC 8392 §3.1) with
+  the new `Error::InvalidRegisteredClaim`, instead of silently dropping them.
+  Previously a negative `exp` was cast to a far-future time, so the token never
+  expired, and an `iss`, `sub` or `aud` of the wrong type was dropped, so it
+  passed `expected_issuer` / `expected_audience` unless the claim was required.
+  NumericDates (`exp`, `nbf`, `iat`) must be numbers. A negative NumericDate,
+  which CTA-5007-B allows, is before the epoch and clamps to 0.
+- **BREAKING:** `cti` must be a byte string (RFC 8392 §3.1.7). A text `cti`,
+  previously tolerated, is now rejected with `Error::InvalidRegisteredClaim`.
+- An array-valued `aud` is now checked: `expected_audience` must match one of
+  its entries, so an empty array matches nothing. Previously such tokens passed
+  any expected audience. Use the new `Token::audiences()` to read all entries.
+- **BREAKING:** `TokenBuilder::sign` reads the claims back from the payload it
+  signs, as `Token::from_bytes` would. A `custom_cbor` entry for a registered
+  claim key now takes precedence in the built token too, as it already did in
+  the signed payload, so the built token and the decoded token agree.
+  Previously the built token kept the typed value, e.g. a text `aud` that the
+  signed array `aud` did not contain. `sign` returns
+  `Error::InvalidRegisteredClaim` for a malformed registered claim set with
+  `custom_cbor`, instead of signing a token that `from_bytes` rejects.
+- `RegisteredClaims::to_map` encodes a NumericDate above `i64::MAX` as
+  `i64::MAX` instead of wrapping it to a negative integer, which would decode
+  as before the epoch. `with_not_before(u64::MAX)` stays not yet valid, and
+  `with_expiration(u64::MAX)` never expires. A signed token reports the
+  saturated value.
+- `RegisteredClaims::from_map` no longer casts a negative NumericDate to a
+  far-future time; it clamps it to 0. The new
+  `RegisteredClaims::try_from_map` and `Claims::try_from_map` are the strict
+  variants.
+- **BREAKING:** `VerificationOptions::default()` now matches
+  `VerificationOptions::new()`, so it checks `exp` and `nbf`. The derived
+  `Default` left both checks off, so a struct literal ending in
+  `..Default::default()` silently accepted expired and not-yet-valid tokens.
+  To turn the checks off, set `verify_exp` and `verify_nbf` to `false`
+  explicitly.
+- **BREAKING:** `VerificationOptions` has new public fields (`now` and the MoQ
+  options), so struct literals must end in `..VerificationOptions::new()` or
+  `..Default::default()` (which now match), or use the builder methods.
+- **BREAKING:** `catnip::create` and `catnip::single` now encode IP addresses and
+  prefixes as RFC 9164 tagged values (for example `52([8, h'0a'])` for
+  `10.0.0.0/8`), and ASNs as integers. This matches other CAT implementations
+  and the draft-ietf-moq-c4m-02 test vectors. Before, they emitted text strings
+  such as `"10.0.0.0/8"`. Both functions now return `Result`, because input is
+  parsed and validated. Prefix host bits are cleared.
+- **BREAKING:** `CborValue` is now `#[non_exhaustive]` and gained `Tag` and
+  `Float` variants.
+- The array and map decoders share one value decoder, so the same CBOR types
+  are accepted in both. Each tag counts toward the decoder's nesting limit, so
+  a long run of tags is rejected instead of overflowing the stack.
+
+## [0.4.2] - 2026-12-02
+
+### Added
+
+- Checked `VerifyingKey` constructors that validate key material up front:
+  `VerifyingKey::es256_spki` and `VerifyingKey::ps256_spki` parse the SPKI DER
+  key, and the PS256 one enforces the 2048-bit minimum.
+  `VerifyingKey::hmac_sha256` requires at least 32 bytes (RFC 7518 §3.2). They
+  return `Error::InvalidKey`. The enum variants remain available unchecked.
+
+### Changed
+
+- PS256 signing and verification now set the RFC 8230 §2 salt length
+  (32 bytes) explicitly instead of relying on the `rsa` crate's default.
+  Behaviour is unchanged: 0.4.1 already used and required a 32-byte salt.
+- PS256 verification accepts RSA public keys up to 8192 bits (the `rsa` 0.10
+  limit; 0.4.1 stopped at 4096), and SPKI keys that use the `id-RSASSA-PSS`
+  algorithm identifier without parameters as well as `rsaEncryption`.
+
+### Security
+
+- ES256 verification accepts high-S signatures again; 0.4.1 rejected them.
+  COSE doesn't require low-S, and many signers emit unnormalized RFC 6979
+  output (the draft-ietf-moq-c4m-02 `token_es256` test vector is high-S).
+  Signing still produces low-S signatures. This withdraws 0.4.1's statement
+  that signature bytes are a stable token identity: ECDSA signatures are
+  malleable (for a valid `(r, s)`, the pair `(r, n - s)` also verifies), so
+  anyone holding a token can produce a second valid encoding. If you key a
+  replay or deduplication cache on signature bytes, key it on `cti` or a hash
+  of the payload instead.
+- `Token::from_bytes` hardens COSE structure decoding (RFC 9052):
+  - Bytes after the COSE structure, or after the map inside the protected
+    header or payload byte strings, are rejected. Appended data isn't covered
+    by the signature and was silently ignored.
+  - A `crit` header parameter (§3.1) is enforced. It must be a non-empty array
+    in the protected header, and every listed label must be one this library
+    processes (`alg`, `kid`) and be present in the protected header; otherwise
+    decoding fails with the new `Error::UnsupportedCriticalHeader`.
+  - An out-of-range `alg` no longer truncates onto a valid identifier (for
+    example `2^32 + 5` was read as HMAC 256/256). The same fix applies to the
+    `catreplay` value, where `2^32` was read as "replay permitted".
+  - Unsigned integers above `i64::MAX` are rejected with `Error::InvalidFormat`
+    instead of wrapping to negative values (an `alg` of `2^64 - 7` read as
+    ES256).
+- `Token::from_bytes` rejects CBOR maps with duplicate keys, in the protected
+  and unprotected headers, the claims and nested claim values, with
+  `Error::InvalidFormat`. RFC 8949 §5.6 makes such maps invalid and RFC 9052 §3
+  requires unique header labels. Previously the last value won, so a parser
+  that keeps the first one could read a different `exp` or `alg` from the same
+  signed bytes.
+- `Token::from_bytes` bounds how it decodes untrusted CBOR. Before, a crafted
+  token could abort the process: a huge declared array length panicked with a
+  capacity overflow, and deep nesting overflowed the stack.
+  - An array or map whose declared length the remaining input can't hold is
+    rejected before anything is allocated.
+  - Containers may nest at most 32 levels deep, counting the top-level map.
+  - Indefinite-length maps for the protected header, unprotected header and
+    payload are rejected instead of being read as empty.
+  - Arrays reserve at most 16 items up front, so nested arrays can't each
+    reserve memory for the whole input.
+  These cases return `Error::InvalidFormat` in the protected header, the
+  unprotected header, the payload and nested claim values. Valid tokens are
+  unaffected.
+- `Token::from_bytes` rejects tokens whose COSE structure tag disagrees with
+  the protected header's algorithm. A COSE_Mac0 (17) tag with ES256 or PS256,
+  or a COSE_Sign1 (18) tag with HMAC, now fails with the new
+  `Error::StructureTagMismatch { tag, algorithm, expected }`.
+  Untagged and CWT-tag-only tokens are accepted as before.
+- `Token::from_bytes` only accepts these leading-tag layouts: no tags, a COSE
+  structure tag (17 or 18; optional per RFC 9052 §2), or the CWT tag (61)
+  followed by 17 or 18 (RFC 8392 §6). A bare CWT tag is still accepted for
+  compatibility with existing tokens, although RFC 8392 §6 requires a COSE tag
+  after it. Other tags, tags in the wrong order, and more than two tags are
+  rejected with `Error::InvalidFormat`. Previously any
+  0–2 tags were skipped, so for example `[17, 61]` or `[24, 17]` decoded, and
+  with two structure tags the last one won.
+- PS256 uses `rsa` 0.10, which fixes RUSTSEC-2023-0071 (the Marvin attack: a
+  private-key timing side channel present in every `rsa` 0.9 release). `sha2`
+  and `rand_core` are no longer direct dependencies.
+- ES256 uses `p256` 0.14 (with `ecdsa` 0.17 and `elliptic-curve` 0.14), which
+  moves off `crypto-bigint` 0.5. `crypto-bigint` before 0.7.6 has timing
+  variability in operations meant to be constant-time (RUSTSEC-2026-0387), so
+  the crate now requires `crypto-bigint` 0.7.11 or later. `p256` isn't part of
+  the public API, so this doesn't affect callers.
 
 ## [0.4.1] - 2026-12-02
 
@@ -144,7 +290,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.4.1...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.4.2...HEAD
+[0.4.2]: https://github.com/fastly/rust-cat/compare/0.4.1...0.4.2
 [0.4.1]: https://github.com/fastly/rust-cat/compare/0.2.7...0.4.1
 [0.2.7]: https://github.com/fastly/rust-cat/compare/0.2.6...0.2.7
 [0.2.6]: https://github.com/fastly/rust-cat/releases/tag/0.2.6
