@@ -831,6 +831,19 @@ impl Token {
 
     // Note: signature_input method removed as we now use mac0_input for HMAC algorithms
 
+    /// Every claim, exactly as encoded, by label
+    ///
+    /// Unlike [`Token::claims`], which splits the claims into typed registered
+    /// claims and custom ones, this returns the whole claims map as decoded.
+    /// Registered claims keep their encoded form, so an array `aud` stays an
+    /// array and a floating-point `exp` stays a float. For a decoded token
+    /// whose claims haven't been modified, this is the claims map that was
+    /// signed. After the claims are modified, it's the map they now encode
+    /// to.
+    pub fn claims_map(&self) -> Result<ClaimsMap, Error> {
+        decode_map(&self.get_payload_bytes()?)
+    }
+
     /// Get the encoded payload bytes.
     ///
     /// For a token decoded via [`Self::from_bytes`] whose `claims` have not been
@@ -1102,7 +1115,25 @@ impl Token {
     /// All audiences of the token's `aud` claim
     ///
     /// Returns the single audience of a text `aud`, every entry of an
-    /// array-valued `aud`, or an empty list if there is no `aud` claim.
+    /// array-valued `aud`, or an empty list if there is no `aud` claim (or it's
+    /// an empty array). Use this to match audiences; [`Token::audience`]
+    /// returns `None` for any array, even a one-entry one.
+    ///
+    /// To tell which form `aud` was encoded in, including an empty array
+    /// versus no claim, read it from [`Token::claims_map`]:
+    ///
+    /// ```
+    /// use common_access_token::{cwt_keys, Algorithm, CborValue, RegisteredClaims, TokenBuilder};
+    ///
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .registered_claims(RegisteredClaims::new().with_audience("api"))
+    ///     .sign(b"key-at-least-32-bytes-long-000000")
+    ///     .unwrap();
+    /// let map = token.claims_map().unwrap();
+    /// assert!(matches!(map.get(&cwt_keys::AUD), Some(CborValue::Text(_))));
+    /// assert_eq!(token.audiences(), vec!["api"]);
+    /// ```
     pub fn audiences(&self) -> Vec<&str> {
         match (&self.claims.registered.aud, &self.audience_list) {
             (Some(aud), _) => vec![aud.as_str()],
@@ -1908,6 +1939,9 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
         CborValue::Null => {
             enc.null()?;
         }
+        CborValue::Bool(b) => {
+            enc.bool(*b)?;
+        }
         CborValue::Float(f) => {
             encode_float(*f, enc)?;
         }
@@ -2238,6 +2272,7 @@ fn decode_value(dec: &mut Decoder<'_>, depth: usize) -> Result<CborValue, Error>
             dec.null()?;
             CborValue::Null
         }
+        Type::Bool => CborValue::Bool(dec.bool()?),
         // Floating-point value (any width widens losslessly to f64)
         Type::F16 | Type::F32 | Type::F64 => CborValue::Float(dec.f64()?),
         Type::Tag => {

@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A URI component key other than 0-8 rejects the claim. It was ignored
     before.
 
+### Added
+
+- `CborValue::Bool`. CBOR booleans are decoded and encoded anywhere in
+  header and claim values. Before, a token with any boolean, even in a claim
+  the recipient doesn't use, failed to decode with "Unsupported CBOR type:
+  Bool", although CTA-5007-B 4.3.1.5 requires recipients to ignore claims
+  they don't understand.
+- `Token::claims_map`, every claim exactly as encoded, by label. Unlike the
+  typed `claims` field, registered claims keep their encoded form (an array
+  `aud` stays an array, a floating-point `exp` stays a float). For an
+  unmodified decoded token it's the map that was signed.
+
 ### Fixed
 
 - CATU matching follows CTA-5007-B 4.6.10 where it differed. Most of these
