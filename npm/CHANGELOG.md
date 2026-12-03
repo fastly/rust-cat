@@ -19,11 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A token that has an `aud` is rejected (`UnverifiedClaim`) unless
   `verifyToken` is given the `audience` (a string or several) the recipient
   answers to, as CTA-5007-B 4.6.2 requires; `skipAudienceCheck` is an explicit,
-  non-conformant opt-out. `Token.audience` is the `aud` claim as encoded (a string or an array) and
+  non-conformant opt-out. A `catv` other than 1 is rejected
+  (`UnsupportedVersion`, or `InvalidClaimValue` for another type), as
+  CTA-5007-B 4.6.8 requires; `skipCatvCheck` is the non-conformant opt-out.
+  `ClaimKey.Catnetprint` (network fingerprint) uses the provisional
+  private-use key -66000, and `catnetprintLabel` reads it under another key.
+  `Token.audience` is the `aud` claim as encoded (a string or an array) and
   `Token.audiences` is every audience in either form. `Token.payload()`
   returns every claim as encoded, and CBOR booleans map to
   JS booleans. A string `kid` is written as UTF-8 bytes (COSE requires a byte
   string), and `Token.keyIdText` reads a key ID back as text. One package
   serves Node.js (22+) and browsers, with
-  TypeScript declarations. Built from the `common-access-token` crate as of
-  0.5.2 plus the unreleased `js` feature.
+  TypeScript declarations. Built from the unreleased `common-access-token`
+  0.6.0, including the `js` feature.

@@ -179,6 +179,16 @@ export interface VerifyOptions {
    * with `audience`.
    */
   skipAudienceCheck?: boolean;
+  /**
+   * Accept a token whatever its `catv` holds. **Not CTA-5007-B conformant**:
+   * 4.6.8 says "A recipient MUST reject a token with an unsupported version
+   * number". By default, `catv` is checked before any other claim: a token
+   * without one is version 1, another version is rejected with
+   * `UnsupportedVersion`, and a value that isn't an unsigned integer with
+   * `InvalidClaimValue`. Only for issuers known to emit another `catv` for
+   * tokens that otherwise follow version 1.
+   */
+  skipCatvCheck?: boolean;
   /** Request URI to check the catu claim against. */
   uri?: string;
   /** HTTP method to check the catm claim against. */
@@ -187,6 +197,12 @@ export interface VerifyOptions {
   tokenSeenBefore?: boolean;
   /** Network fingerprint to check the catnetprint claim against. */
   fingerprint?: { type: FingerprintType; value: string };
+  /**
+   * Where to read the catnetprint claim, if not `ClaimKey.Catnetprint`, whose
+   * private-use key is provisional until the claim is registered. Requires
+   * `fingerprint`.
+   */
+  catnetprintLabel?: number;
   /**
    * The MoQ action to authorize against the `moqt` claim. Tokens without a
    * `moqt` claim are then denied, as are tokens with a `cnf` claim unless
@@ -233,6 +249,7 @@ export type CatErrorCode =
   | "MoqtRevalidationUnsupported"
   | "MoqtDpopRequired"
   | "UnverifiedClaim"
+  | "UnsupportedVersion"
   | "Other";
 
 /**
@@ -746,10 +763,12 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "audience",
             "requireAud",
             "skipAudienceCheck",
+            "skipCatvCheck",
             "uri",
             "method",
             "tokenSeenBefore",
             "fingerprint",
+            "catnetprintLabel",
             "moqt",
             "moqtRevalidation",
             "moqtLabels",
@@ -781,6 +800,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if let Some(v) = fields.boolean("skipAudienceCheck")? {
         options.skip_audience_check = v;
     }
+    if let Some(v) = fields.boolean("skipCatvCheck")? {
+        options.skip_catv_check = v;
+    }
     if let Some(uri) = fields.string("uri")? {
         options = options.verify_catu(true).uri(uri);
     }
@@ -790,11 +812,28 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if let Some(seen) = fields.boolean("tokenSeenBefore")? {
         options = options.verify_catreplay(true).token_seen_before(seen);
     }
-    if let Some(fp) = Fields::optional(
+    let catnetprint_label = fields.label("catnetprintLabel")?;
+    if let Some(label) = catnetprint_label {
+        // The core reads labels 1-7 as registered claims, so the claim would
+        // never be found there and the check would pass vacuously.
+        if (cat::cwt_keys::ISS..=cat::cwt_keys::CTI).contains(&label) {
+            return Err(type_error(&format!(
+                "options.catnetprintLabel: label {label} is a registered claim"
+            )));
+        }
+    }
+    let fingerprint = Fields::optional(
         &fields.get("fingerprint")?,
         "options.fingerprint",
         &["type", "value"],
-    )? {
+    )?;
+    if fingerprint.is_none() && catnetprint_label.is_some() {
+        // It only applies to the fingerprint check, so it'd be silently ignored.
+        return Err(type_error(
+            "options: catnetprintLabel needs options.fingerprint",
+        ));
+    }
+    if let Some(fp) = fingerprint {
         let kind = fp
             .uint("type")?
             .and_then(|t| i64::try_from(t).ok())
@@ -809,6 +848,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .verify_catnetprint(true)
             .fingerprint_type(kind)
             .fingerprint_value(value);
+        if let Some(label) = catnetprint_label {
+            options = options.catnetprint_label(label);
+        }
     }
 
     let request = fields.get("moqt")?;

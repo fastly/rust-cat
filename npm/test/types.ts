@@ -89,6 +89,12 @@ try {
 verifyToken(bytes, "HS512", key);
 verifyToken(bytes, "HS256", key, { skipAudienceCheck: true });
 const unverified: CatError["code"] = "UnverifiedClaim";
+const unsupported: CatError["code"] = "UnsupportedVersion";
+verifyToken(bytes, "HS256", key, {
+  skipCatvCheck: true,
+  fingerprint: { type: FingerprintType.JA4, value: "x" },
+  catnetprintLabel: ClaimKey.Catnetprint,
+});
 // @ts-expect-error misspelled option
 verifyToken(bytes, "HS256", key, { expectedIssuer: "x" });
 // @ts-expect-error alg is required

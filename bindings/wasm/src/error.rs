@@ -44,6 +44,7 @@ pub fn code(error: &Error) -> &'static str {
         Error::MoqtRevalidationUnsupported(_) => "MoqtRevalidationUnsupported",
         Error::MoqtDpopRequired(_) => "MoqtDpopRequired",
         Error::UnverifiedClaim(_) => "UnverifiedClaim",
+        Error::UnsupportedVersion(_) => "UnsupportedVersion",
         _ => "Other",
     }
 }

@@ -247,6 +247,26 @@ test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
   );
 });
 
+test("catv must be 1 unless skipCatvCheck is set", () => {
+  const withCatv = (value) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catv, value]]) }, HMAC_KEY);
+  // A token without catv is version 1.
+  verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
+  verifyToken(withCatv(1), "HS256", HMAC_KEY);
+  throwsCat(() => verifyToken(withCatv(2), "HS256", HMAC_KEY), "UnsupportedVersion");
+  throwsCat(() => verifyToken(withCatv("1"), "HS256", HMAC_KEY), "InvalidClaimValue");
+  // The version is checked before exp.
+  const expired = signToken(
+    { alg: "HS256", exp: 1000, claims: new Map([[ClaimKey.Catv, 2]]) },
+    HMAC_KEY,
+  );
+  throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY), "UnsupportedVersion");
+  // Skipping ignores catv entirely, and leaves the other checks in place.
+  verifyToken(withCatv(2), "HS256", HMAC_KEY, { skipCatvCheck: true });
+  verifyToken(withCatv("1"), "HS256", HMAC_KEY, { skipCatvCheck: true });
+  throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY, { skipCatvCheck: true }), "Expired");
+});
+
 test("not-yet-valid tokens are rejected until nbf", () => {
   const now = currentTimestamp();
   const bytes = signToken({ alg: "HS256", nbf: now + 100 }, HMAC_KEY);
@@ -319,6 +339,29 @@ test("CAT claims are checked against the request context", () => {
   );
   // Without the context, the CAT checks don't run.
   verifyToken(bytes, "HS256", HMAC_KEY);
+});
+
+test("catnetprint uses a provisional key that verifiers can override", () => {
+  assert.equal(ClaimKey.Catnetprint, -66000);
+  const ja4 = "t13d1516h2_8daaf6152771_b186095e22b6";
+  const elsewhere = signToken(
+    { alg: "HS256", claims: new Map([[-70000, { 0: FingerprintType.JA4, 1: ja4 }]]) },
+    HMAC_KEY,
+  );
+  const other = { fingerprint: { type: FingerprintType.JA4, value: "other" } };
+  // Under the default key there's no fingerprint claim to check.
+  verifyToken(elsewhere, "HS256", HMAC_KEY, other);
+  throwsCat(
+    () => verifyToken(elsewhere, "HS256", HMAC_KEY, { ...other, catnetprintLabel: -70000 }),
+    "InvalidNetworkFingerprintClaim",
+  );
+  verifyToken(elsewhere, "HS256", HMAC_KEY, {
+    fingerprint: { type: FingerprintType.JA4, value: ja4 },
+    catnetprintLabel: -70000,
+  });
+  // The label only applies to the fingerprint check, and can't be a registered claim.
+  assert.throws(() => verifyToken(elsewhere, "HS256", HMAC_KEY, { catnetprintLabel: -70000 }), TypeError);
+  assert.throws(() => verifyToken(elsewhere, "HS256", HMAC_KEY, { ...other, catnetprintLabel: 4 }), TypeError);
 });
 
 // --- Argument checking

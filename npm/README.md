@@ -70,16 +70,23 @@ Options:
 | `issuer` | expected `iss`; tokens without one are rejected |
 | `audience` | the audience, or audiences (`string[]`), this recipient answers to; a token whose `aud` lists none of them, or that has no `aud`, is rejected |
 | `skipAudienceCheck` | accept a token's `aud` without matching it — **not CTA-5007-B conformant**, for deployments that have agreed with their issuers not to enforce `aud` |
+| `skipCatvCheck` | accept a token whatever its `catv` holds — **not CTA-5007-B conformant**, for issuers known to emit a `catv` other than 1 |
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
 | `uri` | request URI, checked against `catu` |
 | `method` | HTTP method, checked against `catm` |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
 | `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
+| `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` |
 
 `aud` is different: CTA-5007-B requires every recipient to check it, so a
 token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
 `audience` (or opt out with `skipAudienceCheck`). A token without an `aud`
 is accepted unless `audience` or `requireAud` is set.
+
+`catv` is always checked too, before any other claim. A token without one is
+version 1. A `catv` other than the unsigned integer 1 is rejected:
+another version with `UnsupportedVersion`, and any other value with
+`InvalidClaimValue`. `skipCatvCheck` opts out.
 
 Each CAT check runs only when you pass what it checks against. A token
 restricted to a URI isn't rejected if you don't pass `uri`, so pass every
