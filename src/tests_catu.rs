@@ -558,6 +558,31 @@ fn percent_encoding_is_normalized() {
         "https://example.com/a%2Fb",
         false,
     );
+    // Hosts of non-special schemes are decoded before lowercasing, so an
+    // escaped uppercase letter normalizes like an unescaped one, while the
+    // hex digits of escapes that stay encoded are uppercase.
+    use uri_components::HOST;
+    check(
+        HOST,
+        match_types::EXACT,
+        text("example.com"),
+        "custom://%45XAMPLE.com/file",
+        true,
+    );
+    check(
+        HOST,
+        match_types::EXACT,
+        text("example.com"),
+        "custom://EXAMPLE.com/file",
+        true,
+    );
+    check(
+        HOST,
+        match_types::EXACT,
+        text("b%C3%BCcher.example"),
+        "custom://B%c3%bcCHER.example/",
+        true,
+    );
     // Malformed escapes are left alone.
     check(
         PATH,

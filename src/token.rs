@@ -480,8 +480,7 @@ impl Token {
         // scheme and (for http/https) the host, drops default ports, and
         // removes dot segments. What's left is RFC 3986 6.2.2.1-6.2.2.2:
         // case-insensitive hosts, and percent-encoding normalization.
-        let host =
-            normalize_percent_encoding(&parsed_uri.host_str().unwrap_or("").to_ascii_lowercase());
+        let host = normalize_host(parsed_uri.host_str().unwrap_or(""));
         let path = normalize_percent_encoding(parsed_uri.path());
         let query = normalize_percent_encoding(parsed_uri.query().unwrap_or(""));
         let parts = PathParts::new(&path);
@@ -2074,6 +2073,29 @@ impl<'a> PathParts<'a> {
             extension,
         }
     }
+}
+
+/// Normalize a host per RFC 3986 6.2.2.1-6.2.2.2: decode escaped unreserved
+/// characters first, so `%45XAMPLE` and `EXAMPLE` both become `example`, then
+/// lowercase everything except the hex digits of escapes that stay encoded,
+/// which are uppercase. (url's parser already does this for http and https
+/// hosts; this covers other schemes, whose hosts it leaves as written.)
+fn normalize_host(host: &str) -> String {
+    let decoded = normalize_percent_encoding(host);
+    let mut out = String::with_capacity(decoded.len());
+    let mut hex_digits_left = 0;
+    for c in decoded.chars() {
+        if hex_digits_left > 0 {
+            hex_digits_left -= 1;
+            out.push(c);
+        } else {
+            if c == '%' {
+                hex_digits_left = 2;
+            }
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 /// RFC 3986 6.2.2.1-6.2.2.2 percent-encoding normalization: decode escapes
