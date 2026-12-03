@@ -330,7 +330,7 @@ The CATU module provides several match types:
 - `prefix_match` - prefix match
 - `suffix_match` - suffix match
 - `contains_match` - contains match
-- `regex_match` - regular expression match
+- `regex_match` - regular expression match (claims requiring capture-group values are rejected; see the CHANGELOG)
 - `sha256_match` - SHA-256 match
 - `sha512_256_match` - SHA-512/256 match
 

@@ -222,6 +222,13 @@ pub mod catu {
     }
 
     /// Creates a match condition for regex matching
+    ///
+    /// `pattern` is unanchored and case-sensitive. Each entry in `groups`
+    /// stands for a capture group, in order; listing more entries than the
+    /// pattern has groups makes the claim reject every URI (CTA-5007-B
+    /// 4.6.10). `None` matches anything. `Some(text)` would require the group
+    /// to capture exactly `text` under POSIX rules, which this library doesn't
+    /// implement, so verification rejects claims that use it.
     pub fn regex_match(pattern: &str, groups: Vec<Option<String>>) -> BTreeMap<i32, CborValue> {
         let mut map = BTreeMap::new();
 

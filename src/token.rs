@@ -583,8 +583,12 @@ impl Token {
                         )?;
                     }
                 }
-                _ => {
-                    // Ignore unsupported components
+                // CTA-5007-B 4.6.10 defines components 0-8 only. Skipping an
+                // unknown one would accept a URI the issuer meant to restrict.
+                other => {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "Unsupported CATU URI component {other}"
+                    )))
                 }
             }
         }
@@ -593,6 +597,10 @@ impl Token {
     }
 
     /// Verify a URI component against match conditions
+    ///
+    /// Per CTA-5007-B 4.6.10, every match must hold, a match type this library
+    /// doesn't support rejects the claim, and so does a match value of the
+    /// wrong type. Skipping either would accept URIs the issuer restricted.
     fn verify_uri_component(
         &self,
         component: &String,
@@ -602,7 +610,6 @@ impl Token {
         use crate::constants::match_types;
         use hmac_sha256::Hash as Sha256Hash;
         use hmac_sha512::Hash as Sha512Hash;
-        use regex::Regex;
 
         // Match conditions should be a map
         let match_map = match match_conditions {
@@ -615,88 +622,86 @@ impl Token {
         };
 
         for (match_type, match_value) in match_map {
+            let malformed = || {
+                Error::InvalidUriClaim(format!(
+                    "Malformed CATU match type {match_type} for {component_name}"
+                ))
+            };
+            let text = || match match_value {
+                CborValue::Text(text) => Ok(text),
+                _ => Err(malformed()),
+            };
+            let bytes = || match match_value {
+                CborValue::Bytes(bytes) => Ok(bytes),
+                _ => Err(malformed()),
+            };
             match *match_type {
                 match_types::EXACT => {
-                    if let CborValue::Text(text) = match_value {
-                        if component != text {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' does not exactly match required value '{text}'"
-                            )));
-                        }
+                    let text = text()?;
+                    if component != text {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' does not exactly match required value '{text}'"
+                        )));
                     }
                 }
                 match_types::PREFIX => {
-                    if let CborValue::Text(prefix) = match_value {
-                        if !component.starts_with(prefix) {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' does not start with required prefix '{prefix}'"
-                            )));
-                        }
+                    let prefix = text()?;
+                    if !component.starts_with(prefix.as_str()) {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' does not start with required prefix '{prefix}'"
+                        )));
                     }
                 }
                 match_types::SUFFIX => {
-                    if let CborValue::Text(suffix) = match_value {
-                        if !component.ends_with(suffix) {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' does not end with required suffix '{suffix}'"
-                            )));
-                        }
+                    let suffix = text()?;
+                    if !component.ends_with(suffix.as_str()) {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' does not end with required suffix '{suffix}'"
+                        )));
                     }
                 }
                 match_types::CONTAINS => {
-                    if let CborValue::Text(contained) = match_value {
-                        if !component.contains(contained) {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' does not contain required text '{contained}'"
-                            )));
-                        }
+                    let contained = text()?;
+                    if !component.contains(contained.as_str()) {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' does not contain required text '{contained}'"
+                        )));
                     }
                 }
                 match_types::REGEX => {
-                    if let CborValue::Array(array) = match_value {
-                        if let Some(CborValue::Text(pattern)) = array.first() {
-                            match Regex::new(pattern) {
-                                Ok(regex) => {
-                                    if !regex.is_match(component) {
-                                        return Err(Error::InvalidUriClaim(format!(
-                                            "URI component {component_name} '{component}' does not match required regex pattern '{pattern}'"
-                                        )));
-                                    }
-                                }
-                                Err(_) => {
-                                    return Err(Error::InvalidUriClaim(format!(
-                                        "Invalid regex pattern: {pattern}"
-                                    )))
-                                }
-                            }
-                        }
-                    }
+                    let Some((CborValue::Text(pattern), groups)) = (match match_value {
+                        CborValue::Array(array) => array.split_first(),
+                        _ => None,
+                    }) else {
+                        return Err(malformed());
+                    };
+                    verify_regex_match(component, pattern, groups, component_name)?;
                 }
                 match_types::SHA256 => {
-                    if let CborValue::Bytes(expected_hash) = match_value {
-                        let hash = Sha256Hash::hash(component.as_bytes());
+                    let expected_hash = bytes()?;
+                    let hash = Sha256Hash::hash(component.as_bytes());
 
-                        if !ct_codecs::verify(&hash, expected_hash.as_slice()) {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' SHA-256 hash does not match expected value"
-                            )));
-                        }
+                    if !ct_codecs::verify(&hash, expected_hash.as_slice()) {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' SHA-256 hash does not match expected value"
+                        )));
                     }
                 }
                 match_types::SHA512_256 => {
-                    if let CborValue::Bytes(expected_hash) = match_value {
-                        let hash = Sha512Hash::hash(component.as_bytes());
-                        let truncated_hash = &hash[0..32]; // Take first 256 bits (32 bytes)
+                    let expected_hash = bytes()?;
+                    let hash = Sha512Hash::hash(component.as_bytes());
+                    let truncated_hash = &hash[0..32]; // Take first 256 bits (32 bytes)
 
-                        if !ct_codecs::verify(truncated_hash, &expected_hash[..]) {
-                            return Err(Error::InvalidUriClaim(format!(
-                                "URI component {component_name} '{component}' SHA-512/256 hash does not match expected value"
-                            )));
-                        }
+                    if !ct_codecs::verify(truncated_hash, &expected_hash[..]) {
+                        return Err(Error::InvalidUriClaim(format!(
+                            "URI component {component_name} '{component}' SHA-512/256 hash does not match expected value"
+                        )));
                     }
                 }
-                _ => {
-                    // Ignore unsupported match types
+                other => {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "Unsupported CATU match type {other} for {component_name}"
+                    )))
                 }
             }
         }
@@ -2118,6 +2123,60 @@ fn unsigned_to_i64(value: u64) -> Result<i64, Error> {
             "unsigned integer {value} exceeds the supported range"
         ))
     })
+}
+
+/// Check a CATU regular-expression match (CTA-5007-B 4.6.10).
+///
+/// The pattern is unanchored and case-sensitive. The entries after it name
+/// capture groups, in order. A null entry matches anything; a claim listing
+/// more entries than the pattern has groups is rejected, even if the extra
+/// entries are null.
+///
+/// A text entry, which requires its group to have captured exactly that
+/// text, is rejected as unsupported. The spec's patterns are POSIX EREs,
+/// whose captures follow leftmost-longest rules; the `regex` crate captures
+/// leftmost-first, and the two can disagree even when they match the same
+/// text (`(a|ab)(bc|c)` on `abc`). Comparing against the wrong capture could
+/// accept a URI the issuer excluded, so the claim fails closed instead.
+fn verify_regex_match(
+    component: &str,
+    pattern: &str,
+    groups: &[CborValue],
+    component_name: &str,
+) -> Result<(), Error> {
+    use regex::Regex;
+
+    if let Some(bad) = groups
+        .iter()
+        .find(|g| !matches!(g, CborValue::Null | CborValue::Text(_)))
+    {
+        return Err(Error::InvalidUriClaim(format!(
+            "Malformed CATU regex group value for {component_name}: expected text or null, got {bad:?}"
+        )));
+    }
+    let regex = Regex::new(pattern)
+        .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
+    // captures_len counts the implicit group 0, the whole match.
+    let group_count = regex.captures_len() - 1;
+    if groups.len() > group_count {
+        return Err(Error::InvalidUriClaim(format!(
+            "Regex pattern '{pattern}' has {group_count} groups but the CATU claim lists {} group values",
+            groups.len()
+        )));
+    }
+    if let Some(index) = groups.iter().position(|g| matches!(g, CborValue::Text(_))) {
+        return Err(Error::InvalidUriClaim(format!(
+            "Unsupported CATU regex group constraint on group {} for {component_name}: \
+             POSIX capture semantics aren't implemented",
+            index + 1
+        )));
+    }
+    if !regex.is_match(component) {
+        return Err(Error::InvalidUriClaim(format!(
+            "URI component {component_name} '{component}' does not match required regex pattern '{pattern}'"
+        )));
+    }
+    Ok(())
 }
 
 /// Maximum nesting depth of maps and arrays accepted when decoding.

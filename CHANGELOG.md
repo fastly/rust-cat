@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CATU verification no longer skips parts of the claim it doesn't handle,
+  which accepted URIs the issuer meant to exclude. Per CTA-5007-B 4.6.10:
+  - The values after a regex pattern are no longer ignored. A text value,
+    which requires its capture group to have captured exactly that text,
+    rejects the claim as unsupported: the spec's POSIX EREs capture
+    leftmost-longest, the `regex` crate captures leftmost-first, and the two
+    can disagree (`(a|ab)(bc|c)` on `abc`), so comparing against the wrong
+    capture could accept an excluded URI. Null values, which match anything,
+    still work, but a claim listing more values than the pattern has groups
+    is rejected.
+  - A match type other than exact, prefix, suffix, contains, regex, SHA-256
+    and SHA-512/256 rejects the claim. It was ignored before.
+  - A match value of the wrong CBOR type (for example, a byte string for an
+    exact match, or a regex array without a text pattern) rejects the claim.
+    It was ignored before.
+  - A URI component key other than 0-8 rejects the claim. It was ignored
+    before.
+
 ### Added
 
 - `CborValue::Bool`. CBOR booleans are decoded and encoded anywhere in
