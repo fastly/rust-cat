@@ -327,6 +327,12 @@ pub enum CborValue {
     Array(Vec<CborValue>),
     /// Null value
     Null,
+    /// Boolean value (CBOR simple values `true` and `false`)
+    ///
+    /// No claim defined by CTA-5007-B uses booleans, but claims from other
+    /// specifications can, and recipients must be able to decode a token that
+    /// carries one in order to ignore it (CTA-5007-B 4.3.1.5).
+    Bool(bool),
     /// Floating-point value (decoded from half, single, or double precision)
     ///
     /// Encoded using the shortest of half, single, or double precision that
@@ -353,6 +359,7 @@ impl PartialEq for CborValue {
             (Self::Map(a), Self::Map(b)) => a == b,
             (Self::Array(a), Self::Array(b)) => a == b,
             (Self::Null, Self::Null) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             (Self::Tag(a, x), Self::Tag(b, y)) => a == b && x == y,
             _ => false,
