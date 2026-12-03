@@ -109,6 +109,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- CATNIP verification (CTA-5007-B 4.6.9): `VerificationOptions::verify_catnip`,
+  with `client_ip` and `client_asn`. The client must be in one of the
+  claim's IP prefixes or ASNs (`Error::InvalidNetworkClaim` otherwise, or
+  `Error::UnverifiedClaim` when the claim lists ASNs or prefixes that the
+  missing `client_asn` or `client_ip` would be needed to check). Before,
+  CATNIP was never checked. It's opt-in, like the other CAT claim checks.
+- `catnip::parse_strict`, which accepts only what CTA-5007-B 4.6.9 allows
+  in an unencrypted token: RFC 9164 prefixes no longer than /24 (IPv4) or
+  /56 (IPv6), and positive ASNs. Full addresses, ASN ranges (used by
+  draft-ietf-moq-c4m-02's test vectors) and ASN 0 are rejected. `catnip::parse`
+  still decodes them. Also `NetworkIdentifier::contains` and
+  `Error::InvalidNetworkClaim`.
 
 ### Fixed
 

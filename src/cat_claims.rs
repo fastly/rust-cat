@@ -763,6 +763,89 @@ pub mod catnip {
             )),
         }
     }
+
+    /// The longest IPv4 prefix an unencrypted token may carry (CTA-5007-B 4.6.9)
+    pub const MAX_IPV4_PREFIX: u8 = 24;
+    /// The longest IPv6 prefix an unencrypted token may carry (CTA-5007-B 4.6.9)
+    pub const MAX_IPV6_PREFIX: u8 = 56;
+
+    /// Parses a CATNIP claim as CTA-5007-B 4.6.9 defines it, for verification
+    ///
+    /// Each entry must be an RFC 9164 tagged IP prefix (tag 52 or 54) or a
+    /// positive ASN. Unlike [`parse`], this rejects:
+    /// - a full IP address, and an IPv4 prefix longer than /24 or an IPv6
+    ///   prefix longer than /56, which the spec says make the request invalid
+    ///   in an unencrypted token (this crate has no encrypted CWTs);
+    /// - an ASN range, which draft-ietf-moq-c4m-02's test vectors use but
+    ///   CTA-5007-B doesn't define;
+    /// - ASN 0, which isn't positive.
+    ///
+    /// All errors are `Error::InvalidNetworkClaim`.
+    pub fn parse_strict(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
+        let invalid = |why: String| Error::InvalidNetworkClaim(why);
+        let CborValue::Array(entries) = value else {
+            return Err(invalid("catnip claim must be an array".to_string()));
+        };
+        entries
+            .iter()
+            .map(|entry| {
+                let id =
+                    NetworkIdentifier::from_cbor(entry).map_err(|e| invalid(format!("{e}")))?;
+                match id {
+                    NetworkIdentifier::Prefix(addr, len) => {
+                        let max = if addr.is_ipv4() {
+                            MAX_IPV4_PREFIX
+                        } else {
+                            MAX_IPV6_PREFIX
+                        };
+                        if len > max {
+                            return Err(invalid(format!(
+                                "catnip prefix {addr}/{len} is longer than /{max}, which an \
+                                 unencrypted token may not carry"
+                            )));
+                        }
+                    }
+                    NetworkIdentifier::Address(addr) => {
+                        return Err(invalid(format!(
+                            "catnip lists the full address {addr}, which an unencrypted \
+                             token may not carry"
+                        )))
+                    }
+                    NetworkIdentifier::Asn(0) => {
+                        return Err(invalid("catnip ASN 0 isn't a positive ASN".to_string()))
+                    }
+                    NetworkIdentifier::Asn(_) => {}
+                    NetworkIdentifier::AsnRange(first, last) => {
+                        return Err(invalid(format!(
+                            "catnip ASN range [{first}, {last}] isn't defined by CTA-5007-B"
+                        )))
+                    }
+                }
+                Ok(id)
+            })
+            .collect()
+    }
+
+    impl NetworkIdentifier {
+        /// Whether a client at `ip` in autonomous system `asn` is in this
+        /// network. An IPv4-mapped IPv6 address matches IPv4 prefixes.
+        pub fn contains(&self, ip: Option<IpAddr>, asn: Option<u32>) -> bool {
+            match *self {
+                Self::Address(addr) => ip.map(|ip| ip.to_canonical()) == Some(addr),
+                Self::Prefix(net, len) => ip.is_some_and(|ip| {
+                    let ip = ip.to_canonical();
+                    if ip.is_ipv4() != net.is_ipv4() {
+                        return false;
+                    }
+                    let mut bytes = ip_bytes(ip);
+                    mask(&mut bytes, len);
+                    bytes == ip_bytes(net)
+                }),
+                Self::Asn(a) => asn == Some(a),
+                Self::AsnRange(first, last) => asn.is_some_and(|a| (first..=last).contains(&a)),
+            }
+        }
+    }
 }
 
 /// Helper functions for creating CATALPN (Common Access Token ALPN) claims

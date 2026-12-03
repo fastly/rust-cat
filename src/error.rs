@@ -107,6 +107,11 @@ pub enum Error {
     #[error("Invalid Network Fingerprint claim: {0}")]
     InvalidNetworkFingerprintClaim(String),
 
+    /// The client isn't in a network the CATNIP claim allows, or the claim is
+    /// malformed or carries entries CTA-5007-B 4.6.9 forbids
+    #[error("Invalid network claim: {0}")]
+    InvalidNetworkClaim(String),
+
     /// Invalid MoQ Transport (moqt or moqt-reval) claim
     #[error("Invalid MoQ claim: {0}")]
     InvalidMoqtClaim(String),
