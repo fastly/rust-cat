@@ -185,4 +185,6 @@ mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_claims_map;
 #[cfg(test)]
+mod tests_cta_vectors;
+#[cfg(test)]
 mod tests_moqt;

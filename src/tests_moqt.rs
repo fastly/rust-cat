@@ -877,7 +877,13 @@ fn test_moqt_draft02_catu_with_moqt_vector() {
     )
     .unwrap();
     let token = token_from_payload(&payload);
-    assert!(token.has_custom_claim(cat_keys::CATU));
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATU),
+        Some(&map(vec![
+            (1, map(vec![(0, text("example.com"))])),
+            (3, map(vec![(1, text("/vod/"))])),
+        ]))
+    );
     let claim = token.moqt_claim().unwrap().expect("moqt claim");
     assert_eq!(
         claim,
@@ -1539,6 +1545,13 @@ fn test_draft02_cbor_cat_version_uri() {
         token.get_custom_claim(cat_keys::CATU),
         Some(&map(vec![(1, map(vec![(0, text("example.com"))]))]))
     );
+    // catv 1 is the supported version, so verification gets past it to catu
+    let at = |uri: &str| VerificationOptions::new().verify_catu(true).uri(uri);
+    assert!(token.verify_claims(&at("https://example.com/")).is_ok());
+    assert!(matches!(
+        token.verify_claims(&at("https://other.example/")),
+        Err(Error::InvalidUriClaim(_))
+    ));
 }
 
 #[test]
@@ -1625,11 +1638,72 @@ fn test_draft02_token_hmac_minimal() {
     // token_hmac_minimal (Appendix A.3): MAC verifies with the A.1 key
     let token = decode_draft_vector(TOKEN_HMAC_MINIMAL_HEX);
     assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert_eq!(token.audiences(), vec!["https://relay.example.com"]);
     assert_eq!(token.expiration(), Some(1_700_086_400));
     // Re-encoding keeps the signed bytes (to_bytes adds the CWT tag)
     let mut expected = vec![0xd8, 0x3d];
     expected.extend(hex(TOKEN_HMAC_MINIMAL_HEX));
     assert_eq!(token.to_bytes().unwrap(), expected);
+
+    // The vector is marked valid. Its aud must be matched (the crate fails
+    // closed on an unchecked aud), so name it as the expected audience.
+    let valid = VerificationOptions::new()
+        .now(A7_REFERENCE_TIME)
+        .expected_issuer("https://auth.example.com")
+        .expected_audience("https://relay.example.com");
+    assert!(token.verify_claims(&valid).is_ok());
+    assert!(matches!(
+        token.verify_claims(&VerificationOptions::new().now(A7_REFERENCE_TIME)),
+        Err(Error::UnverifiedClaim(_))
+    ));
+}
+
+const TOKEN_HMAC_FULL_HEX: &str = "d18448a201051063434154a058abaa01781a68747470733a2f2f697373\
+    7565722e6d6f712e6578616d706c650276757365723a616c696365406578616d706c652e636f6d0382781a6874\
+    7470733a2f2f72656c6179312e6578616d706c652e636f6d781a68747470733a2f2f72656c6179322e6578616d\
+    706c652e636f6d041a65554280051a6553f100061a6553f100074a766563746f722d3030321901360119013781\
+    d83444cb007132190138a103a101662f6c6976652f582029c1a6612ce6d49273fd8c0116b9decbc287662d5ba5\
+    d67defafaf6ff0c11278";
+
+#[test]
+fn test_draft02_token_hmac_full() {
+    // token_hmac_full (Appendix A.3): every decoded claim value, and the
+    // vector's "valid" verdict. (tests_cbor_tags covers its tagged catnip.)
+    use crate::cat_claims::catnip::{self, NetworkIdentifier};
+    let token = decode_draft_vector(TOKEN_HMAC_FULL_HEX);
+    assert_eq!(token.issuer(), Some("https://issuer.moq.example"));
+    assert_eq!(token.subject(), Some("user:alice@example.com"));
+    assert_eq!(
+        token.audiences(),
+        vec!["https://relay1.example.com", "https://relay2.example.com"]
+    );
+    assert_eq!(token.expiration(), Some(1_700_086_400));
+    assert_eq!(token.not_before(), Some(1_700_000_000));
+    assert_eq!(token.issued_at(), Some(1_700_000_000));
+    assert_eq!(
+        token.claims.registered.cti.as_deref(),
+        Some(b"vector-002".as_slice())
+    );
+    assert_eq!(token.get_custom_int(cat_keys::CATV), Some(1));
+    assert_eq!(
+        catnip::parse(token.get_custom_claim(cat_keys::CATNIP).unwrap()).unwrap(),
+        vec![NetworkIdentifier::Address("203.0.113.50".parse().unwrap())]
+    );
+    assert_eq!(
+        token.get_custom_claim(cat_keys::CATU),
+        Some(&map(vec![(3, map(vec![(1, text("/live/"))]))]))
+    );
+
+    // Valid at the A.7 reference time for either listed relay
+    for relay in ["https://relay1.example.com", "https://relay2.example.com"] {
+        let options = VerificationOptions::new()
+            .now(A7_REFERENCE_TIME)
+            .expected_issuer("https://issuer.moq.example")
+            .expected_audience(relay)
+            .verify_catu(true)
+            .uri(format!("{relay}/live/stream"));
+        assert!(token.verify_claims(&options).is_ok(), "{relay}");
+    }
 }
 
 const DPOP_JWK_BINDING_HEX: &str = "d18448a201051063434154a05852a401781868747470733a2f2f6175\
@@ -1698,6 +1772,14 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
     ];
 
     for (id, token, cnf_jkt, catdpop) in vectors {
+        assert_eq!(token.issuer(), Some("https://auth.example.com"), "{id}");
+        assert_eq!(token.expiration(), Some(1_700_086_400), "{id}");
+        let aud: &[&str] = if id == "dpop_es256_real_binding" {
+            &["https://relay.example.com"]
+        } else {
+            &[]
+        };
+        assert_eq!(token.audiences(), aud, "{id}");
         assert_eq!(
             token.get_custom_claim(cwt_keys::CNF),
             Some(&map(vec![(323, CborValue::Bytes(cnf_jkt))])),
@@ -1887,6 +1969,15 @@ fn test_draft02_invalid_wrong_issuer() {
         decode_draft_vector(INVALID_WRONG_ISSUER_HEX).verify_claims(&options),
         Err(Error::InvalidIssuer)
     ));
+    // With only the vector's own options (no expected audience), the issuer
+    // is still what fails: it's checked before the unmatched aud.
+    let vector_options = VerificationOptions::new()
+        .now(A7_REFERENCE_TIME)
+        .expected_issuer("https://auth.example.com");
+    assert!(matches!(
+        decode_draft_vector(INVALID_WRONG_ISSUER_HEX).verify_claims(&vector_options),
+        Err(Error::InvalidIssuer)
+    ));
     // The same token from the expected issuer passes
     assert!(decode_draft_vector(TOKEN_HMAC_MINIMAL_HEX)
         .verify_claims(&options)
@@ -1928,4 +2019,156 @@ fn test_draft02_invalid_algorithm_mismatch() {
         token.verify_with_key(VerifyingKey::Es256(&draft_es256_spki())),
         Err(Error::InvalidAlgorithm(_))
     ));
+}
+
+// Appendix A.6 composite claim vectors. The or, nor and and claims have no
+// assigned claim keys yet, so every composite claim in these vectors is
+// encoded under key 0.
+struct CompositeVector {
+    id: &'static str,
+    cose_hex: &'static str,
+    /// The composite claim's value, as encoded under key 0
+    composite_hex: &'static str,
+}
+
+const COMPOSITE_VECTORS: &[CompositeVector] = &[
+    CompositeVector {
+        id: "composite_or_simple",
+        cose_hex: "d18448a201051063434154a05877a301781868747470733a2f2f617574682e6578616d706c65\
+            2e636f6d041a655542800082a301781868747470733a2f2f617574682e6578616d706c652e636f6d041a\
+            6555428019013601a301781f68747470733a2f2f617574682d6261636b75702e6578616d706c652e636f\
+            6d041a655550901901360158208ebb4ac5a34771116903baff5e544f3047468faeb077820f26ea2df940\
+            b6c58d",
+        composite_hex: "82a301781868747470733a2f2f617574682e6578616d706c652e636f6d041a655542801901\
+            3601a301781f68747470733a2f2f617574682d6261636b75702e6578616d706c652e636f6d041a655550\
+            9019013601",
+    },
+    CompositeVector {
+        id: "composite_and",
+        cose_hex: "d18448a201051063434154a05841a301781868747470733a2f2f617574682e6578616d706c65\
+            2e636f6d041a655542800082a2041a6555428019013601a2041a6555428019013781d834440a00000058\
+            208ca3213e71dfe3900fd910fcb7f6d365949e72e81ceba80f2ff24048502e9a1a",
+        composite_hex: "82a2041a6555428019013601a2041a6555428019013781d834440a000000",
+    },
+    CompositeVector {
+        id: "composite_nor",
+        cose_hex: "d18448a201051063434154a05849a301781868747470733a2f2f617574682e6578616d706c65\
+            2e636f6d041a655542800081a201781b68747470733a2f2f7265766f6b65642e6578616d706c652e636f\
+            6d041a655542805820a5419cd0db084ac9efc26c21ff2663b4ec0cff6622ae48719f65738cb93fd19e",
+        composite_hex: "81a201781b68747470733a2f2f7265766f6b65642e6578616d706c652e636f6d041a655542\
+            80",
+    },
+    CompositeVector {
+        id: "composite_nested",
+        cose_hex: "d18448a201051063434154a0587ea301781868747470733a2f2f617574682e6578616d706c65\
+            2e636f6d041a655542800082a201781b68747470733a2f2f7072696d6172792e6578616d706c652e636f\
+            6d041a65554280a10082a201781d68747470733a2f2f7365636f6e646172792e6578616d706c652e636f\
+            6d041a65554280a2041a65554280190136015820c60304bcd67f2f78bf9e83e84fe3a2d13f8e809659a3\
+            2cc480c76cfe5ae1da06",
+        composite_hex: "82a201781b68747470733a2f2f7072696d6172792e6578616d706c652e636f6d041a655542\
+            80a10082a201781d68747470733a2f2f7365636f6e646172792e6578616d706c652e636f6d041a655542\
+            80a2041a6555428019013601",
+    },
+];
+
+/// Decode one CBOR item into the crate's claim value type, by way of an
+/// unsigned token whose claims are `{900: item}`
+fn cbor_value(item_hex: &str) -> CborValue {
+    let mut payload = hex("a1190384");
+    payload.extend(hex(item_hex));
+    token_from_payload(&payload)
+        .get_custom_claim(900)
+        .expect("claim 900")
+        .clone()
+}
+
+#[test]
+fn test_draft02_composite_vectors_are_unknown_claims() {
+    // Appendix A.6: each vector decodes and its MAC verifies under the A.1
+    // key. The composite claim at key 0 is kept as an unknown claim and never
+    // evaluated, so verification rests on the outer iss and exp alone.
+    //
+    // FIXME(spec-vector): the draft says a verifier fails to parse these
+    // claims because 0 isn't a valid claim key. The crate decodes key 0 like
+    // any other unknown claim and ignores it (RFC 8392 and CTA-5007-B 4.5
+    // both have recipients ignore claims they don't understand), so the
+    // draft's sentence looks like an erratum rather than a crate bug. But
+    // once the composite claims get real keys, ignoring an "and" or "nor"
+    // would be fail-open (an "and" adds restrictions, a "nor" excludes claim
+    // sets), so these tests must then change to real evaluation, or to
+    // rejection of a composite claim the crate can't evaluate.
+    for vector in COMPOSITE_VECTORS {
+        let token = decode_draft_vector(vector.cose_hex);
+        assert_eq!(
+            token.issuer(),
+            Some("https://auth.example.com"),
+            "{}",
+            vector.id
+        );
+        assert_eq!(token.expiration(), Some(1_700_086_400), "{}", vector.id);
+        assert_eq!(
+            token.claims.custom.keys().copied().collect::<Vec<_>>(),
+            vec![0],
+            "{}: only the composite claim is left unrecognised",
+            vector.id
+        );
+        assert_eq!(
+            token.get_custom_claim(0),
+            Some(&cbor_value(vector.composite_hex)),
+            "{}",
+            vector.id
+        );
+
+        // Accepted at the A.7 reference time for the outer issuer. None of
+        // the claims inside the composite (catv, catnip, nested iss and exp)
+        // is looked at.
+        let options = VerificationOptions::new()
+            .now(A7_REFERENCE_TIME)
+            .expected_issuer("https://auth.example.com");
+        assert!(token.verify_claims(&options).is_ok(), "{}", vector.id);
+        // And refused once the outer exp has passed, whatever the composite
+        // says
+        assert!(
+            matches!(
+                token.verify_claims(&VerificationOptions::new().now(1_700_086_400)),
+                Err(Error::Expired)
+            ),
+            "{}",
+            vector.id
+        );
+    }
+}
+
+#[test]
+fn test_draft02_composite_nested_structure() {
+    // composite_nested: an "or" of a plain claim set and a claim set holding
+    // a nested "and" (also under key 0). The nesting survives decoding.
+    let token = decode_draft_vector(COMPOSITE_VECTORS[3].cose_hex);
+    let Some(CborValue::Array(alternatives)) = token.get_custom_claim(0) else {
+        panic!("composite claim is an array");
+    };
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(
+        alternatives[0],
+        map(vec![
+            (1, text("https://primary.example.com")),
+            (4, CborValue::Integer(1_700_086_400)),
+        ])
+    );
+    assert_eq!(
+        alternatives[1],
+        map(vec![(
+            0,
+            arr(vec![
+                map(vec![
+                    (1, text("https://secondary.example.com")),
+                    (4, CborValue::Integer(1_700_086_400)),
+                ]),
+                map(vec![
+                    (4, CborValue::Integer(1_700_086_400)),
+                    (cat_keys::CATV, CborValue::Integer(1)),
+                ]),
+            ])
+        )])
+    );
 }
