@@ -605,8 +605,10 @@ impl Token {
         #[wasm_bindgen(unchecked_optional_param_type = "MoqtName")] track: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "number")] label: JsValue,
     ) -> Result<bool> {
-        if action.fract() != 0.0 {
-            return Err(type_error("action: must be a MoqtAction value"));
+        // Unknown action codes never match, as in verification: a scope can
+        // list one, but no request for it is ever permitted.
+        if action.fract() != 0.0 || cat::MoqtAction::from_code(action as i64).is_none() {
+            return Err(type_error(&format!("action: unknown MoQ action {action}")));
         }
         let namespace = moqt::names(&namespace, "namespace")?;
         let track = moqt::name_opt(&track, "track")?;

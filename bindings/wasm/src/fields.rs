@@ -1,10 +1,10 @@
 //! Reading options objects passed from JavaScript.
 
 use common_access_token::KeyId;
-use js_sys::{Array, Object, Uint8Array};
+use js_sys::{Object, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::cbor::{get, safe_uint};
+use crate::cbor::{get, is_plain_object, safe_uint};
 use crate::error::{type_error, Result};
 
 /// A plain options object whose keys have been checked against a list.
@@ -28,8 +28,11 @@ impl<'a> Fields<'a> {
         if value.is_undefined() {
             return Ok(None);
         }
-        if !value.is_object() || Array::is_array(value) || value.is_function() {
-            return Err(type_error(&format!("{path}: must be an object")));
+        // Only plain objects: a Map or a class instance has no enumerable
+        // own keys, so its entries would be silently ignored, skipping every
+        // check they asked for.
+        if !is_plain_object(value) {
+            return Err(type_error(&format!("{path}: must be a plain object")));
         }
         let object: Object = value.clone().unchecked_into();
         for key in Object::keys(&object).iter() {

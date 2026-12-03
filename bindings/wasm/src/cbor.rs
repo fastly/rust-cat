@@ -22,10 +22,24 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use crate::error::{type_error, Result};
 
-/// Containers nested deeper than this are rejected. The decoder in the core
-/// crate allows 32 levels, and this also stops a cyclic JavaScript object from
-/// recursing forever.
+/// The core decoder counts the claims map as depth 0 and rejects a container
+/// (array or map) or tag at depth 32 or more, so a claim nested that deeply
+/// would sign but never decode. Rejecting it here, by the same count, also
+/// stops a cyclic JavaScript object from recursing forever. Scalars at depth
+/// 32, inside a container at 31, are fine.
 const MAX_DEPTH: usize = 32;
+
+/// Fails if a container or tag at `depth` would exceed the core decoder's
+/// nesting limit.
+fn check_container_depth(depth: usize, path: &str) -> Result<()> {
+    if depth >= MAX_DEPTH {
+        return Err(type_error(&format!(
+            "{path}: containers can be nested at most {} levels below the claims map",
+            MAX_DEPTH - 1
+        )));
+    }
+    Ok(())
+}
 
 /// Converts a decoded CBOR value to JavaScript.
 pub fn to_js(value: &CborValue) -> Result<JsValue> {
@@ -68,11 +82,6 @@ pub fn from_js(value: &JsValue, path: &str) -> Result<CborValue> {
 }
 
 fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
-    if depth > MAX_DEPTH {
-        return Err(type_error(&format!(
-            "{path}: nested more than {MAX_DEPTH} levels deep"
-        )));
-    }
     if value.is_null() {
         return Ok(CborValue::Null);
     }
@@ -89,6 +98,7 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
         return Ok(CborValue::Bytes(bytes.to_vec()));
     }
     if Array::is_array(value) {
+        check_container_depth(depth, path)?;
         let array: &Array = value.unchecked_ref();
         let mut items = Vec::with_capacity(array.length() as usize);
         for (i, item) in array.iter().enumerate() {
@@ -97,6 +107,7 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
         return Ok(CborValue::Array(items));
     }
     if let Some(map) = value.dyn_ref::<Map>() {
+        check_container_depth(depth, path)?;
         let mut entries = BTreeMap::new();
         let mut error = None;
         map.for_each(&mut |item, key| {
@@ -152,6 +163,7 @@ fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue
                 "{path}: a tag must be exactly {{ tag, value }}"
             )));
         }
+        check_container_depth(depth, path)?;
         let tag = get(object, "tag")?;
         let tag = if tag.is_bigint() {
             u64::try_from(BigInt::unchecked_from_js(tag))
@@ -172,6 +184,7 @@ fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue
         };
     }
 
+    check_container_depth(depth, path)?;
     let mut entries = BTreeMap::new();
     for key in keys {
         let label = parse_label(&key).ok_or_else(|| {
@@ -225,7 +238,7 @@ fn parse_label(key: &str) -> Option<i32> {
     (label.to_string() == key).then_some(label)
 }
 
-fn is_plain_object(value: &JsValue) -> bool {
+pub(crate) fn is_plain_object(value: &JsValue) -> bool {
     if !value.is_object() || value.is_function() {
         return false;
     }

@@ -376,6 +376,17 @@ test("malformed MoQ input is rejected", () => {
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqt: { action: 99 } }), /unknown MoQ action 99/);
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqtDpopVerified: true }), /need options.moqt/);
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqtRevalidation: 60 }), /need options.moqt/);
+  // Unknown actions never match, even when a scope lists them.
+  const unknown = decodeToken(sign({ moqt: [{ actions: [99] }] }));
+  assert.deepEqual(unknown.moqtClaim(), [{ actions: [99], namespace: [], namespaceEnd: false }]);
+  assert.throws(() => unknown.moqtMatchesName(99, []), /unknown MoQ action 99/);
+  // MoQ claims can't use registered-claim labels: reval at 4 would replace exp.
+  assert.throws(() => sign({ moqtReval: 10, moqtLabels: { reval: 4 } }), /registered claim/);
+  assert.throws(() => sign({ moqt: [{ actions: [1] }], moqtLabels: { moqt: 1 } }), /registered claim/);
+  assert.throws(
+    () => verifyToken(token, "HS256", KEY, { moqt: { action: MoqtAction.Setup }, moqtLabels: { reval: 7 } }),
+    /registered claim/,
+  );
   // A malformed claim throws when read.
   throwsCat(() => decodeToken(sign({ claims: { [ClaimKey.Moqt]: "nope" } })).moqtClaim(), "InvalidMoqtClaim");
 });

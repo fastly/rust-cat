@@ -274,6 +274,12 @@ test("misspelled or mistyped options are rejected", () => {
   assert.throws(() => signToken({ alg: "HS256", claims: { 1: "iss" } }, HMAC_KEY), /registered claim/);
   assert.throws(() => signToken(undefined, HMAC_KEY), TypeError);
   assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, { fingerprint: { type: 99, value: "" } }), TypeError);
+  // Options must be plain objects: a Map's entries would otherwise be ignored,
+  // skipping the checks they ask for.
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, new Map([["issuer", "x"]])), /plain object/);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, new (class Options { issuer = "x"; })()), /plain object/);
+  assert.throws(() => signToken(new Map([["alg", "HS256"]]), HMAC_KEY), /plain object/);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, []), /plain object/);
 });
 
 // --- CBOR values
@@ -316,6 +322,29 @@ test("claim values round-trip through CBOR", () => {
   assert.deepEqual(fromObject.claim(300), new Map([[-2, "b"], [1, "a"]]));
 });
 
+test("nesting is limited exactly where the decoder's limit is", () => {
+  // The claim value is at depth 1 below the claims map; the decoder rejects
+  // a container or tag at depth 32.
+  const nest = (levels, leaf) => {
+    let value = leaf;
+    for (let i = 0; i < levels; i++) value = [value];
+    return value;
+  };
+  const roundTrip = (value) =>
+    decodeToken(signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY)).claim(100);
+  // 31 levels of arrays sign and decode; a scalar (even a { float }) at depth
+  // 32 is fine.
+  assert.deepEqual(roundTrip(nest(31, 1)), nest(31, 1));
+  assert.deepEqual(roundTrip(nest(31, { float: 1.5 })), nest(31, 1.5));
+  assert.deepEqual(roundTrip(nest(30, { tag: 1, value: 0 })), nest(30, { tag: 1, value: 0 }));
+  // A 32nd container, map or tag is rejected before signing.
+  const tooDeep = /nested at most 31 levels/;
+  assert.throws(() => roundTrip(nest(32, 1)), tooDeep);
+  assert.throws(() => roundTrip(nest(31, new Map([[1, 2]]))), tooDeep);
+  assert.throws(() => roundTrip(nest(31, { 1: 2 })), tooDeep);
+  assert.throws(() => roundTrip(nest(31, { tag: 1, value: 0 })), tooDeep);
+});
+
 test("values CBOR can't hold are rejected", () => {
   const sign = (value) => signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY);
   assert.throws(() => sign(true), /boolean/);
@@ -329,7 +358,7 @@ test("values CBOR can't hold are rejected", () => {
   assert.throws(() => sign(new Date()), /can't encode/);
   const cyclic = [];
   cyclic.push(cyclic);
-  assert.throws(() => sign(cyclic), /nested more than/);
+  assert.throws(() => sign(cyclic), /nested at most/);
 });
 
 // --- Interop

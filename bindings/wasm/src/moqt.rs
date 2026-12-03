@@ -5,7 +5,8 @@
 //! `Uint8Array`s.
 
 use common_access_token::{
-    BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation, MoqtScope,
+    cwt_keys, BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation,
+    MoqtScope,
 };
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -109,11 +110,19 @@ pub fn parse_request(value: &JsValue, path: &str) -> Result<MoqtRequest> {
 pub fn parse_labels(value: &JsValue, path: &str) -> Result<MoqtClaimLabels> {
     let mut labels = MoqtClaimLabels::default();
     if let Some(fields) = Fields::optional(value, path, &["moqt", "reval"])? {
-        if let Some(label) = fields.label("moqt")? {
-            labels.moqt = label;
-        }
-        if let Some(label) = fields.label("reval")? {
-            labels.reval = label;
+        for (key, slot) in [("moqt", &mut labels.moqt), ("reval", &mut labels.reval)] {
+            if let Some(label) = fields.label(key)? {
+                // The core reads labels 1-7 as registered claims, so a MoQ
+                // claim there would overwrite one (reval: 4 replaces exp) and
+                // never be found again.
+                if (cwt_keys::ISS..=cwt_keys::CTI).contains(&label) {
+                    return Err(type_error(&format!(
+                        "{}: label {label} is a registered claim",
+                        fields.path(key)
+                    )));
+                }
+                *slot = label;
+            }
         }
     }
     Ok(labels)

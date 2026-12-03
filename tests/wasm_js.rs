@@ -50,7 +50,12 @@ fn exp_and_nbf_use_the_host_clock() {
         .expires_in_secs(3600)
         .sign(HMAC_KEY)
         .unwrap();
-    assert_eq!(valid.expiration(), Some(now + 3600));
+    // expires_in_secs reads the clock again, possibly a second later.
+    let exp = valid.expiration().expect("exp");
+    assert!(
+        (now + 3600..=current_timestamp() + 3600).contains(&exp),
+        "exp {exp} not within an hour of {now}"
+    );
     valid.verify_claims(&options).unwrap();
 
     let expired = TokenBuilder::new()
