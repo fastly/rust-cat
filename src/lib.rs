@@ -172,6 +172,8 @@ mod tests_cose;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_catu;
+#[cfg(test)]
 mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_moqt;

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CATU verification no longer skips parts of the claim it doesn't handle,
+  which accepted URIs the issuer meant to exclude. Per CTA-5007-B 4.6.10:
+  - The values after a regex pattern are now enforced. Each must equal the
+    text its capture group matched (null matches anything), and a claim
+    listing more values than the pattern has groups is rejected. They were
+    ignored before.
+  - A match type other than exact, prefix, suffix, contains, regex, SHA-256
+    and SHA-512/256 rejects the claim. It was ignored before.
+  - A match value of the wrong CBOR type (for example, a byte string for an
+    exact match, or a regex array without a text pattern) rejects the claim.
+    It was ignored before.
+  - A URI component key other than 0-8 rejects the claim. It was ignored
+    before.
+
+  Regex groups are captured with leftmost-first semantics. POSIX EREs, which
+  the spec names, use leftmost-longest, so for alternations like `(a|ab)` the
+  captured text can differ.
+
 ## [0.5.1] - 2026-12-02
 
 ### Security
