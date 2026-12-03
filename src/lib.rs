@@ -150,7 +150,7 @@ pub use cat_claims::{
 };
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
-    cat_keys, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
+    cat_keys, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
     moqt_match_types, netprint_params, renewal_params, renewal_types, replay_values,
     uri_components, FingerprintType,
 };
@@ -184,5 +184,7 @@ mod tests_catv;
 mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_claims_map;
+#[cfg(test)]
+mod tests_cnf;
 #[cfg(test)]
 mod tests_moqt;

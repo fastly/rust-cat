@@ -384,6 +384,26 @@ impl Token {
             }
         }
 
+        // Check proof of possession (RFC 8747, CTA-5007-B 4.8.1). This crate
+        // verifies no confirmation method, so the caller must confirm it has.
+        if let Some(cnf) = self.claims.custom.get(&crate::constants::cwt_keys::CNF) {
+            check_cnf_shape(cnf)?;
+            #[allow(deprecated)]
+            let verified = options.dpop_verified || options.moqt_dpop_verified;
+            if !verified {
+                let message =
+                    "cnf: the token is bound to a key, but no verified proof of possession \
+                     (dpop_verified) was given"
+                        .to_string();
+                return Err(if options.verify_moqt {
+                    // MoQ callers have matched on this variant since 0.5.
+                    Error::MoqtDpopRequired(message)
+                } else {
+                    Error::UnverifiedClaim(message)
+                });
+            }
+        }
+
         // Check CAT-specific claims
         if options.verify_catu {
             self.verify_catu_claim(options)?;
@@ -411,20 +431,14 @@ impl Token {
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
     /// provided request and revalidation capability
     fn verify_moqt_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::{cat_keys, cwt_keys, replay_values};
+        use crate::constants::{cat_keys, replay_values};
 
         let request = options.moqt_request.as_ref().ok_or_else(|| {
             Error::InvalidClaimValue("No MoQ request provided for moqt verification".to_string())
         })?;
 
-        // draft-ietf-moq-c4m-02 §4.1: a token bound to a client key with cnf
-        // must not be accepted without a valid DPoP proof. This library does
-        // not verify proofs, so the caller must confirm it has.
-        if self.claims.custom.contains_key(&cwt_keys::CNF) && !options.moqt_dpop_verified {
-            return Err(Error::MoqtDpopRequired(format!(
-                "token has a cnf claim, so {request} needs a verified DPoP proof"
-            )));
-        }
+        // draft-ietf-moq-c4m-02 §4.1 (a cnf-bound token needs a valid DPoP
+        // proof) is enforced for every token in `verify_claims`.
 
         // draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
         // single-connection use, and such a token must carry cti and exp.
@@ -1433,11 +1447,16 @@ pub struct VerificationOptions {
     pub moqt_revalidation: MoqtRevalidation,
     /// Labels under which the moqt and moqt-reval claims are read
     pub moqt_claim_labels: MoqtClaimLabels,
-    /// Whether the caller has verified the DPoP proof for this MoQ action
-    ///
-    /// This library does not verify DPoP proofs. Under `verify_moqt`, a token
-    /// with a `cnf` claim is rejected unless this is `true`.
+    /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
+    #[deprecated(
+        since = "0.6.0",
+        note = "use `dpop_verified`, which covers every token"
+    )]
     pub moqt_dpop_verified: bool,
+    /// Whether the caller has verified the proof of possession that the
+    /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
+    /// this is `true`: see [`VerificationOptions::dpop_verified`].
+    pub dpop_verified: bool,
 }
 
 impl Default for VerificationOptions {
@@ -1452,6 +1471,7 @@ impl VerificationOptions {
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
+        #[allow(deprecated)]
         Self {
             verify_exp: true,
             require_exp: false,
@@ -1478,6 +1498,7 @@ impl VerificationOptions {
             moqt_revalidation: MoqtRevalidation::Unsupported,
             moqt_claim_labels: MoqtClaimLabels::default(),
             moqt_dpop_verified: false,
+            dpop_verified: false,
         }
     }
 
@@ -1696,16 +1717,37 @@ impl VerificationOptions {
         self
     }
 
-    /// Confirm that the DPoP proof accompanying this MoQ action was verified
+    /// Confirm that the proof of possession the token's `cnf` claim requires
+    /// was verified.
     ///
-    /// Under draft-ietf-moq-c4m-02 §4.1, a relay must not accept a token that
-    /// has a `cnf` claim unless the action comes with a valid DPoP proof. This
-    /// library does not verify DPoP proofs, so it rejects such tokens unless
-    /// the caller sets this. Set it only after you have performed every check
-    /// in §4.3.
-    pub fn moqt_dpop_verified(mut self, verified: bool) -> Self {
-        self.moqt_dpop_verified = verified;
+    /// A token with a `cnf` claim is bound to a key, and is only valid when
+    /// the request proves possession of it. CTA-5007-B 4.8.1 says "A recipient
+    /// MUST reject a "cnf" claim in a CAT that has a "jkt" member that is not
+    /// associated with a verifiable DPoP proof" (RFC 9449), and
+    /// draft-ietf-moq-c4m-02 4.1 requires the same of MoQ relays. This library
+    /// verifies no proof of possession, so `verify_claims` rejects every token
+    /// with a `cnf` claim unless this is set: with `Error::UnverifiedClaim`,
+    /// or `Error::MoqtDpopRequired` under [`VerificationOptions::verify_moqt`].
+    ///
+    /// Set it only after verifying the proof for the confirmation method the
+    /// token names: for `jkt` ([`cnf_methods::JKT`]), a DPoP proof whose
+    /// key's JWK SHA-256 thumbprint equals the `jkt` value, with every check
+    /// RFC 9449 4.3 (and, for MoQ, draft-ietf-moq-c4m-02 4.3) requires. A
+    /// malformed `cnf` is rejected with `Error::InvalidClaimValue` either way.
+    ///
+    /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
+    pub fn dpop_verified(mut self, verified: bool) -> Self {
+        self.dpop_verified = verified;
         self
+    }
+
+    /// Former MoQ-only name of [`VerificationOptions::dpop_verified`]
+    #[deprecated(
+        since = "0.6.0",
+        note = "use `dpop_verified`, which covers every token"
+    )]
+    pub fn moqt_dpop_verified(self, verified: bool) -> Self {
+        self.dpop_verified(verified)
     }
 }
 
@@ -2271,6 +2313,29 @@ fn normalize_percent_encoding(input: &str) -> String {
 /// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
 /// The value must be the unsigned integer 1; another unsigned integer is a
 /// version this crate doesn't support, and any other value is malformed.
+fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
+    use crate::constants::cnf_methods;
+    let CborValue::Map(methods) = cnf else {
+        return Err(Error::InvalidClaimValue(
+            "cnf: expected a map of confirmation methods".to_string(),
+        ));
+    };
+    // RFC 8747 3.1: the claim represents a proof-of-possession key.
+    if methods.is_empty() {
+        return Err(Error::InvalidClaimValue(
+            "cnf: names no confirmation method".to_string(),
+        ));
+    }
+    // CTA-5007-B 4.8.1: jkt is a SHA-256 thumbprint.
+    match methods.get(&cnf_methods::JKT) {
+        None => Ok(()),
+        Some(CborValue::Bytes(jkt)) if jkt.len() == 32 => Ok(()),
+        Some(other) => Err(Error::InvalidClaimValue(format!(
+            "cnf: jkt must be a 32-byte SHA-256 thumbprint, got {other:?}"
+        ))),
+    }
+}
+
 fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     match catv {
         None | Some(CborValue::Integer(1)) => Ok(()),

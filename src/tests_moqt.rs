@@ -1042,11 +1042,11 @@ fn test_moqt_cnf_requires_dpop_confirmation() {
         Err(Error::MoqtDpopRequired(_))
     ));
     assert!(token
-        .verify_claims(&options(request()).moqt_dpop_verified(true))
+        .verify_claims(&options(request()).dpop_verified(true))
         .is_ok());
     // Confirming DPoP does not bypass the scope check
     assert!(matches!(
-        token.verify_claims(&options(track(Publish, &["a"], "t")).moqt_dpop_verified(true)),
+        token.verify_claims(&options(track(Publish, &["a"], "t")).dpop_verified(true)),
         Err(Error::MoqtNotAuthorized(_))
     ));
 }
@@ -1123,7 +1123,7 @@ fn test_moqt_draft02_dpop_example_token() {
         token.verify_claims(&at(live())),
         Err(Error::MoqtDpopRequired(_))
     ));
-    let proven = |request| at(request).moqt_dpop_verified(true);
+    let proven = |request| at(request).dpop_verified(true);
     assert!(token.verify_claims(&proven(live())).is_ok());
     assert!(token
         .verify_claims(&proven(track(
@@ -1727,7 +1727,7 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
         // claim
         assert!(
             matches!(
-                token.verify_claims(&at().moqt_dpop_verified(true)),
+                token.verify_claims(&at().dpop_verified(true)),
                 Err(Error::MoqtNotAuthorized(_))
             ),
             "{id}"
