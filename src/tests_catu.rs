@@ -58,52 +58,62 @@ fn assert_uri_claim_error(result: Result<(), Error>, needle: &str) {
 const URI: &str = "https://example.com/users/alice/42";
 
 #[test]
-fn regex_groups_must_equal_the_listed_values() {
+fn regex_group_values_are_rejected_as_unsupported() {
+    // Group values would have to be compared against POSIX (leftmost-longest)
+    // captures, which aren't implemented, so any text value fails closed, even
+    // one that would match under either semantics.
     let pattern = "^/users/([a-z]+)/([0-9]+)$";
-    assert!(verify(path_regex(pattern, &[Some("alice"), Some("42")]), URI).is_ok());
-    // Fewer values than groups: the rest aren't compared.
-    assert!(verify(path_regex(pattern, &[Some("alice")]), URI).is_ok());
-    // Null matches anything.
-    assert!(verify(path_regex(pattern, &[None, Some("42")]), URI).is_ok());
-    // A group capturing something else rejects, even though the pattern matches.
-    assert_uri_claim_error(verify(path_regex(pattern, &[Some("bob")]), URI), "group 1");
+    for groups in [
+        &[Some("alice"), Some("42")][..],
+        &[Some("alice")],
+        &[None, Some("42")],
+        &[Some("bob")],
+    ] {
+        assert_uri_claim_error(
+            verify(path_regex(pattern, groups), URI),
+            "Unsupported CATU regex group constraint",
+        );
+    }
+    // Review example: leftmost-first captures "a" for /ab where POSIX
+    // captures "ab"; neither value is accepted.
+    for value in ["a", "ab"] {
+        assert_uri_claim_error(
+            verify(
+                path_regex("^/(a|ab)", &[Some(value)]),
+                "https://example.com/ab",
+            ),
+            "Unsupported CATU regex group constraint",
+        );
+    }
+}
+
+#[test]
+fn regex_null_group_values_only_require_the_pattern() {
+    let pattern = "^/users/([a-z]+)/([0-9]+)$";
+    assert!(verify(path_regex(pattern, &[]), URI).is_ok());
+    assert!(verify(path_regex(pattern, &[None]), URI).is_ok());
+    assert!(verify(path_regex(pattern, &[None, None]), URI).is_ok());
     assert_uri_claim_error(
-        verify(path_regex(pattern, &[None, Some("43")]), URI),
-        "group 2",
+        verify(
+            path_regex(pattern, &[None, None]),
+            "https://example.com/users/alice/x",
+        ),
+        "does not match required regex pattern",
     );
+    // A group that didn't participate is fine with a null value.
+    assert!(verify(path_regex("^/users/(?:(admin)|[a-z]+)/", &[None]), URI).is_ok());
+    // Unanchored.
+    assert!(verify(path_regex("/([0-9]+)", &[None]), URI).is_ok());
 }
 
 #[test]
 fn regex_with_more_values_than_groups_is_rejected() {
     // Even trailing nulls: null matches any value, not the absence of a group.
     assert_uri_claim_error(
-        verify(path_regex("^/users/([a-z]+)/", &[Some("alice"), None]), URI),
+        verify(path_regex("^/users/([a-z]+)/", &[None, None]), URI),
         "has 1 groups",
     );
     assert_uri_claim_error(verify(path_regex("^/users/", &[None]), URI), "has 0 groups");
-}
-
-#[test]
-fn regex_group_that_did_not_participate_matches_only_null() {
-    let pattern = "^/users/(?:(admin)|[a-z]+)/";
-    assert!(verify(path_regex(pattern, &[None]), URI).is_ok());
-    assert_uri_claim_error(verify(path_regex(pattern, &[Some("")]), URI), "group 1");
-}
-
-#[test]
-fn regex_compares_groups_of_the_first_match() {
-    // Unanchored: the first match is "alice", not "bob".
-    let uri = "https://example.com/alice/bob";
-    assert!(verify(path_regex("/([a-z]+)", &[Some("alice")]), uri).is_ok());
-    assert!(verify(path_regex("/([a-z]+)", &[Some("bob")]), uri).is_err());
-}
-
-#[test]
-fn regex_alternation_uses_leftmost_first_semantics() {
-    // A documented difference from POSIX EREs, which would capture "ab".
-    let uri = "https://example.com/ab";
-    assert!(verify(path_regex("^/(a|ab)", &[Some("a")]), uri).is_ok());
-    assert!(verify(path_regex("^/(a|ab)", &[Some("ab")]), uri).is_err());
 }
 
 #[test]

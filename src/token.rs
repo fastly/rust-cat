@@ -2093,15 +2093,17 @@ fn unsigned_to_i64(value: u64) -> Result<i64, Error> {
 
 /// Check a CATU regular-expression match (CTA-5007-B 4.6.10).
 ///
-/// The pattern is unanchored and case-sensitive. Each entry in `groups`
-/// corresponds to a capture group, in order: a text string must equal the
-/// text that group captured in the first match, and null matches anything. A
-/// claim listing more entries than the pattern has groups is rejected, even if
-/// the extra entries are null.
+/// The pattern is unanchored and case-sensitive. The entries after it name
+/// capture groups, in order. A null entry matches anything; a claim listing
+/// more entries than the pattern has groups is rejected, even if the extra
+/// entries are null.
 ///
-/// The spec's patterns are POSIX EREs, which pick the leftmost-longest match.
-/// The `regex` crate picks the leftmost-first one, so for patterns whose
-/// alternatives overlap, such as `(a|ab)`, the captured text can differ.
+/// A text entry, which requires its group to have captured exactly that
+/// text, is rejected as unsupported. The spec's patterns are POSIX EREs,
+/// whose captures follow leftmost-longest rules; the `regex` crate captures
+/// leftmost-first, and the two can disagree even when they match the same
+/// text (`(a|ab)(bc|c)` on `abc`). Comparing against the wrong capture could
+/// accept a URI the issuer excluded, so the claim fails closed instead.
 fn verify_regex_match(
     component: &str,
     pattern: &str,
@@ -2110,6 +2112,14 @@ fn verify_regex_match(
 ) -> Result<(), Error> {
     use regex::Regex;
 
+    if let Some(bad) = groups
+        .iter()
+        .find(|g| !matches!(g, CborValue::Null | CborValue::Text(_)))
+    {
+        return Err(Error::InvalidUriClaim(format!(
+            "Malformed CATU regex group value for {component_name}: expected text or null, got {bad:?}"
+        )));
+    }
     let regex = Regex::new(pattern)
         .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
     // captures_len counts the implicit group 0, the whole match.
@@ -2120,28 +2130,17 @@ fn verify_regex_match(
             groups.len()
         )));
     }
-    let Some(captures) = regex.captures(component) else {
+    if let Some(index) = groups.iter().position(|g| matches!(g, CborValue::Text(_))) {
+        return Err(Error::InvalidUriClaim(format!(
+            "Unsupported CATU regex group constraint on group {} for {component_name}: \
+             POSIX capture semantics aren't implemented",
+            index + 1
+        )));
+    }
+    if !regex.is_match(component) {
         return Err(Error::InvalidUriClaim(format!(
             "URI component {component_name} '{component}' does not match required regex pattern '{pattern}'"
         )));
-    };
-    for (index, expected) in groups.iter().enumerate() {
-        let group = index + 1;
-        let captured = captures.get(group).map(|m| m.as_str());
-        match expected {
-            CborValue::Null => {}
-            CborValue::Text(want) if captured == Some(want.as_str()) => {}
-            CborValue::Text(want) => {
-                return Err(Error::InvalidUriClaim(format!(
-                    "URI component {component_name} regex group {group} captured {captured:?}, but the CATU claim requires '{want}'"
-                )))
-            }
-            _ => {
-                return Err(Error::InvalidUriClaim(format!(
-                    "Malformed CATU regex group value for {component_name}: expected text or null"
-                )))
-            }
-        }
     }
     Ok(())
 }
