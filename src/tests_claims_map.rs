@@ -2,7 +2,7 @@
 
 use crate::tests::build_mac0_token_bytes;
 use crate::{
-    cat_keys, header::Algorithm, token::TokenBuilder, CborValue, RegisteredClaims, Token,
+    cat_keys, header::Algorithm, token::TokenBuilder, Audience, CborValue, RegisteredClaims, Token,
     VerificationOptions, VerifyingKey,
 };
 
@@ -87,8 +87,11 @@ fn claims_map_keeps_registered_claims_as_encoded() {
         Some(&CborValue::Map(Default::default()))
     );
     assert_eq!(map.len(), 4);
-    // The typed view differs: one audience field, whole-second exp.
-    assert_eq!(token.audience(), None);
+    // The typed view keeps the array aud, but holds exp as whole seconds.
+    assert_eq!(
+        token.audience(),
+        Some(&crate::Audience::from(vec!["a", "b"]))
+    );
     assert_eq!(token.audiences(), vec!["a", "b"]);
     assert_eq!(token.expiration(), Some(1_900_000_000));
 }
@@ -110,4 +113,76 @@ fn claims_map_follows_modified_claims() {
     let map = token.claims_map().unwrap();
     assert_eq!(map.get(&1), Some(&CborValue::Text("after".into())));
     assert_eq!(map.get(&100), None);
+}
+
+#[test]
+fn modifying_claims_keeps_an_array_aud() {
+    // {3: ["relay-a", "relay-b"], 4: 2000000000}
+    let mut payload = vec![0xa2, 0x03, 0x82, 0x67];
+    payload.extend_from_slice(b"relay-a");
+    payload.push(0x67);
+    payload.extend_from_slice(b"relay-b");
+    payload.extend_from_slice(&[0x04, 0x1a, 0x77, 0x35, 0x94, 0x00]);
+    let mut token = Token::from_bytes(&build_mac0_token_bytes(PROTECTED, &payload, KEY)).unwrap();
+
+    // A renewal-style edit. Before Audience, the array lived outside `Claims`
+    // and re-encoding dropped it, leaving a token with no audience restriction.
+    token.claims.registered.exp = Some(2_000_000_300);
+    let rebuilt = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+    assert_eq!(rebuilt.expiration(), Some(2_000_000_300));
+    assert_eq!(rebuilt.audiences(), vec!["relay-a", "relay-b"]);
+    assert_eq!(
+        rebuilt.claims_map().unwrap().get(&3),
+        Some(&CborValue::Array(vec![
+            CborValue::Text("relay-a".into()),
+            CborValue::Text("relay-b".into())
+        ]))
+    );
+    assert!(matches!(
+        rebuilt.verify_claims(
+            &VerificationOptions::new()
+                .now(1)
+                .expected_audience("someone-else")
+        ),
+        Err(crate::Error::InvalidAudience)
+    ));
+}
+
+#[test]
+fn audiences_can_be_built_in_either_form() {
+    for (claims, form) in [
+        (
+            RegisteredClaims::new().with_audience("a"),
+            CborValue::Text("a".into()),
+        ),
+        (
+            RegisteredClaims::new().with_audiences(["a"]),
+            CborValue::Array(vec![CborValue::Text("a".into())]),
+        ),
+        (
+            RegisteredClaims::new().with_audiences(Vec::<String>::new()),
+            CborValue::Array(vec![]),
+        ),
+    ] {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .registered_claims(claims)
+            .sign(KEY)
+            .unwrap();
+        let decoded = Token::from_bytes(&built.to_bytes().unwrap()).unwrap();
+        assert_eq!(decoded.claims_map().unwrap().get(&3), Some(&form));
+        assert_eq!(decoded.audience(), built.audience());
+    }
+    // An empty array names no audience: present, but matching nothing.
+    let empty = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .registered_claims(RegisteredClaims::new().with_audiences(Vec::<String>::new()))
+        .sign(KEY)
+        .unwrap();
+    assert_eq!(empty.audience(), Some(&Audience::Many(vec![])));
+    assert!(empty.audiences().is_empty());
+    assert!(matches!(
+        empty.verify_claims(&VerificationOptions::new().expected_audience("a")),
+        Err(crate::Error::InvalidAudience)
+    ));
 }

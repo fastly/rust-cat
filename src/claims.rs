@@ -37,6 +37,94 @@ pub mod keys {
 /// Type alias for claims map
 pub type ClaimsMap = BTreeMap<i32, CborValue>;
 
+/// The `aud` (audience) claim: one audience or several
+///
+/// RFC 8392 (via RFC 7519 4.1.3) allows `aud` to be a single text string or
+/// an array of them; a single string is the one-audience case. The variant
+/// records which form the claim uses, so re-encoding a token keeps it.
+///
+/// For matching, use [`Audience::contains`] or [`Audience::iter`], which treat
+/// both forms alike.
+///
+/// # Example
+///
+/// ```
+/// use common_access_token::Audience;
+///
+/// let one = Audience::from("api");
+/// let many = Audience::from(vec!["api", "cdn"]);
+/// assert!(one.contains("api") && many.contains("cdn"));
+/// assert_eq!(many.iter().collect::<Vec<_>>(), ["api", "cdn"]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audience {
+    /// A single audience, encoded as a text string
+    One(String),
+    /// Audiences encoded as an array of text strings (possibly empty, which
+    /// matches no recipient)
+    Many(Vec<String>),
+}
+
+impl Audience {
+    /// Every audience, in order: one for [`Audience::One`], each entry for
+    /// [`Audience::Many`].
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let slice = match self {
+            Audience::One(aud) => std::slice::from_ref(aud),
+            Audience::Many(auds) => auds.as_slice(),
+        };
+        slice.iter().map(String::as_str)
+    }
+
+    /// Whether `audience` is one of the audiences.
+    pub fn contains(&self, audience: &str) -> bool {
+        self.iter().any(|aud| aud == audience)
+    }
+
+    fn to_cbor(&self) -> CborValue {
+        match self {
+            Audience::One(aud) => CborValue::Text(aud.clone()),
+            Audience::Many(auds) => {
+                CborValue::Array(auds.iter().cloned().map(CborValue::Text).collect())
+            }
+        }
+    }
+
+    /// Reads an `aud` value: a text string, or an array of text strings.
+    fn from_cbor(value: &CborValue) -> Option<Self> {
+        match value {
+            CborValue::Text(aud) => Some(Audience::One(aud.clone())),
+            CborValue::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    CborValue::Text(aud) => Some(aud.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(Audience::Many),
+            _ => None,
+        }
+    }
+}
+
+impl From<String> for Audience {
+    fn from(aud: String) -> Self {
+        Audience::One(aud)
+    }
+}
+
+impl From<&str> for Audience {
+    fn from(aud: &str) -> Self {
+        Audience::One(aud.to_string())
+    }
+}
+
+impl<S: Into<String>> From<Vec<S>> for Audience {
+    fn from(auds: Vec<S>) -> Self {
+        Audience::Many(auds.into_iter().map(Into::into).collect())
+    }
+}
+
 /// Standard registered claims as defined in RFC 8392.
 ///
 /// These claims are standardized and have well-defined meanings:
@@ -68,14 +156,20 @@ pub type ClaimsMap = BTreeMap<i32, CborValue>;
 /// assert_eq!(claims.sub, Some("user-123".to_string()));
 /// assert_eq!(claims.exp.unwrap(), now + 3600);
 /// ```
+///
+/// This struct is `#[non_exhaustive]`: build it with [`RegisteredClaims::new`]
+/// and the `with_*` methods (or assign its public fields), so registered
+/// claims can be added without a breaking change.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RegisteredClaims {
     /// Issuer - identifies the principal that issued the token
     pub iss: Option<String>,
     /// Subject - identifies the principal that is the subject of the token
     pub sub: Option<String>,
-    /// Audience - identifies the recipients that the token is intended for
-    pub aud: Option<String>,
+    /// Audience - identifies the recipients that the token is intended for,
+    /// as one audience or several
+    pub aud: Option<Audience>,
     /// Expiration time (seconds since Unix epoch) - token must not be accepted after this time
     pub exp: Option<u64>,
     /// Not before (seconds since Unix epoch) - token must not be accepted before this time
@@ -144,13 +238,34 @@ impl RegisteredClaims {
     /// # Example
     ///
     /// ```
-    /// use common_access_token::RegisteredClaims;
+    /// use common_access_token::{Audience, RegisteredClaims};
     ///
     /// let claims = RegisteredClaims::new().with_audience("https://api.example.com");
-    /// assert_eq!(claims.aud, Some("https://api.example.com".to_string()));
+    /// assert_eq!(claims.aud, Some(Audience::One("https://api.example.com".to_string())));
     /// ```
     pub fn with_audience<S: Into<String>>(mut self, aud: S) -> Self {
-        self.aud = Some(aud.into());
+        self.aud = Some(Audience::One(aud.into()));
+        self
+    }
+
+    /// Sets the audience claim to several audiences, encoded as an array.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use common_access_token::{Audience, RegisteredClaims};
+    ///
+    /// let claims = RegisteredClaims::new().with_audiences(["relay-a", "relay-b"]);
+    /// assert_eq!(claims.aud, Some(Audience::from(vec!["relay-a", "relay-b"])));
+    /// ```
+    pub fn with_audiences<I, S>(mut self, audiences: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.aud = Some(Audience::Many(
+            audiences.into_iter().map(Into::into).collect(),
+        ));
         self
     }
 
@@ -368,7 +483,7 @@ impl RegisteredClaims {
         }
 
         if let Some(aud) = &self.aud {
-            map.insert(keys::AUD, CborValue::Text(aud.clone()));
+            map.insert(keys::AUD, aud.to_cbor());
         }
 
         if let Some(exp) = self.exp {
@@ -412,17 +527,13 @@ impl RegisteredClaims {
             sub: text_claim(map, keys::SUB, "sub")?,
             aud: match map.get(&keys::AUD) {
                 None => None,
-                Some(CborValue::Text(aud)) => Some(aud.clone()),
-                Some(CborValue::Array(_)) => {
-                    audience_list(map)?;
-                    None
-                }
-                Some(_) => {
-                    return Err(invalid(
-                        "aud",
-                        "must be a text string or array of text strings",
-                    ))
-                }
+                Some(value @ CborValue::Array(_)) => Some(
+                    Audience::from_cbor(value)
+                        .ok_or_else(|| invalid("aud", "array must contain only text strings"))?,
+                ),
+                Some(value) => Some(Audience::from_cbor(value).ok_or_else(|| {
+                    invalid("aud", "must be a text string or array of text strings")
+                })?),
             },
             exp: numeric_date(map, keys::EXP, "exp")?,
             nbf: numeric_date(map, keys::NBF, "nbf")?,
@@ -467,9 +578,7 @@ impl RegisteredClaims {
             claims.sub = Some(sub.clone());
         }
 
-        if let Some(CborValue::Text(aud)) = map.get(&keys::AUD) {
-            claims.aud = Some(aud.clone());
-        }
+        claims.aud = map.get(&keys::AUD).and_then(Audience::from_cbor);
 
         // A negative NumericDate is before the epoch, so it clamps to 0
         // (casting would turn exp = -1 into "never expires").
@@ -874,22 +983,6 @@ fn clamp_numeric_date(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// The audiences of an array-valued `aud` claim, or `None` if `aud` is absent
-/// or a single text string.
-pub(crate) fn audience_list(map: &ClaimsMap) -> Result<Option<Vec<String>>, Error> {
-    match map.get(&keys::AUD) {
-        Some(CborValue::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                CborValue::Text(aud) => Ok(aud.clone()),
-                _ => Err(invalid("aud", "array must contain only text strings")),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some),
-        _ => Ok(None),
-    }
-}
-
 #[cfg(test)]
 mod strict_decoding_tests {
     use super::keys;
@@ -992,7 +1085,10 @@ mod strict_decoding_tests {
             ]),
         ))
         .unwrap();
-        assert_eq!(token.audience(), None);
+        assert_eq!(
+            token.audience(),
+            Some(&crate::Audience::from(vec!["relay-a", "relay-b"]))
+        );
         assert_eq!(token.audiences(), vec!["relay-a", "relay-b"]);
 
         let check =
@@ -1097,7 +1193,7 @@ mod strict_decoding_tests {
             .sign(KEY)
             .unwrap();
         for token in [&built, &decode(&built)] {
-            assert_eq!(token.audience(), None);
+            assert_eq!(token.audience(), Some(&crate::Audience::from(vec!["a"])));
             assert_eq!(token.audiences(), vec!["a"]);
             let check =
                 |aud: &str| token.verify_claims(&VerificationOptions::new().expected_audience(aud));
@@ -1118,7 +1214,7 @@ mod strict_decoding_tests {
             .sign(KEY)
             .unwrap();
         for token in [&built, &decode(&built)] {
-            assert_eq!(token.audience(), Some("a"));
+            assert_eq!(token.audience(), Some(&crate::Audience::One("a".into())));
             assert_eq!(token.audiences(), vec!["a"]);
             assert!(matches!(
                 token.verify_claims(&VerificationOptions::new().expected_audience("x")),

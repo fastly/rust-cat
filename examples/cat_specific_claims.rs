@@ -99,7 +99,7 @@ fn print_token_info(token: &common_access_token::Token) {
         println!("Subject: {}", sub);
     }
     if let Some(aud) = &token.claims.registered.aud {
-        println!("Audience: {}", aud);
+        println!("Audience: {}", aud.iter().collect::<Vec<_>>().join(", "));
     }
     if let Some(exp) = token.claims.registered.exp {
         println!("Expires at: {} (unix timestamp)", exp);

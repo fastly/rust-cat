@@ -147,7 +147,7 @@ pub use cat_claims::{
     catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm, catnip,
     catpor, catr, catreplay, cattpk, cattprint, catu, catv,
 };
-pub use claims::{Claims, RegisteredClaims};
+pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
     cat_keys, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
     moqt_match_types, renewal_params, renewal_types, replay_values, tprint_params, uri_components,
