@@ -1450,15 +1450,12 @@ fn test_float_numeric_dates_round_toward_rejection() {
     assert_eq!(claims.iat, Some(0));
 }
 
-// Appendix A.2, A.3, A.4 and A.7 vectors.
-//
-// Deferred to other changes:
-// - cbor_network_identifiers: catnip uses CBOR tag 52, which isn't decoded.
-// - Array-valued aud (cbor_core_claims, invalid_wrong_audience): aud is read
-//   only as a single text string, so audience checks can't run on them.
-// - valid_basic and invalid_not_yet_valid time checks: they are relative to a
-//   fixed reference_time and need an injectable clock.
-// Their MACs and other claims are still checked below.
+// Appendix A.2, A.3, A.4 and A.7 vectors. The A.7 time checks use each
+// vector's reference_time through `VerificationOptions::now`.
+
+/// A.7 reference times
+const A7_REFERENCE_TIME_EARLY: u64 = 1_700_000_000;
+const A7_REFERENCE_TIME: u64 = 1_700_003_600;
 
 /// Re-encode a decoded token's claims from the claim values, not from the
 /// signed bytes cached at decode time
@@ -1497,18 +1494,37 @@ fn test_draft02_cbor_issuer_only() {
 
 #[test]
 fn test_draft02_cbor_core_claims() {
-    // cbor_core_claims (Appendix A.2). aud is an array, which isn't read yet,
-    // so only the other claims are checked and the payload isn't re-encoded.
+    // cbor_core_claims (Appendix A.2). An array aud isn't held in the claim
+    // values, so the payload isn't re-encoded here.
     let token = token_from_payload(&hex(
         "a501781868747470733a2f2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c\
          61792e6578616d706c652e636f6d041a65554280051a6553f100074e746573742d746f6b656e2d303031",
     ));
     assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert_eq!(token.audiences(), vec!["https://relay.example.com"]);
     assert_eq!(token.expiration(), Some(1_700_086_400));
     assert_eq!(token.not_before(), Some(1_700_000_000));
     assert_eq!(
         token.claims.registered.cti.as_deref(),
         Some(b"test-token-001".as_slice())
+    );
+}
+
+#[test]
+fn test_draft02_cbor_network_identifiers() {
+    // cbor_network_identifiers (Appendix A.2): an address, a prefix, an ASN
+    // and an ASN range, the first two as RFC 9164 tagged values
+    use crate::cat_claims::catnip::{self, NetworkIdentifier};
+    let token = decode_cbor_vector("a119013784d83444c0a80164d8348208410a19fc008219fc0019fd00");
+    let ids = catnip::parse(token.get_custom_claim(cat_keys::CATNIP).unwrap()).unwrap();
+    assert_eq!(
+        ids,
+        vec![
+            NetworkIdentifier::Address("192.168.1.100".parse().unwrap()),
+            NetworkIdentifier::Prefix("10.0.0.0".parse().unwrap(), 8),
+            NetworkIdentifier::Asn(64512),
+            NetworkIdentifier::AsnRange(64512, 64768),
+        ]
     );
 }
 
@@ -1809,21 +1825,57 @@ fn test_draft02_validation_vector_macs_verify() {
 }
 
 #[test]
+fn test_draft02_valid_basic() {
+    // valid_basic (Appendix A.7): valid at its reference time for the expected
+    // issuer and audience
+    let options = VerificationOptions::new()
+        .now(A7_REFERENCE_TIME)
+        .expected_issuer("https://auth.example.com")
+        .expected_audience("https://relay.example.com");
+    assert!(decode_draft_vector(VALID_BASIC_HEX)
+        .verify_claims(&options)
+        .is_ok());
+}
+
+#[test]
 fn test_draft02_invalid_expired() {
     // invalid_expired (Appendix A.7): exp 1600000000
     let token = decode_draft_vector(INVALID_EXPIRED_HEX);
     assert!(matches!(
-        token.verify_claims(&VerificationOptions::new()),
+        token.verify_claims(&VerificationOptions::new().now(A7_REFERENCE_TIME_EARLY)),
         Err(Error::Expired)
     ));
 }
 
 #[test]
-fn test_draft02_invalid_wrong_issuer() {
-    // invalid_wrong_issuer (Appendix A.7): iss https://evil.example.com. The
-    // vector's exp is past, so it isn't checked here.
+fn test_draft02_invalid_not_yet_valid() {
+    // invalid_not_yet_valid (Appendix A.7): nbf 1700086400 is after the
+    // reference time
+    let token = decode_draft_vector(INVALID_NOT_YET_VALID_HEX);
+    assert!(matches!(
+        token.verify_claims(&VerificationOptions::new().now(A7_REFERENCE_TIME_EARLY)),
+        Err(Error::NotYetValid)
+    ));
+}
+
+#[test]
+fn test_draft02_invalid_wrong_audience() {
+    // invalid_wrong_audience (Appendix A.7): aud [https://other-relay...]
     let options = VerificationOptions::new()
-        .verify_exp(false)
+        .now(A7_REFERENCE_TIME)
+        .expected_issuer("https://auth.example.com")
+        .expected_audience("https://relay.example.com");
+    assert!(matches!(
+        decode_draft_vector(INVALID_WRONG_AUDIENCE_HEX).verify_claims(&options),
+        Err(Error::InvalidAudience)
+    ));
+}
+
+#[test]
+fn test_draft02_invalid_wrong_issuer() {
+    // invalid_wrong_issuer (Appendix A.7): iss https://evil.example.com
+    let options = VerificationOptions::new()
+        .now(A7_REFERENCE_TIME)
         .expected_issuer("https://auth.example.com");
     assert!(matches!(
         decode_draft_vector(INVALID_WRONG_ISSUER_HEX).verify_claims(&options),
