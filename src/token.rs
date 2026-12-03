@@ -2005,13 +2005,6 @@ fn decode_map(bytes: &[u8]) -> Result<HeaderMap, Error> {
     Ok(map)
 }
 
-/// Header parameters this library processes, and so may be marked critical.
-const UNDERSTOOD_HEADER_PARAMETERS: [i32; 2] = [labels::ALG, labels::KID];
-
-/// Enforce COSE `crit` (RFC 9052 §3.1): it may only appear in the protected
-/// header, must be a non-empty array of labels, and every label it lists must
-/// be one this library understands and present in the protected header.
-/// Unknown or unprotected critical parameters are rejected.
 /// Reject a header parameter label that appears in both the protected and
 /// unprotected headers (RFC 9052 §3). With a `kid` or `alg` in both, two
 /// implementations could pick different values from the same signed token.
@@ -2028,6 +2021,13 @@ fn check_header_labels_unique(header: &Header) -> Result<(), Error> {
     }
 }
 
+/// Header parameters this library processes, and so may be marked critical.
+const UNDERSTOOD_HEADER_PARAMETERS: [i32; 2] = [labels::ALG, labels::KID];
+
+/// Enforce COSE `crit` (RFC 9052 §3.1): it may only appear in the protected
+/// header, must be a non-empty array of labels, and every label it lists must
+/// be one this library understands and present in the protected header.
+/// Unknown or unprotected critical parameters are rejected.
 fn check_critical_headers(header: &Header) -> Result<(), Error> {
     if header.unprotected.contains_key(&labels::CRIT) {
         return Err(Error::UnsupportedCriticalHeader(
