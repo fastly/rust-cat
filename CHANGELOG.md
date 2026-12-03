@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- `cat_keys::GEOHASH` (282), the CTA-5009 geohash claim that CTA-5007-B
+  4.6.16 uses.
 
 ### Fixed
 

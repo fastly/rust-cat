@@ -443,6 +443,7 @@ let token_builder = TokenBuilder::new()
 
 The `cat_keys` module provides constants for all CAT-specific claim keys:
 
+- `GEOHASH` - Geohash (geohash) claim key, defined by CTA-5009
 - `CATREPLAY` - Common Access Token Replay (catreplay) claim key
 - `CATPOR` - Common Access Token Probability of Rejection (catpor) claim key
 - `CATV` - Common Access Token Version (catv) claim key

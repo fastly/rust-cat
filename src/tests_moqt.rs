@@ -1593,7 +1593,7 @@ fn test_draft02_cbor_geographic_claims() {
     let payload = "a419011a6639713879796b19013c8262555362434119013d8183fb4042e32fec56d5d0\
                    fbc05e9ad77318fc50186419013e820a05";
     let token = decode_cbor_vector(payload);
-    assert_eq!(token.get_custom_string(282), Some("9q8yyk"));
+    assert_eq!(token.get_custom_string(cat_keys::GEOHASH), Some("9q8yyk"));
     assert_eq!(
         token.get_custom_claim(cat_keys::CATGEOISO3166),
         Some(&arr(vec![text("US"), text("CA")]))
