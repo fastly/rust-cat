@@ -65,3 +65,30 @@ jobs:
           cargo run --example "$example"
           echo "::endgroup::"
         done
+
+  wasm:
+    # WebAssembly targets: wasm32-wasip1 (WASI hosts such as Fastly Compute)
+    # runs the full suite under wasmtime, and wasm32-unknown-unknown with the
+    # `js` feature runs tests/wasm_js.rs under Node.js. The test runners come
+    # from .cargo/config.toml.
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Add WebAssembly targets
+      run: rustup target add wasm32-wasip1 wasm32-unknown-unknown
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - uses: bytecodealliance/actions/wasmtime/setup@v1
+    - name: Install wasm-bindgen-test-runner
+      # The runner must match the wasm-bindgen crate version exactly, and
+      # Cargo.lock isn't committed, so read the version after resolving.
+      run: |
+        cargo generate-lockfile
+        version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
+        cargo install wasm-bindgen-cli --version "$version" --locked
+    - name: Test wasm32-wasip1
+      run: cargo test --verbose --target wasm32-wasip1
+    - name: Test wasm32-unknown-unknown (Node.js)
+      run: cargo test --verbose --target wasm32-unknown-unknown --features js --test wasm_js

@@ -35,6 +35,24 @@ Add this to your `Cargo.toml`:
 common-access-token = "0.5"
 ```
 
+### WebAssembly
+
+`wasm32-wasip1` (for example Fastly Compute) works with no extra setup.
+
+For browsers and Node.js (`wasm32-unknown-unknown` with wasm-bindgen), enable
+the `js` feature:
+
+```toml
+[dependencies]
+common-access-token = { version = "0.5", features = ["js"] }
+```
+
+It takes randomness (for the PS256 salt) from `crypto.getRandomValues` and the
+current time from `Date.now()`. Node.js 19 or later is needed for
+`crypto.getRandomValues`. Without the feature, the `wasm32-unknown-unknown`
+build fails in `getrandom`. The feature is off by default because wasm-bindgen
+breaks non-JavaScript WASM hosts, and it does nothing on other targets.
+
 ## Usage
 
 ### Creating a token

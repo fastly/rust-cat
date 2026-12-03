@@ -146,6 +146,18 @@ pub fn verify_ps256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Err
 }
 
 /// Get current timestamp in seconds since Unix epoch
+///
+/// On `wasm32-unknown-unknown` with the `js` feature this reads `Date.now()`,
+/// because `SystemTime::now()` panics on that target.
+#[cfg(all(target_family = "wasm", target_os = "unknown", feature = "js"))]
+pub fn current_timestamp() -> u64 {
+    // Date.now() is whole milliseconds as an f64. A negative value (a clock
+    // set before 1970) saturates to 0, as `as` casts do.
+    (js_sys::Date::now() / 1000.0) as u64
+}
+
+/// Get current timestamp in seconds since Unix epoch
+#[cfg(not(all(target_family = "wasm", target_os = "unknown", feature = "js")))]
 pub fn current_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()

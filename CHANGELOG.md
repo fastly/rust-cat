@@ -281,6 +281,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `js` feature for browsers and Node.js on `wasm32-unknown-unknown`. It takes
+  the PS256 salt randomness from `crypto.getRandomValues` (through
+  `getrandom`'s `wasm_js` backend) and the clock from `Date.now()`. The crate
+  didn't build on that target before, and once built, `exp`/`nbf` checks would
+  have panicked in `SystemTime::now()`. The feature has no effect on other
+  targets, including `wasm32-wasip1`.
 - `RegisteredClaims::with_audiences`, which sets an array `aud`.
 - `VerificationOptions::expected_audiences`, which names several audiences a
   recipient answers to.
