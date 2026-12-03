@@ -8,6 +8,11 @@
 //! | byte string          | `Uint8Array` (a Node.js `Buffer` is accepted)      |
 //! | array                | `Array`                                            |
 //! | map (integer keys)   | `Map<number, …>`, or a plain object with integer keys |
+//!
+//! A `Map`'s `number` and `bigint` keys are integer labels. Its `string` keys
+//! are reserved for text keys, which aren't supported yet, so they're
+//! rejected rather than read as labels. A plain object's keys are always
+//! strings, so they're read as integer labels.
 //! | null                 | `null`                                             |
 //! | boolean              | `boolean`                                          |
 //! | tag                  | `{ tag: number \| bigint, value: … }`              |
@@ -214,9 +219,15 @@ fn number_to_cbor(n: f64, path: &str) -> Result<CborValue> {
     }
 }
 
-/// Reads a claim label (an `i32`) from a `Map` key: a number, bigint, or
-/// integer string.
+/// Reads a claim label (an `i32`) from a `Map` key: a number or bigint. A
+/// string key is a text key, which isn't supported yet.
 fn map_key(key: &JsValue, path: &str) -> Result<i32> {
+    if let Some(text) = key.as_string() {
+        return Err(type_error(&format!(
+            "{path}: map key {text:?} is text; text map keys aren't supported yet \
+             (use a number for an integer label)"
+        )));
+    }
     let label = if let Some(n) = key.as_f64() {
         (n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX))
             .then_some(n as i32)
@@ -225,7 +236,7 @@ fn map_key(key: &JsValue, path: &str) -> Result<i32> {
             .ok()
             .and_then(|i| i32::try_from(i).ok())
     } else {
-        key.as_string().as_deref().and_then(parse_label)
+        None
     };
     label.ok_or_else(|| {
         type_error(&format!(

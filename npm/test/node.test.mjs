@@ -235,11 +235,14 @@ test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
   const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
   verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });
   verifyToken(signToken({ alg: "HS256", aud: [] }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true });
-  // Naming an audience and skipping the check contradict each other.
-  throwsCat(
-    () => verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true, audience: "me" }),
-    "InvalidClaimValue",
-  );
+  // Naming an audience and skipping the check contradict each other: a bad
+  // argument, whatever the token.
+  for (const token of [forOther, signToken({ alg: "HS256", exp: 1000 }, HMAC_KEY)]) {
+    assert.throws(
+      () => verifyToken(token, "HS256", HMAC_KEY, { skipAudienceCheck: true, audience: "me" }),
+      (e) => e instanceof TypeError && /skipAudienceCheck and audience/.test(e.message),
+    );
+  }
   // requireAud still requires presence.
   throwsCat(
     () => verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true, requireAud: true }),
@@ -502,7 +505,14 @@ test("values CBOR can't hold are rejected", () => {
   assert.throws(() => sign({ name: "x" }), /isn't an integer claim label/);
   assert.throws(() => sign({ tag: 1 }), /exactly \{ tag, value \}/);
   assert.throws(() => sign(new Map([[1, "a"], [1n, "b"]])), /duplicate map key 1/);
-  assert.throws(() => sign(new Map([["one", 1]])), /isn't an integer claim label/);
+  // String Map keys are reserved for text keys, not read as labels.
+  assert.throws(() => sign(new Map([["one", 1]])), /text map keys aren't supported yet/);
+  assert.throws(() => sign(new Map([["12", 1]])), /text map keys aren't supported yet/);
+  // A plain object's keys are always labels.
+  assert.deepEqual(
+    decodeToken(signToken({ alg: "HS256", claims: new Map([[900, { 12: 1 }]]) }, HMAC_KEY)).claims().get(900),
+    new Map([[12, 1]]),
+  );
   assert.throws(() => sign(new Date()), /can't encode/);
   const cyclic = [];
   cyclic.push(cyclic);

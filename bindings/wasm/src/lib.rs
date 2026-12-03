@@ -54,8 +54,12 @@ export type CborValue =
   | { tag: number | bigint; value: CborValue }
   | { float: number };
 
-/** A map with integer keys. */
-export type CborMap = Map<number, CborValue> | { [label: number]: CborValue };
+/**
+ * A map. `number` (or `bigint`) keys are integer labels, and `string` keys
+ * will be text keys, which aren't supported yet: passing one throws a
+ * `TypeError`. A plain object's keys are always read as integer labels.
+ */
+export type CborMap = Map<number | string, CborValue> | { [label: number]: CborValue };
 
 /** What to put in a token. Times are Unix seconds. */
 export interface TokenSpec {
@@ -176,7 +180,7 @@ export interface VerifyOptions {
    * Accept a token's `aud` without matching it. **Not CTA-5007-B conformant**:
    * it accepts tokens issued for other recipients. Only for deployments that
    * have agreed with their issuers not to enforce `aud`. Can't be combined
-   * with `audience`.
+   * with `audience` (that throws a `TypeError`).
    */
   skipAudienceCheck?: boolean;
   /**
@@ -520,7 +524,7 @@ impl Token {
     /// Every claim exactly as encoded, by label, registered claims included:
     /// an array `aud` stays an array and a float `exp` stays a float. For a
     /// decoded token, this is the claims map that was signed.
-    #[wasm_bindgen(unchecked_return_type = "Map<number, CborValue>")]
+    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
     pub fn payload(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.claims_map().map_err(cat_error)?)
     }
@@ -601,19 +605,19 @@ impl Token {
 
     /// All claims other than registered claims 1-7, by label. See `payload`
     /// for every claim, as encoded.
-    #[wasm_bindgen(unchecked_return_type = "Map<number, CborValue>")]
+    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
     pub fn claims(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.claims.custom)
     }
 
     /// The protected header parameters, by label.
-    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<number, CborValue>")]
+    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
     pub fn protected_header(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.header.protected)
     }
 
     /// The unprotected header parameters, by label. They aren't signed.
-    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<number, CborValue>")]
+    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
     pub fn unprotected_header(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.header.unprotected)
     }
@@ -799,6 +803,13 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(v) = fields.boolean("skipAudienceCheck")? {
         options.skip_audience_check = v;
+    }
+    // A misconfiguration, not a token problem: report it as a bad argument
+    // whatever the token holds.
+    if options.skip_audience_check && !options.expected_audiences.is_empty() {
+        return Err(type_error(
+            "options: skipAudienceCheck and audience can't both be set",
+        ));
     }
     if let Some(v) = fields.boolean("skipCatvCheck")? {
         options.skip_catv_check = v;

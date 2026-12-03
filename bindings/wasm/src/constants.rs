@@ -33,8 +33,14 @@ pub enum ClaimKey {
     Catdpop = 321,
     Catif = 322,
     Catr = 323,
+    /// Provisional: not IANA-assigned. A private-use key until `catnetprint`
+    /// is registered.
     Catnetprint = -66000,
+    /// Provisional: not IANA-assigned. The private-use placeholder from
+    /// draft-ietf-moq-c4m-02's test vectors.
     Moqt = -65537,
+    /// Provisional: not IANA-assigned. The private-use placeholder from
+    /// draft-ietf-moq-c4m-02's test vectors.
     MoqtReval = -65538,
 }
 

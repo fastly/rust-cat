@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CTA-5007-B 4.6.8 requires; `skipCatvCheck` is the non-conformant opt-out.
   `ClaimKey.Catnetprint` (network fingerprint) uses the provisional
   private-use key -66000, and `catnetprintLabel` reads it under another key.
+  Contradictory verify options (`skipAudienceCheck` with `audience`) throw a
+  `TypeError`. Map types are keyed `number | string`; string `Map` keys are
+  reserved for text keys and rejected until those are supported.
   `Token.audience` is the `aud` claim as encoded (a string or an array) and
   `Token.audiences` is every audience in either form. `Token.payload()`
   returns every claim as encoded, and CBOR booleans map to

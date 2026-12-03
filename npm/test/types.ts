@@ -12,6 +12,7 @@ import {
   verifyToken,
   type Algorithm,
   type CatError,
+  type CborMap,
   type CborValue,
   type MoqtScope,
   type MoqtScopeSpec,
@@ -53,7 +54,7 @@ const exp: number | undefined = token.expiration;
 const kid: string | Uint8Array | undefined = token.keyId;
 const tokenAlg: Algorithm | undefined = token.algorithm;
 const claim: CborValue | undefined = token.claim(ClaimKey.Catu);
-const claims: Map<number, CborValue> = token.claims();
+const claims: Map<number | string, CborValue> = token.claims();
 decodeToken(bytes).verifyClaims();
 
 // MoQ
@@ -100,7 +101,7 @@ verifyToken(bytes, "HS256", key, { expectedIssuer: "x" });
 // @ts-expect-error alg is required
 signToken({ iss: "x" }, key);
 signToken({ alg, claims: new Map<number, CborValue>([[900, true]]) }, key);
-const payload: Map<number, CborValue> = token.payload();
+const payload: Map<number | string, CborValue> = token.payload();
 const kidText: string | undefined = token.keyIdText;
 // @ts-expect-error undefined isn't a CBOR claim value
 signToken({ alg, claims: new Map([[900, undefined]]) }, key);
@@ -108,3 +109,7 @@ signToken({ alg, claims: new Map([[900, undefined]]) }, key);
 const badCode: CatError["code"] = "Nope";
 
 export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText };
+
+// Map types are keyed number | string, so text keys can be added later.
+const textKeyed: CborMap = new Map<number | string, CborValue>([[1, "a"]]);
+const objectKeyed: CborMap = { 1: "a" };

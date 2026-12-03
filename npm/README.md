@@ -192,13 +192,16 @@ verifying, or a label to the readers, to use others.
 | float | `number`, or `{ float: n }` to encode an integral value as a float |
 | text / byte string | `string` / `Uint8Array` (a Node.js `Buffer` works) |
 | array | `Array` |
-| map | `Map` with integer keys, or a plain object with integer keys |
+| map | `Map` with `number` keys, or a plain object with integer keys |
 | tag | `{ tag, value }` |
 | null | `null` |
 | boolean | `boolean` |
 
 Decoded maps are always `Map`s, and decoded floats are plain numbers.
-`undefined` isn't supported.
+`undefined` isn't supported. Map types are keyed `number | string`: a
+`number` key is an integer label, and `string` keys are reserved for CBOR text
+keys, which aren't supported yet (a `Map` with a string key throws a
+`TypeError`; it isn't read as a label).
 
 `token.audience` is the `aud` claim as encoded: a string, or an array of
 strings. To match audiences use `token.audiences`, which is every audience in
