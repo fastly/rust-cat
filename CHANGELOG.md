@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipped the check for array-form tokens. For matching, use
   `Token::audiences()` (unchanged: every audience, in either form),
   `Audience::contains`, or `VerificationOptions::expected_audience`.
+- **Breaking:** `verify_claims` rejects a token that has an `aud` claim
+  unless the verifier names an audience it lists. CTA-5007-B 4.6.2 requires
+  every recipient to support `aud` and identify with one of its entries
+  (RFC 8392 3.1.3, RFC 7519 4.1.3). Before, `aud` was compared only when
+  `expected_audience` was set, so a token issued for one recipient was
+  accepted by another that didn't set it. Now a present `aud` with no
+  expected audience fails with the new `Error::UnverifiedClaim`, and an empty
+  `aud` array (which lists no recipient) is always rejected. `require_aud`
+  alone no longer accepts a present `aud`: it still has to match. A token
+  with no `aud` is accepted as before, unless an audience is expected or
+  required.
+- **Breaking:** `VerificationOptions::expected_audience` (the field) is now
+  `expected_audiences: Vec<String>`, for recipients that answer to several
+  names. The `expected_audience(..)` builder method appends to it.
 - **Breaking:** `VerificationOptions` and `RegisteredClaims` are
   `#[non_exhaustive]`, so options and registered claims can be added without
   another breaking change. Construct them with `new()` and the builder
@@ -37,10 +51,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Default::default() }` becomes `VerificationOptions::new().verify_exp(false)`.
 - An array audience no longer needs `custom_cbor(cwt_keys::AUD, ..)`:
   use `RegisteredClaims::with_audiences`.
+- A verifier that checks tokens carrying `aud` without setting
+  `expected_audience` now gets `Error::UnverifiedClaim`. Name the audiences
+  it answers to with `expected_audience(..)` or `expected_audiences([..])`.
+  If it deliberately doesn't enforce `aud` (agreed with its issuers out of
+  band), set `skip_audience_check(true)`, which isn't CTA-5007-B conformant.
+- Reading the field `options.expected_audience` (an `Option<String>`) becomes
+  `options.expected_audiences` (a `Vec<String>`).
 
 ### Added
 
 - `RegisteredClaims::with_audiences`, which sets an array `aud`.
+- `VerificationOptions::expected_audiences`, which names several audiences a
+  recipient answers to.
+- `VerificationOptions::skip_audience_check`, an explicit, non-conformant
+  opt-out for deployments that have agreed not to enforce `aud`. It's off by
+  default, and combining it with an expected audience is rejected as
+  contradictory.
+- `Error::UnverifiedClaim`, for a claim the verifier is required to check but
+  wasn't configured for.
 
 ### Fixed
 

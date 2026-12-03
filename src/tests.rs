@@ -203,16 +203,23 @@ fn test_expected_issuer_and_audience_require_the_claims() {
     let expect_aud = VerificationOptions::new().expected_audience("service");
     assert!(missing(bare.verify_claims(&expect_iss), "iss"));
     assert!(missing(bare.verify_claims(&expect_aud), "aud"));
-    assert!(full.verify_claims(&expect_iss).is_ok());
+    // `full` carries an aud, so every check of it names the recipient
+    let as_service = |options: &VerificationOptions| options.clone().expected_audience("service");
+    assert!(full.verify_claims(&as_service(&expect_iss)).is_ok());
     assert!(full.verify_claims(&expect_aud).is_ok());
 
     // require_iss / require_aud require the claim without an expected value
     let require = VerificationOptions::new().require_iss(true);
     assert!(missing(bare.verify_claims(&require), "iss"));
-    assert!(full.verify_claims(&require).is_ok());
+    assert!(full.verify_claims(&as_service(&require)).is_ok());
     let require = VerificationOptions::new().require_aud(true);
     assert!(missing(bare.verify_claims(&require), "aud"));
-    assert!(full.verify_claims(&require).is_ok());
+    assert!(full.verify_claims(&as_service(&require)).is_ok());
+    // A present aud still has to match: require_aud alone doesn't name one
+    assert!(matches!(
+        full.verify_claims(&require),
+        Err(crate::Error::UnverifiedClaim(_))
+    ));
 
     // With neither, the claims stay optional
     assert!(bare.verify_claims(&VerificationOptions::new()).is_ok());

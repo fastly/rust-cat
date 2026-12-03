@@ -655,7 +655,9 @@ fn test_moqt_absent_claim_is_denied() {
 #[test]
 fn test_moqt_verify_requires_request() {
     let token = signed(TokenBuilder::new());
-    let options = VerificationOptions::new().verify_moqt(true);
+    let options = VerificationOptions::new()
+        .expected_audience("relay.example.com")
+        .verify_moqt(true);
     assert!(matches!(
         token.verify_claims(&options),
         Err(Error::InvalidClaimValue(_))
@@ -1709,8 +1711,11 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
 
         // exp (1700086400) is past, so it isn't checked here
         let at = || {
+            // Only dpop_es256_real_binding carries an aud; this test isn't
+            // about aud, so expect whatever each token names (if anything).
             VerificationOptions::new()
                 .verify_exp(false)
+                .expected_audiences(token.audiences())
                 .verify_moqt(true)
                 .moqt_request(MoqtRequest::session(Setup))
         };
@@ -1876,7 +1881,8 @@ fn test_draft02_invalid_wrong_issuer() {
     // invalid_wrong_issuer (Appendix A.7): iss https://evil.example.com
     let options = VerificationOptions::new()
         .now(A7_REFERENCE_TIME)
-        .expected_issuer("https://auth.example.com");
+        .expected_issuer("https://auth.example.com")
+        .expected_audience("https://relay.example.com");
     assert!(matches!(
         decode_draft_vector(INVALID_WRONG_ISSUER_HEX).verify_claims(&options),
         Err(Error::InvalidIssuer)
