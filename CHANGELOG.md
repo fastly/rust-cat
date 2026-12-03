@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `RegisteredClaims.aud` is an `Option<Audience>`. The new
+  `Audience` enum is `One(String)` for a text `aud` or `Many(Vec<String>)` for
+  an array, which RFC 8392 allows. Before, `aud` was an `Option<String>`, an
+  array `aud` was held outside `Claims`, and modifying a decoded token's
+  claims dropped it on re-encoding (see Fixed). `Audience` has `iter()` and
+  `contains()`, and converts from `&str`, `String` and `Vec`.
+- **Breaking:** `Token::audience()` returns `Option<&Audience>`, the `aud`
+  claim in the form it's encoded. It returned `Option<&str>`, which was `None`
+  for any array, so a caller treating `None` as "no audience restriction"
+  skipped the check for array-form tokens. For matching, use
+  `Token::audiences()` (unchanged: every audience, in either form),
+  `Audience::contains`, or `VerificationOptions::expected_audience`.
+- **Breaking:** `VerificationOptions` and `RegisteredClaims` are
+  `#[non_exhaustive]`, so options and registered claims can be added without
+  another breaking change. Construct them with `new()` and the builder
+  methods; their public fields can still be read and assigned.
+
+#### Migrating from 0.5
+
+- `claims.registered.aud == Some("api".to_string())` becomes
+  `claims.registered.aud == Some(Audience::from("api"))`, or
+  `claims.registered.aud.as_ref().is_some_and(|aud| aud.contains("api"))`.
+- `token.audience() == Some("api")` becomes
+  `token.audiences().contains(&"api")`.
+- A struct literal such as `VerificationOptions { verify_exp: false, ..
+  Default::default() }` becomes `VerificationOptions::new().verify_exp(false)`.
+- An array audience no longer needs `custom_cbor(cwt_keys::AUD, ..)`:
+  use `RegisteredClaims::with_audiences`.
+
+### Added
+
+- `RegisteredClaims::with_audiences`, which sets an array `aud`.
+
+### Fixed
+
+- Modifying a decoded token's claims (for example, extending `exp` to
+  renew it) no longer drops an array-valued `aud`. Before, the re-encoded
+  token had no `aud` at all, so a verifier that didn't set
+  `expected_audience` accepted it for any recipient.
+
 ## [0.5.2] - 2026-12-03
 
 ### Security

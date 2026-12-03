@@ -69,7 +69,7 @@ fn test_token_creation_and_verification() {
     );
     assert_eq!(
         decoded_token.claims.registered.aud,
-        Some("audience".to_string())
+        Some(crate::Audience::One("audience".to_string()))
     );
 
     // Check that custom claims exist
@@ -769,12 +769,11 @@ fn test_unmutated_decoded_token_reuses_original_bytes() {
 // ---------------------------------------------------------------------------
 // Lossy-claim round-trip regression tests.
 //
-// `Claims` cannot represent every spec-valid CWT payload: a registered claim
-// carried with an unexpected CBOR type is dropped by `Claims::from_map`. The
-// canonical case is `aud` (key 3) encoded as a CBOR *array* of audiences, which
-// RFC 8392 / RFC 7519 permit but `RegisteredClaims.aud: Option<String>` cannot
-// hold. A `cti` (key 7) encoded as text is a second, non-conformant-producer
-// trigger.
+// `Claims` cannot represent every CWT payload: a registered claim carried with
+// an unexpected CBOR type is dropped by `Claims::from_map`, for example a `cti`
+// (key 7) encoded as text by a non-conformant producer. (An `aud` (key 3)
+// encoded as an array used to be the canonical case; `Audience::Many` now
+// represents it, and the test below checks it's kept.)
 //
 // These tokens must still verify (their signed payload bytes are preserved
 // byte-faithfully) and round-trip without the dropped claim breaking the
@@ -866,10 +865,9 @@ fn test_duplicate_map_keys_are_rejected() {
 
 #[test]
 fn test_aud_as_array_verifies_and_roundtrips() {
-    // A spec-valid CWT whose `aud` (key 3) is a CBOR array of audiences — a
-    // shape `RegisteredClaims.aud: Option<String>` cannot represent, so the
-    // claim is dropped from the decoded `Claims`. The producer's signed payload
-    // bytes must still be preserved so the token verifies and round-trips.
+    // A spec-valid CWT whose `aud` (key 3) is a CBOR array of audiences. It's
+    // held as `Audience::Many`, and the producer's signed payload bytes are
+    // preserved so the token verifies and round-trips.
     let key = b"testSecret";
 
     // Protected header { 1 (alg): 5 (HS256) }.
@@ -884,10 +882,10 @@ fn test_aud_as_array_verifies_and_roundtrips() {
 
     let token = Token::from_bytes(&token_bytes).expect("decode aud-as-array token");
 
-    // The lossy drop is real and documented: the typed accessor sees no `aud`.
+    // The array form is kept in the typed claims.
     assert_eq!(
-        token.claims.registered.aud, None,
-        "array-valued aud cannot be represented by Option<String> and is dropped"
+        token.claims.registered.aud,
+        Some(crate::Audience::from(vec!["aud-one", "aud-two"]))
     );
 
     // The entries are readable through `Token::audiences`.

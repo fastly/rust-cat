@@ -44,13 +44,11 @@ pub struct Token {
     /// this same baseline; a difference means the public `claims` field was
     /// mutated after decoding. Comparing projection-to-projection (rather than
     /// the current projection to the full original map) makes the check robust
-    /// to claims the `Claims` struct cannot represent losslessly (e.g. an `aud`
-    /// encoded as a CBOR array): both sides drop the same information, so an
-    /// unmutated token still matches and keeps its byte-faithful signed bytes.
+    /// to claims the `Claims` struct cannot represent losslessly (e.g. a
+    /// floating-point `exp`, held as whole seconds): both sides drop the same
+    /// information, so an unmutated token still matches and keeps its
+    /// byte-faithful signed bytes.
     baseline_payload_projection: Option<ClaimsMap>,
-    /// Audiences of an array-valued `aud` claim, as decoded or signed. A single text
-    /// `aud` is held in `claims.registered.aud` instead.
-    audience_list: Option<Vec<String>>,
 }
 
 impl Token {
@@ -63,7 +61,6 @@ impl Token {
             original_payload_bytes: None,
             original_protected_bytes: None,
             baseline_payload_projection: None,
-            audience_list: None,
         }
     }
 
@@ -209,7 +206,6 @@ impl Token {
         // Strict: a registered claim that is present but malformed is an
         // error rather than being dropped, so it can't skip verification.
         let claims = Claims::try_from_map(&claims_map)?;
-        let audience_list = crate::claims::audience_list(&claims_map)?;
         // Baseline projection of the payload as decoded. `claims` came from
         // `Claims::try_from_map(&claims_map)`, so `claims.to_map()` is exactly
         // the round-tripped projection used later to detect mutation.
@@ -234,7 +230,6 @@ impl Token {
             original_payload_bytes: Some(claims_bytes.to_vec()),
             original_protected_bytes: Some(original_protected_bytes),
             baseline_payload_projection: Some(baseline_payload_projection),
-            audience_list,
         })
     }
 
@@ -355,7 +350,7 @@ impl Token {
         // Check audience. An array-valued aud matches if any entry does, so an
         // empty array matches nothing. Expecting an audience also requires the
         // claim, as for the issuer.
-        let aud_present = self.claims.registered.aud.is_some() || self.audience_list.is_some();
+        let aud_present = self.claims.registered.aud.is_some();
         if !aud_present {
             if options.expected_audience.is_some() || options.require_aud {
                 return Err(Error::MissingClaim("aud".to_string()));
@@ -1092,54 +1087,57 @@ impl Token {
         self.claims.registered.sub.as_deref()
     }
 
-    /// Get the audience claim value
+    /// The `aud` claim, in the form it's encoded: one audience or several
+    ///
+    /// To match audiences, use [`Token::audiences`] or
+    /// [`Audience::contains`](crate::Audience::contains), which treat both
+    /// forms alike, or set
+    /// [`VerificationOptions::expected_audience`].
     ///
     /// # Example
     ///
     /// ```
-    /// use common_access_token::{TokenBuilder, Algorithm, RegisteredClaims};
+    /// use common_access_token::{Algorithm, Audience, RegisteredClaims, TokenBuilder};
     ///
     /// let key = b"my-secret-key";
     /// let token = TokenBuilder::new()
     ///     .algorithm(Algorithm::HmacSha256)
-    ///     .registered_claims(RegisteredClaims::new().with_audience("api-service"))
+    ///     .registered_claims(RegisteredClaims::new().with_audiences(["api", "cdn"]))
     ///     .sign(key)
     ///     .unwrap();
     ///
-    /// assert_eq!(token.audience(), Some("api-service"));
+    /// assert_eq!(token.audience(), Some(&Audience::from(vec!["api", "cdn"])));
+    /// assert!(token.audience().unwrap().contains("cdn"));
     /// ```
-    pub fn audience(&self) -> Option<&str> {
-        self.claims.registered.aud.as_deref()
+    pub fn audience(&self) -> Option<&crate::Audience> {
+        self.claims.registered.aud.as_ref()
     }
 
     /// All audiences of the token's `aud` claim
     ///
     /// Returns the single audience of a text `aud`, every entry of an
     /// array-valued `aud`, or an empty list if there is no `aud` claim (or it's
-    /// an empty array). Use this to match audiences; [`Token::audience`]
-    /// returns `None` for any array, even a one-entry one.
-    ///
-    /// To tell which form `aud` was encoded in, including an empty array
-    /// versus no claim, read it from [`Token::claims_map`]:
+    /// an empty array). To tell those apart, or a text `aud` from a one-entry
+    /// array, use [`Token::audience`].
     ///
     /// ```
-    /// use common_access_token::{cwt_keys, Algorithm, CborValue, RegisteredClaims, TokenBuilder};
+    /// use common_access_token::{Algorithm, Audience, RegisteredClaims, TokenBuilder};
     ///
     /// let token = TokenBuilder::new()
     ///     .algorithm(Algorithm::HmacSha256)
     ///     .registered_claims(RegisteredClaims::new().with_audience("api"))
     ///     .sign(b"key-at-least-32-bytes-long-000000")
     ///     .unwrap();
-    /// let map = token.claims_map().unwrap();
-    /// assert!(matches!(map.get(&cwt_keys::AUD), Some(CborValue::Text(_))));
     /// assert_eq!(token.audiences(), vec!["api"]);
+    /// assert!(matches!(token.audience(), Some(Audience::One(_))));
     /// ```
     pub fn audiences(&self) -> Vec<&str> {
-        match (&self.claims.registered.aud, &self.audience_list) {
-            (Some(aud), _) => vec![aud.as_str()],
-            (None, Some(list)) => list.iter().map(String::as_str).collect(),
-            (None, None) => Vec::new(),
-        }
+        self.claims
+            .registered
+            .aud
+            .as_ref()
+            .map(|aud| aud.iter().collect())
+            .unwrap_or_default()
     }
 
     /// Get the expiration timestamp
@@ -1324,7 +1322,12 @@ impl Token {
 /// [`VerificationOptions::new`] and [`Default`] give the same options: `exp`
 /// and `nbf` are checked when present, and every other check is off until
 /// enabled.
+///
+/// This struct is `#[non_exhaustive]`: build it with
+/// [`VerificationOptions::new`] and the builder methods (or assign its public
+/// fields), so options can be added without a breaking change.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct VerificationOptions {
     /// Verify expiration claim
     pub verify_exp: bool,
@@ -1833,7 +1836,6 @@ impl TokenBuilder {
         // fails here instead of being signed.
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
-        let audience_list = crate::claims::audience_list(&map)?;
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();
 
@@ -1846,7 +1848,6 @@ impl TokenBuilder {
             original_payload_bytes: Some(payload_bytes),
             original_protected_bytes: None,
             baseline_payload_projection: Some(baseline_payload_projection),
-            audience_list,
         };
 
         // Compute signature input based on algorithm.

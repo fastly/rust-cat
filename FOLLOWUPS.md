@@ -5,21 +5,6 @@ Deferred findings from the code review of the ES256/PS256 work
 to keep its scope focused; each is safe to defer and can be picked up
 independently.
 
-## Data model (separate PR — breaking)
-
-### Array-valued `aud` is not representable in `RegisteredClaims`
-
-`RegisteredClaims.aud` is `Option<String>`, so an `aud` (CWT key 3) encoded as
-a CBOR array of audiences, which RFC 8392 / RFC 7519 permit, leaves it `None`.
-Such tokens still verify and round-trip byte-faithfully. The entries are
-readable through `Token::audiences()`, and `expected_audience` matches if any
-entry does (see `test_aud_as_array_verifies_and_roundtrips`).
-
-- **Deferred (not done):** representing array audiences in `RegisteredClaims`
-  itself. That requires changing the type of `RegisteredClaims.aud` (and
-  `with_audience` / `audience()`), a breaking public API change.
-- Location: `src/claims.rs` — `RegisteredClaims`.
-
 ## Performance (hot path)
 
 ### Redundant claims-map rebuild in `get_payload_bytes`
