@@ -280,6 +280,31 @@ issuers, out of band, not to enforce `aud` can opt out with
 `skip_audience_check(true)`. That isn't CTA-5007-B conformant: it accepts
 tokens issued for other recipients.
 
+#### Version (`catv`)
+
+`verify_claims` always checks `catv`, before any other claim. CTA-5007-B
+§4.6.8 defines only version 1 and says "A recipient MUST reject a token with an
+unsupported version number":
+
+| Token's `catv` | Result |
+|---|---|
+| absent | accepted (a token without `catv` is version 1) |
+| the unsigned integer `1` | accepted |
+| another unsigned integer, such as `2` | `UnsupportedVersion` |
+| any other value, such as `"1"`, `1.0` or `-1` | `InvalidClaimValue` |
+
+A recipient whose issuers emit a `catv` other than 1 for tokens that otherwise
+follow version 1 can opt out with `skip_catv_check(true)`, which ignores `catv`
+entirely. Like `skip_audience_check`, that isn't CTA-5007-B conformant.
+
+`catv` versions CTA-5007-B itself, so claims defined outside it, such as
+`cattprint` and the MoQ `moqt` claims, don't change it. Tokens that carry them
+still use `catv` 1, or omit it. Such claims extend a token through their own
+claim keys instead. A recipient that doesn't understand a claim ignores it
+(CTA-5007-B 4.3.1.5), so it doesn't enforce the restriction either: send these
+tokens only to recipients that support the claims, and enable their checks
+(`verify_cattprint`, `verify_moqt`) on the recipient.
+
 ### Multiple Token Formats Support
 
 This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:
@@ -400,7 +425,10 @@ let token_builder = TokenBuilder::new()
 
 ### CATV (Common Access Token Version)
 
-The CATV claim specifies the version of the CAT specification.
+The CATV claim specifies the version of the CAT specification. Version 1 is
+the only one defined, and a token without `catv` is version 1, so issuers can
+leave it out. Recipients reject any other version (see
+[Version](#version-catv)).
 
 ```rust
 use common_access_token::{cat_keys, catv, TokenBuilder};
@@ -408,7 +436,7 @@ use common_access_token::{cat_keys, catv, TokenBuilder};
 // Add the CATV claim to the token
 let token_builder = TokenBuilder::new()
     // ... other token configuration ...
-    .custom_int(cat_keys::CATV, 1); // Version 1
+    .custom_cbor(cat_keys::CATV, catv::create()); // Version 1
 ```
 
 ### CAT-specific Claim Keys Reference

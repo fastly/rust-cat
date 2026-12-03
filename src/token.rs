@@ -315,6 +315,12 @@ impl Token {
     pub fn verify_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         let now = options.now.unwrap_or_else(current_timestamp);
 
+        // Check the version first: a token from another version of the spec
+        // may give the other claims different meanings.
+        if !options.skip_catv_check {
+            check_catv(self.claims.custom.get(&crate::constants::cat_keys::CATV))?;
+        }
+
         // Check expiration
         if options.verify_exp {
             if let Some(exp) = self.claims.registered.exp {
@@ -1373,6 +1379,9 @@ pub struct VerificationOptions {
     /// Don't match the `aud` claim against this recipient. **Not CTA-5007-B
     /// conformant**: see [`VerificationOptions::skip_audience_check`].
     pub skip_audience_check: bool,
+    /// Don't check the `catv` claim. **Not CTA-5007-B conformant**: see
+    /// [`VerificationOptions::skip_catv_check`].
+    pub skip_catv_check: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// URI to verify against CATU claim
@@ -1451,6 +1460,7 @@ impl VerificationOptions {
             expected_audiences: Vec::new(),
             require_aud: false,
             skip_audience_check: false,
+            skip_catv_check: false,
             verify_catu: false,
             uri: None,
             verify_catm: false,
@@ -1557,6 +1567,24 @@ impl VerificationOptions {
     /// contradictory.
     pub fn skip_audience_check(mut self, skip: bool) -> Self {
         self.skip_audience_check = skip;
+        self
+    }
+
+    /// Accept a token whatever its `catv` claim holds.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.8 says "A recipient MUST
+    /// reject a token with an unsupported version number", so by default
+    /// `verify_claims` rejects a `catv` other than the unsigned integer 1: a
+    /// different version fails with `Error::UnsupportedVersion`, and a value
+    /// of another type with `Error::InvalidClaimValue`. A token without
+    /// `catv` is version 1 and is accepted either way.
+    ///
+    /// With this set, `catv` is ignored entirely, and the token's other
+    /// claims are still checked as version 1 defines them. Use it only for
+    /// issuers that are known to emit a `catv` other than 1 for tokens that
+    /// otherwise follow version 1.
+    pub fn skip_catv_check(mut self, skip: bool) -> Self {
+        self.skip_catv_check = skip;
         self
     }
 
@@ -2224,6 +2252,21 @@ fn normalize_percent_encoding(input: &str) -> String {
     }
     // Only ASCII triples were replaced, with ASCII, so UTF-8 is preserved.
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+/// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
+/// The value must be the unsigned integer 1; another unsigned integer is a
+/// version this crate doesn't support, and any other value is malformed.
+fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
+    match catv {
+        None | Some(CborValue::Integer(1)) => Ok(()),
+        Some(CborValue::Integer(version)) if *version >= 0 => {
+            Err(Error::UnsupportedVersion(*version as u64))
+        }
+        Some(other) => Err(Error::InvalidClaimValue(format!(
+            "catv: expected the unsigned integer 1, got {other:?}"
+        ))),
+    }
 }
 
 /// Check a CATU regular-expression match (CTA-5007-B 4.6.10).

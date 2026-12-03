@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[non_exhaustive]`, so options and registered claims can be added without
   another breaking change. Construct them with `new()` and the builder
   methods; their public fields can still be read and assigned.
+- `verify_claims` rejects a token whose `catv` claim isn't the unsigned
+  integer 1, before checking any other claim. CTA-5007-B 4.6.8 defines only
+  version 1 and requires recipients to reject a token with an unsupported
+  version. Before, `catv` was never checked, so a token from another version
+  of the spec, whose claims may mean something else, was accepted. Another
+  unsigned integer fails with the new `Error::UnsupportedVersion`, and any
+  other value (text `"1"`, a float, a negative number, a tagged value) with
+  `Error::InvalidClaimValue`. A token without `catv` is version 1, and is
+  accepted as before.
+- `catv::with_version` is deprecated: recipients reject any version but 1.
+  Use `catv::create()`, or leave `catv` out.
 
 #### Migrating from 0.5
 
@@ -58,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   band), set `skip_audience_check(true)`, which isn't CTA-5007-B conformant.
 - Reading the field `options.expected_audience` (an `Option<String>`) becomes
   `options.expected_audiences` (a `Vec<String>`).
+- A verifier whose issuers emit a `catv` other than 1 now gets
+  `Error::UnsupportedVersion` or `Error::InvalidClaimValue`. Have the issuers
+  emit `catv` 1 or leave it out. Until they do, `skip_catv_check(true)`
+  ignores `catv`, which isn't CTA-5007-B conformant.
 
 ### Added
 
@@ -70,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contradictory.
 - `Error::UnverifiedClaim`, for a claim the verifier is required to check but
   wasn't configured for.
+- `VerificationOptions::skip_catv_check`, an explicit, non-conformant
+  opt-out that ignores `catv`. It's off by default.
+- `Error::UnsupportedVersion`, for a `catv` naming a version other than 1.
 
 ### Fixed
 

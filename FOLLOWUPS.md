@@ -94,6 +94,12 @@ vectors encode them as 0, which deliberately fails to parse.
   of at least 4. A `moqt` claim with an unknown map key makes only its own
   claim set unacceptable, not the whole token. Reject `moqt-reval` inside
   composite claims; the draft makes such tokens not well-formed.
+- **`catv` inside a composite claim:** CTA-5007-B 4.6.8 says `catv` "may only
+  be conveyed in a base claim, never in a claim that contains other claims".
+  `verify_claims` checks only the top-level `catv` today, since no composite
+  claims are parsed. When they are, reject a nested `catv` as not well-formed,
+  whatever its value, even with `skip_catv_check` set: that flag covers
+  issuers emitting another version at the top level, not malformed nesting.
 
 ### DPoP proof verification
 
