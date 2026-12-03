@@ -21,7 +21,11 @@ hmac-sha256 = "1.1.14"
 thiserror = "2"
 ct-codecs = "1.1.7"
 url = "2.5.8"
-regex = "1.13.1"
+# CATU regex matching. regex-lite rather than regex: about half the WebAssembly
+# size. CATU patterns are POSIX EREs (CTA-5007-B 4.6.10) matched against
+# normalized RFC 3986 URI components, which are ASCII, so regex's Unicode
+# tables buy nothing. It keeps the linear-time guarantee and size limits.
+regex-lite = "0.1.9"
 # ES256 (ECDSA P-256 + SHA-256, COSE alg -7)
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 # Version floor only (not used directly): crypto-bigint < 0.7.6 has

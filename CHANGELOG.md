@@ -99,6 +99,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netprint_params`, `VerificationOptions::verify_cattprint` (field and
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
+- CATU regular-expression matching uses `regex-lite` instead of `regex`, which
+  roughly halves the WebAssembly build (515 to 261 KiB gzipped) and shrinks
+  native builds too. Patterns are limited to POSIX ERE syntax, as CTA-5007-B
+  specifies (see the CATU regex entry above), so the Unicode features
+  `regex-lite` lacks (`\p{…}` classes, Unicode case folding) were already
+  rejected, and CATU matches run on normalized URI components, which are
+  ASCII. The linear-time guarantee and the compiled-size limit are unchanged.
 
 - CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
   RFC 9110 9.1) require. Before, both sides were uppercased, so a claim

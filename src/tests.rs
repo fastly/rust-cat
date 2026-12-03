@@ -634,6 +634,40 @@ fn test_complex_uri_match() {
     assert!(token.verify_claims(&options_invalid).is_err());
 }
 
+/// Verifies `uri` against a token whose CATU claim regex-matches the path.
+fn catu_path_regex_accepts(pattern: &str, uri: &str) -> Result<(), crate::Error> {
+    let mut components = BTreeMap::new();
+    components.insert(uri_components::PATH, catu::regex_match(pattern, vec![]));
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(cat_keys::CATU, catu::create(components))
+        .sign(b"test-key-for-hmac-sha256-algorithm")
+        .expect("sign");
+    token.verify_claims(&VerificationOptions::new().verify_catu(true).uri(uri))
+}
+
+#[test]
+fn test_catu_regex_engine_behavior() {
+    // POSIX bracket classes (CTA-5007-B uses POSIX EREs) work.
+    assert!(
+        catu_path_regex_accepts("^/[[:alpha:]]+/[[:digit:]]+$", "https://a.example/abc/123")
+            .is_ok()
+    );
+    // Unanchored, and case-sensitive.
+    assert!(catu_path_regex_accepts("seg", "https://a.example/x/seg/y").is_ok());
+    assert!(catu_path_regex_accepts("SEG", "https://a.example/x/seg/y").is_err());
+    // Unicode property classes aren't part of POSIX ERE: the syntax check
+    // rejects them before the engine (which doesn't support them either)
+    // sees the pattern, so the claim is rejected rather than matched.
+    assert!(matches!(
+        catu_path_regex_accepts(r"\p{L}", "https://a.example/abc"),
+        Err(crate::Error::InvalidUriClaim(msg)) if msg.starts_with("Unsupported CATU regex syntax")
+    ));
+    // Components are percent-encoded ASCII, so a pattern written against
+    // decoded text matches the encoded form only.
+    assert!(catu_path_regex_accepts("^/%C3%BC$", "https://a.example/\u{fc}").is_ok());
+}
+
 #[test]
 fn test_mac0_token_verification_with_original_bytes() {
     // Test token from the issue - this is a COSE_Mac0 token with tags 61 and 17
