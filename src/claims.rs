@@ -399,7 +399,7 @@ impl RegisteredClaims {
     /// - `iss` and `sub` must be text strings.
     /// - `aud` must be a text string, or an array of text strings (exposed by
     ///   [`Token::audiences`](crate::Token::audiences); `aud` here is then `None`).
-    /// - `exp`, `nbf`, and `iat` must be integer NumericDates. A negative value
+    /// - `exp`, `nbf`, and `iat` must be NumericDates (integers or floats). A negative value
     ///   (before the epoch, which CTA-5007-B §4.5 allows) clamps to 0: an
     ///   `exp` that has passed, or an `nbf` that has been reached.
     /// - `cti` must be a byte string.
@@ -473,16 +473,24 @@ impl RegisteredClaims {
 
         // A negative NumericDate is before the epoch, so it clamps to 0
         // (casting would turn exp = -1 into "never expires").
-        if let Some(CborValue::Integer(exp)) = map.get(&keys::EXP) {
-            claims.exp = Some(clamp_numeric_date(*exp));
+        match map.get(&keys::EXP) {
+            Some(CborValue::Integer(exp)) => claims.exp = Some(clamp_numeric_date(*exp)),
+            Some(CborValue::Float(exp)) => claims.exp = Some(float_numeric_date(*exp, false, 0)),
+            _ => {}
         }
 
-        if let Some(CborValue::Integer(nbf)) = map.get(&keys::NBF) {
-            claims.nbf = Some(clamp_numeric_date(*nbf));
+        match map.get(&keys::NBF) {
+            Some(CborValue::Integer(nbf)) => claims.nbf = Some(clamp_numeric_date(*nbf)),
+            Some(CborValue::Float(nbf)) => {
+                claims.nbf = Some(float_numeric_date(*nbf, true, u64::MAX))
+            }
+            _ => {}
         }
 
-        if let Some(CborValue::Integer(iat)) = map.get(&keys::IAT) {
-            claims.iat = Some(clamp_numeric_date(*iat));
+        match map.get(&keys::IAT) {
+            Some(CborValue::Integer(iat)) => claims.iat = Some(clamp_numeric_date(*iat)),
+            Some(CborValue::Float(iat)) => claims.iat = Some(float_numeric_date(*iat, false, 0)),
+            _ => {}
         }
 
         if let Some(CborValue::Bytes(cti)) = map.get(&keys::CTI) {
@@ -491,6 +499,27 @@ impl RegisteredClaims {
 
         claims
     }
+}
+
+/// Convert a floating-point NumericDate, which CTA-5007-B §4.5 allows, to
+/// whole seconds. `round_up` rounds toward rejection: down for `exp` (expires
+/// no later than stated), up for `nbf` (valid no earlier than stated).
+/// Out-of-range values saturate, so a negative one becomes 0.
+///
+/// NaN, ±Infinity and negative zero are not valid NumericDates (CTA-5007-B
+/// §4.5). They map to `invalid`, which callers pick so the check fails.
+/// Without this, an `exp` of +Infinity would never expire, and an `nbf` of
+/// -Infinity would always be valid.
+fn float_numeric_date(value: f64, round_up: bool, invalid: u64) -> u64 {
+    if !value.is_finite() || (value == 0.0 && value.is_sign_negative()) {
+        return invalid;
+    }
+    let rounded = if round_up {
+        value.ceil()
+    } else {
+        value.floor()
+    };
+    rounded as u64
 }
 
 /// Claims for a Common Access Token.
@@ -814,12 +843,18 @@ fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, E
     }
 }
 
-/// A NumericDate (RFC 8392 §2): seconds since the Unix epoch.
+/// A NumericDate (RFC 8392 §2): seconds since the Unix epoch. CTA-5007-B
+/// allows integers and floats; floats round toward rejection (`nbf` up, `exp`
+/// and `iat` down), and NaN or negative zero is invalid (CTA-5007-B §4.5).
 fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Error> {
     match map.get(&key) {
         None => Ok(None),
         Some(CborValue::Integer(i)) => Ok(Some(clamp_numeric_date(*i))),
-        Some(_) => Err(invalid(name, "must be an integer NumericDate")),
+        Some(CborValue::Float(f)) if !f.is_finite() || (*f == 0.0 && f.is_sign_negative()) => {
+            Err(invalid(name, "must not be NaN, infinite or negative zero"))
+        }
+        Some(CborValue::Float(f)) => Ok(Some(float_numeric_date(*f, key == keys::NBF, 0))),
+        Some(_) => Err(invalid(name, "must be a NumericDate")),
     }
 }
 

@@ -310,9 +310,9 @@ impl KeyId {
 /// ```
 ///
 /// This enum is marked `#[non_exhaustive]`: new CBOR value kinds can be added
-/// without a breaking change, so downstream `match` expressions must include a
-/// wildcard arm.
-#[derive(Debug, Clone, PartialEq)]
+/// without it being a breaking change, so downstream `match` expressions must
+/// include a wildcard arm.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum CborValue {
     /// Integer value (signed 64-bit integer)
@@ -327,11 +327,37 @@ pub enum CborValue {
     Array(Vec<CborValue>),
     /// Null value
     Null,
+    /// Floating-point value (decoded from half, single, or double precision)
+    ///
+    /// Encoded using the shortest of half, single, or double precision that
+    /// represents the value exactly, as deterministic CBOR requires.
+    Float(f64),
     /// Tagged value (CBOR major type 6): a tag number and the value it wraps
     ///
     /// Tags can appear anywhere in a claim value. For example, `catnip`
     /// encodes IP addresses with the RFC 9164 tags 52 (IPv4) and 54 (IPv6).
     Tag(u64, Box<CborValue>),
+}
+
+// Floats compare by bit pattern, not IEEE equality. Decoded tokens are
+// checked for mutation by comparing their claims and protected header with
+// the values decoded from the signed bytes. Under IEEE rules a NaN never
+// equals itself, so an untouched token carrying a NaN looked modified and was
+// re-encoded, which broke its signature.
+impl PartialEq for CborValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Map(a), Self::Map(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => a == b,
+            (Self::Null, Self::Null) => true,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Tag(a, x), Self::Tag(b, y)) => a == b && x == y,
+            _ => false,
+        }
+    }
 }
 
 /// Type alias for header maps
