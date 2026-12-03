@@ -341,26 +341,28 @@ impl Token {
             }
         }
 
-        // Check issuer
-        if let Some(expected_iss) = &options.expected_issuer {
-            if let Some(iss) = &self.claims.registered.iss {
-                if iss != expected_iss {
-                    return Err(Error::InvalidIssuer);
-                }
-            } else if options.require_iss {
+        // Check issuer. Expecting an issuer also requires the claim: a token
+        // without `iss` must not pass an issuer check.
+        match (&self.claims.registered.iss, &options.expected_issuer) {
+            (Some(iss), Some(expected_iss)) if iss != expected_iss => {
+                return Err(Error::InvalidIssuer);
+            }
+            (None, expected) if expected.is_some() || options.require_iss => {
                 return Err(Error::MissingClaim("iss".to_string()));
             }
+            _ => {}
         }
 
         // Check audience. An array-valued aud matches if any entry does, so an
-        // empty array matches nothing.
-        if let Some(expected_aud) = &options.expected_audience {
-            let present = self.claims.registered.aud.is_some() || self.audience_list.is_some();
-            if !present {
-                if options.require_aud {
-                    return Err(Error::MissingClaim("aud".to_string()));
-                }
-            } else if !self.audiences().contains(&expected_aud.as_str()) {
+        // empty array matches nothing. Expecting an audience also requires the
+        // claim, as for the issuer.
+        let aud_present = self.claims.registered.aud.is_some() || self.audience_list.is_some();
+        if !aud_present {
+            if options.expected_audience.is_some() || options.require_aud {
+                return Err(Error::MissingClaim("aud".to_string()));
+            }
+        } else if let Some(expected_aud) = &options.expected_audience {
+            if !self.audiences().contains(&expected_aud.as_str()) {
                 return Err(Error::InvalidAudience);
             }
         }
@@ -1361,13 +1363,17 @@ pub struct VerificationOptions {
     /// Current time (Unix seconds) for the exp and nbf checks; `None` uses the
     /// system clock
     pub now: Option<u64>,
-    /// Expected issuer
+    /// Expected issuer. A token without an `iss` claim fails with
+    /// `Error::MissingClaim`, and one with a different issuer with
+    /// `Error::InvalidIssuer`.
     pub expected_issuer: Option<String>,
-    /// Require issuer claim
+    /// Require an `iss` claim, whether or not `expected_issuer` is set
     pub require_iss: bool,
-    /// Expected audience
+    /// Expected audience. A token without an `aud` claim fails with
+    /// `Error::MissingClaim`, and one whose `aud` doesn't include it with
+    /// `Error::InvalidAudience`.
     pub expected_audience: Option<String>,
-    /// Require audience claim
+    /// Require an `aud` claim, whether or not `expected_audience` is set
     pub require_aud: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
@@ -1490,25 +1496,25 @@ impl VerificationOptions {
         self
     }
 
-    /// Set expected issuer
+    /// Set the expected issuer. Tokens without an `iss` claim are rejected.
     pub fn expected_issuer<S: Into<String>>(mut self, issuer: S) -> Self {
         self.expected_issuer = Some(issuer.into());
         self
     }
 
-    /// Set whether to require issuer
+    /// Set whether to require an `iss` claim, even without an expected issuer
     pub fn require_iss(mut self, require: bool) -> Self {
         self.require_iss = require;
         self
     }
 
-    /// Set expected audience
+    /// Set the expected audience. Tokens without an `aud` claim are rejected.
     pub fn expected_audience<S: Into<String>>(mut self, audience: S) -> Self {
         self.expected_audience = Some(audience.into());
         self
     }
 
-    /// Set whether to require audience
+    /// Set whether to require an `aud` claim, even without an expected audience
     pub fn require_aud(mut self, require: bool) -> Self {
         self.require_aud = require;
         self
