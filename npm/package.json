@@ -1,0 +1,42 @@
+{
+  "name": "@fastly/common-access-token",
+  "version": "0.1.0",
+  "description": "Common Access Token (CAT) creation and verification for JavaScript and TypeScript, in browsers and Node.js. WebAssembly build of the common-access-token Rust crate.",
+  "license": "MIT",
+  "author": "Fastly Inc.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fastly/rust-cat.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/fastly/rust-cat/tree/main/npm#readme",
+  "keywords": ["cat", "cwt", "cose", "cbor", "authorization", "token", "wasm"],
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "node": "./dist/node.cjs",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/node.cjs",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md", "CHANGELOG.md", "LICENSE"],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:dev": "node scripts/build.mjs --dev",
+    "test": "npm run test:node && npm run test:types && npm run test:browser",
+    "test:node": "node --test test/node.test.mjs",
+    "test:types": "tsc -p test/tsconfig.json",
+    "test:browser": "node --test test/browser.test.mjs"
+  },
+  "devDependencies": {
+    "binaryen": "132.0.0",
+    "playwright": "1.65.1",
+    "typescript": "7.0.2"
+  }
+}

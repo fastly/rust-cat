@@ -1,0 +1,20 @@
+[package]
+name = "common-access-token-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly bindings for common-access-token, published to npm as @fastly/common-access-token."
+authors = ["Fastly Inc."]
+license = "MIT"
+repository = "https://github.com/fastly/rust-cat"
+rust-version = "1.88.0"
+# Ships on npm (see npm/), not crates.io.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+common-access-token = { path = "../..", features = ["js"] }
+ct-codecs = "1.1.7"
+js-sys = "0.3"
+wasm-bindgen = "0.2"

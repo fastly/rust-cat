@@ -53,6 +53,12 @@ current time from `Date.now()`. Node.js 19 or later is needed for
 build fails in `getrandom`. The feature is off by default because wasm-bindgen
 breaks non-JavaScript WASM hosts, and it does nothing on other targets.
 
+### JavaScript and TypeScript
+
+[`npm/`](npm/) packages this crate for JavaScript and TypeScript, in browsers
+and Node.js, as `@fastly/common-access-token`. Its bindings are in
+[`bindings/wasm/`](bindings/wasm/). See [npm/README.md](npm/README.md).
+
 ## Usage
 
 ### Creating a token

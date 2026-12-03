@@ -287,6 +287,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   didn't build on that target before, and once built, `exp`/`nbf` checks would
   have panicked in `SystemTime::now()`. The feature has no effect on other
   targets, including `wasm32-wasip1`.
+- JavaScript and TypeScript bindings (`bindings/wasm/`, not published to
+  crates.io) and an npm package, `@fastly/common-access-token` (`npm/`), for
+  browsers and Node.js 22+. The npm package has its own versioning, starting at
+  0.1.0, and isn't published yet.
 - `RegisteredClaims::with_audiences`, which sets an array `aud`.
 - `VerificationOptions::expected_audiences`, which names several audiences a
   recipient answers to.

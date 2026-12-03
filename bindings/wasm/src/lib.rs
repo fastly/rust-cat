@@ -1,0 +1,730 @@
+//! JavaScript/TypeScript bindings for [`common_access_token`], built with
+//! wasm-bindgen and published to npm as `@fastly/common-access-token` (see
+//! `npm/` at the repository root).
+//!
+//! The API is shaped for JavaScript rather than mirroring the Rust builders:
+//! tokens are signed from one options object, `verifyToken` checks the
+//! signature and the claims in one call, and claim values use native JS types
+//! (see [`cbor`]). Every options object rejects unknown keys, so a misspelled
+//! check (`expectedIssur`) fails loudly instead of being skipped.
+
+mod cbor;
+mod constants;
+mod error;
+
+use common_access_token as cat;
+use common_access_token::{
+    cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    VerificationOptions, VerifyingKey,
+};
+use js_sys::{Array, Map, Object, Uint8Array};
+use wasm_bindgen::prelude::*;
+
+use crate::cbor::{get, safe_uint};
+use crate::error::{cat_error, type_error, Result};
+
+pub use crate::constants::*;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_TYPES: &'static str = r#"
+/** A COSE algorithm: HMAC-SHA256 (MAC), ECDSA P-256 or RSASSA-PSS (signatures). */
+export type Algorithm = "HS256" | "ES256" | "PS256";
+
+/**
+ * A CBOR claim value.
+ *
+ * - integers are `number`, or `bigint` beyond ±(2^53 - 1)
+ * - floats are `number`; wrap an integral value as `{ float: 2 }` to encode it as a float
+ * - maps have integer keys: a `Map`, or a plain object such as `{ [UriComponent.Host]: ... }`
+ * - tags are `{ tag, value }`
+ *
+ * Decoded maps are always `Map`s.
+ */
+export type CborValue =
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | null
+  | CborValue[]
+  | CborMap
+  | { tag: number | bigint; value: CborValue }
+  | { float: number };
+
+/** A map with integer keys. */
+export type CborMap = Map<number, CborValue> | { [label: number]: CborValue };
+
+/** What to put in a token. Times are Unix seconds. */
+export interface TokenSpec {
+  alg: Algorithm;
+  /** Key ID in the protected (signed) header. */
+  kid?: string | Uint8Array;
+  /** Key ID in the unprotected header. */
+  unprotectedKid?: string | Uint8Array;
+  iss?: string;
+  sub?: string;
+  /** One audience, or several (encoded as a CBOR array). */
+  aud?: string | string[];
+  exp?: number;
+  /** Seconds from now until expiry; sets `exp`. Can't be combined with `exp`. */
+  expiresIn?: number;
+  nbf?: number;
+  iat?: number;
+  cti?: Uint8Array;
+  /**
+   * Other claims, by integer label (see `ClaimKey`). Registered claims 1-7
+   * go in the fields above instead.
+   */
+  claims?: CborMap;
+}
+
+/**
+ * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
+ * are checked when present. Each CAT check runs when you pass what it checks
+ * against: `uri` for catu, `method` for catm, `tokenSeenBefore` for
+ * catreplay and `fingerprint` for catnetprint. A token is not rejected for
+ * carrying a CAT claim whose check you didn't ask for.
+ */
+export interface VerifyOptions {
+  /** Current time in Unix seconds. Defaults to `Date.now()`. */
+  now?: number;
+  /** Check `exp` when present (default true). */
+  verifyExp?: boolean;
+  /** Reject tokens without `exp` (default false). */
+  requireExp?: boolean;
+  /** Check `nbf` when present (default true). */
+  verifyNbf?: boolean;
+  /** Expected `iss`. Tokens without `iss` pass unless `requireIss` is set. */
+  issuer?: string;
+  requireIss?: boolean;
+  /** Expected `aud`, matching any entry of an array audience. */
+  audience?: string;
+  requireAud?: boolean;
+  /** Request URI to check the catu claim against. */
+  uri?: string;
+  /** HTTP method to check the catm claim against. */
+  method?: string;
+  /** Whether this token was seen before, for the catreplay claim. */
+  tokenSeenBefore?: boolean;
+  /** Network fingerprint to check the catnetprint claim against. */
+  fingerprint?: { type: FingerprintType; value: string };
+}
+
+/** `CatError.code` values: the Rust `Error` variant names. */
+export type CatErrorCode =
+  | "CborEncode"
+  | "CborDecode"
+  | "InvalidFormat"
+  | "InvalidAlgorithm"
+  | "UnsupportedCriticalHeader"
+  | "InvalidKey"
+  | "SignatureVerification"
+  | "MissingClaim"
+  | "Expired"
+  | "NotYetValid"
+  | "InvalidIssuer"
+  | "InvalidAudience"
+  | "InvalidClaimValue"
+  | "InvalidRegisteredClaim"
+  | "InvalidUriClaim"
+  | "InvalidMethodClaim"
+  | "InvalidRenewalClaim"
+  | "ReplayViolation"
+  | "InvalidNetworkFingerprintClaim"
+  | "InvalidMoqtClaim"
+  | "MoqtNotAuthorized"
+  | "MoqtRevalidationUnsupported"
+  | "MoqtDpopRequired"
+  | "Other";
+
+/**
+ * Thrown for a token that fails to decode, sign or verify. Bad arguments
+ * throw a plain `TypeError` instead.
+ */
+export interface CatError extends Error {
+  name: "CatError";
+  code: CatErrorCode;
+}
+"#;
+
+// ---------------------------------------------------------------------------
+// Functions
+// ---------------------------------------------------------------------------
+
+/// Signs a token and returns its CBOR bytes.
+///
+/// `key` is the raw HMAC secret (at least 32 bytes) for HS256, or a PKCS#8 DER
+/// private key for ES256 and PS256 (see `pemToDer`).
+#[wasm_bindgen(js_name = signToken)]
+pub fn sign_token(
+    #[wasm_bindgen(unchecked_param_type = "TokenSpec")] spec: JsValue,
+    key: &[u8],
+) -> Result<Vec<u8>> {
+    let spec = Fields::required(
+        &spec,
+        "spec",
+        &[
+            "alg",
+            "kid",
+            "unprotectedKid",
+            "iss",
+            "sub",
+            "aud",
+            "exp",
+            "expiresIn",
+            "nbf",
+            "iat",
+            "cti",
+            "claims",
+        ],
+    )?;
+
+    let alg = parse_algorithm(&spec.get("alg")?, "spec.alg")?;
+    let mut builder = TokenBuilder::new().algorithm(alg.algorithm());
+    if let Some(kid) = spec.key_id("kid")? {
+        builder = builder.protected_key_id(kid);
+    }
+    if let Some(kid) = spec.key_id("unprotectedKid")? {
+        builder = builder.unprotected_key_id(kid);
+    }
+
+    let mut registered = RegisteredClaims::new();
+    registered.iss = spec.string("iss")?;
+    registered.sub = spec.string("sub")?;
+    registered.nbf = spec.uint("nbf")?;
+    registered.iat = spec.uint("iat")?;
+    registered.cti = spec.bytes("cti")?;
+    registered.exp = match (spec.uint("exp")?, spec.uint("expiresIn")?) {
+        (Some(_), Some(_)) => {
+            return Err(type_error("spec: set exp or expiresIn, not both"));
+        }
+        (exp, None) => exp,
+        (None, Some(secs)) => Some(
+            cat::current_timestamp()
+                .checked_add(secs)
+                .ok_or_else(|| type_error("spec.expiresIn: too large"))?,
+        ),
+    };
+    registered.aud = parse_audience(&spec.get("aud")?)?;
+    builder = builder.registered_claims(registered);
+
+    let claims = spec.get("claims")?;
+    if !claims.is_undefined() {
+        let CborValue::Map(entries) = cbor::from_js(&claims, "spec.claims")? else {
+            return Err(type_error("spec.claims: must be a Map or a plain object"));
+        };
+        for (label, value) in entries {
+            if (cwt_keys::ISS..=cwt_keys::CTI).contains(&label) {
+                return Err(type_error(&format!(
+                    "spec.claims: label {label} is a registered claim; use the iss, sub, aud, \
+                     exp, nbf, iat or cti field"
+                )));
+            }
+            builder = builder.custom_cbor(label, value);
+        }
+    }
+
+    // The core crate checks the HMAC key length only when verifying. Check it
+    // here too, so a token can't be signed under a key verification refuses.
+    if let Alg::Hs256 = alg {
+        VerifyingKey::hmac_sha256(key).map_err(cat_error)?;
+    }
+    builder
+        .sign(key)
+        .map_err(cat_error)?
+        .to_bytes()
+        .map_err(cat_error)
+}
+
+/// Decodes a token without verifying it. Don't trust anything read from the
+/// result until `verifySignature` and `verifyClaims` have passed, or use
+/// `verifyToken`.
+#[wasm_bindgen(js_name = decodeToken)]
+pub fn decode_token(bytes: &[u8]) -> Result<Token> {
+    cat::Token::from_bytes(bytes)
+        .map(|inner| Token { inner })
+        .map_err(cat_error)
+}
+
+/// Decodes a token, verifies its signature with `key` under `alg`, and checks
+/// its claims. Returns the verified token, or throws a `CatError`.
+///
+/// `key` is the raw HMAC secret (at least 32 bytes) for HS256, or an SPKI DER public key for ES256
+/// and PS256 (see `pemToDer`). The token's own `alg` header must match `alg`.
+#[wasm_bindgen(js_name = verifyToken)]
+pub fn verify_token(
+    bytes: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
+    key: &[u8],
+    #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
+) -> Result<Token> {
+    // Parse the arguments first so a bad option fails before any crypto.
+    let alg = parse_algorithm(&alg, "alg")?;
+    let options = parse_verify_options(&options)?;
+    let token = decode_token(bytes)?;
+    token
+        .inner
+        .verify_with_key(alg.verifying_key(key)?)
+        .map_err(cat_error)?;
+    token.inner.verify_claims(&options).map_err(cat_error)?;
+    Ok(token)
+}
+
+/// The current time in Unix seconds, from `Date.now()`.
+#[wasm_bindgen(js_name = currentTimestamp)]
+pub fn current_timestamp() -> f64 {
+    cat::current_timestamp() as f64
+}
+
+/// Encodes bytes as unpadded base64url, the usual form for tokens in URLs and
+/// headers.
+#[wasm_bindgen(js_name = base64UrlEncode)]
+pub fn base64_url_encode(bytes: &[u8]) -> Result<String> {
+    use ct_codecs::{Base64UrlSafeNoPadding, Encoder};
+    Base64UrlSafeNoPadding::encode_to_string(bytes).map_err(|e| type_error(&e.to_string()))
+}
+
+/// Decodes unpadded base64url (padding is also accepted).
+#[wasm_bindgen(js_name = base64UrlDecode)]
+pub fn base64_url_decode(text: &str) -> Result<Vec<u8>> {
+    use ct_codecs::{Base64UrlSafeNoPadding, Decoder};
+    Base64UrlSafeNoPadding::decode_to_vec(text.trim_end_matches('='), None)
+        .map_err(|_| type_error("base64UrlDecode: not valid base64url"))
+}
+
+/// Extracts the DER bytes from a PEM `PRIVATE KEY` (PKCS#8) or `PUBLIC KEY`
+/// (SPKI) block, the formats ES256 and PS256 keys use here.
+#[wasm_bindgen(js_name = pemToDer)]
+pub fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
+    use ct_codecs::{Base64, Decoder};
+    let begin = pem
+        .find("-----BEGIN ")
+        .ok_or_else(|| type_error("pemToDer: no PEM BEGIN line"))?;
+    let rest = &pem[begin + "-----BEGIN ".len()..];
+    let (label, rest) = rest
+        .split_once("-----")
+        .ok_or_else(|| type_error("pemToDer: malformed BEGIN line"))?;
+    match label {
+        "PRIVATE KEY" | "PUBLIC KEY" => {}
+        "RSA PRIVATE KEY" | "EC PRIVATE KEY" | "RSA PUBLIC KEY" => {
+            return Err(type_error(&format!(
+                "pemToDer: {label} is PKCS#1/SEC1; convert it to PKCS#8 (private) or SPKI \
+                 (public), e.g. `openssl pkcs8 -topk8 -nocrypt` or `openssl pkey -pubout`"
+            )));
+        }
+        other => {
+            return Err(type_error(&format!(
+                "pemToDer: unsupported PEM type {other:?}; expected PRIVATE KEY or PUBLIC KEY"
+            )));
+        }
+    }
+    let end_line = format!("-----END {label}-----");
+    let body = rest
+        .split_once(&end_line)
+        .map(|(body, _)| body)
+        .ok_or_else(|| type_error(&format!("pemToDer: missing {end_line}")))?;
+    Base64::decode_to_vec(body, Some(b" \t\r\n"))
+        .map_err(|_| type_error("pemToDer: the PEM body isn't valid base64"))
+}
+
+// ---------------------------------------------------------------------------
+// Token
+// ---------------------------------------------------------------------------
+
+/// A decoded token. Values read from it are untrusted until it's verified.
+#[wasm_bindgen]
+pub struct Token {
+    inner: cat::Token,
+}
+
+#[wasm_bindgen]
+impl Token {
+    /// The `alg` from the protected header, if it's one this library knows.
+    #[wasm_bindgen(getter, unchecked_return_type = "Algorithm | undefined")]
+    pub fn algorithm(&self) -> JsValue {
+        match self.inner.header.algorithm() {
+            Some(alg) => algorithm_name(alg).map_or(JsValue::UNDEFINED, JsValue::from_str),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    /// The key ID, from the protected header or else the unprotected one.
+    #[wasm_bindgen(getter, js_name = keyId, unchecked_return_type = "string | Uint8Array | undefined")]
+    pub fn key_id(&self) -> JsValue {
+        match self.inner.header.key_id() {
+            Some(KeyId::String(s)) => JsValue::from_str(&s),
+            Some(KeyId::Binary(b)) => Uint8Array::from(b.as_slice()).into(),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn issuer(&self) -> Option<String> {
+        self.inner.issuer().map(str::to_owned)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn subject(&self) -> Option<String> {
+        self.inner.subject().map(str::to_owned)
+    }
+
+    /// The audience when it's a single string. See `audiences` for arrays.
+    #[wasm_bindgen(getter)]
+    pub fn audience(&self) -> Option<String> {
+        match self.inner.audience() {
+            Some(Audience::One(aud)) => Some(aud.clone()),
+            _ => None,
+        }
+    }
+
+    /// Every audience, whether `aud` is a string or an array.
+    #[wasm_bindgen(getter)]
+    pub fn audiences(&self) -> Vec<String> {
+        self.inner
+            .audiences()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `exp`, in Unix seconds.
+    #[wasm_bindgen(getter)]
+    pub fn expiration(&self) -> Option<f64> {
+        self.inner.expiration().map(|t| t as f64)
+    }
+
+    /// `nbf`, in Unix seconds.
+    #[wasm_bindgen(getter, js_name = notBefore)]
+    pub fn not_before(&self) -> Option<f64> {
+        self.inner.not_before().map(|t| t as f64)
+    }
+
+    /// `iat`, in Unix seconds.
+    #[wasm_bindgen(getter, js_name = issuedAt)]
+    pub fn issued_at(&self) -> Option<f64> {
+        self.inner.issued_at().map(|t| t as f64)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn cti(&self) -> Option<Vec<u8>> {
+        self.inner.claims.registered.cti.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn signature(&self) -> Vec<u8> {
+        self.inner.signature.clone()
+    }
+
+    /// The claim with this label, other than registered claims 1-7 (read those
+    /// through their own getters).
+    #[wasm_bindgen(unchecked_return_type = "CborValue | undefined")]
+    pub fn claim(&self, label: i32) -> Result<JsValue> {
+        match self.inner.get_custom_claim(label) {
+            Some(value) => cbor::to_js(value),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// All claims other than registered claims 1-7, by label.
+    #[wasm_bindgen(unchecked_return_type = "Map<number, CborValue>")]
+    pub fn claims(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.claims.custom)
+    }
+
+    /// The protected header parameters, by label.
+    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<number, CborValue>")]
+    pub fn protected_header(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.header.protected)
+    }
+
+    /// The unprotected header parameters, by label. They aren't signed.
+    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<number, CborValue>")]
+    pub fn unprotected_header(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.header.unprotected)
+    }
+
+    /// Verifies the signature or MAC. Throws a `CatError` if it doesn't match,
+    /// or if the token's `alg` isn't `alg`.
+    #[wasm_bindgen(js_name = verifySignature)]
+    pub fn verify_signature(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
+        key: &[u8],
+    ) -> Result<()> {
+        let alg = parse_algorithm(&alg, "alg")?;
+        self.inner
+            .verify_with_key(alg.verifying_key(key)?)
+            .map_err(cat_error)
+    }
+
+    /// Checks the claims. Throws a `CatError` for the first that fails.
+    #[wasm_bindgen(js_name = verifyClaims)]
+    pub fn verify_claims(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
+    ) -> Result<()> {
+        let options = parse_verify_options(&options)?;
+        self.inner.verify_claims(&options).map_err(cat_error)
+    }
+
+    /// Whether `exp` has passed, by `Date.now()`.
+    #[wasm_bindgen(js_name = isExpired)]
+    pub fn is_expired(&self) -> bool {
+        self.inner.is_expired()
+    }
+
+    /// The token's CBOR bytes.
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.inner.to_bytes().map_err(cat_error)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+/// A plain options object whose keys have been checked against a list.
+struct Fields<'a> {
+    object: Object,
+    path: &'a str,
+}
+
+impl<'a> Fields<'a> {
+    fn required(value: &JsValue, path: &'a str, allowed: &[&str]) -> Result<Self> {
+        Self::optional(value, path, allowed)?
+            .ok_or_else(|| type_error(&format!("{path}: an options object is required")))
+    }
+
+    /// `undefined` gives `None`.
+    fn optional(value: &JsValue, path: &'a str, allowed: &[&str]) -> Result<Option<Self>> {
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        if !value.is_object() || Array::is_array(value) || value.is_function() {
+            return Err(type_error(&format!("{path}: must be an object")));
+        }
+        let object: Object = value.clone().unchecked_into();
+        for key in Object::keys(&object).iter() {
+            let key = key.as_string().unwrap_or_default();
+            if !allowed.contains(&key.as_str()) {
+                return Err(type_error(&format!(
+                    "{path}: unknown option {key:?} (expected one of {})",
+                    allowed.join(", ")
+                )));
+            }
+        }
+        Ok(Some(Self { object, path }))
+    }
+
+    fn get(&self, key: &str) -> Result<JsValue> {
+        get(&self.object, key)
+    }
+
+    fn path(&self, key: &str) -> String {
+        format!("{}.{key}", self.path)
+    }
+
+    fn string(&self, key: &str) -> Result<Option<String>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        value
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| type_error(&format!("{}: must be a string", self.path(key))))
+    }
+
+    fn boolean(&self, key: &str) -> Result<Option<bool>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| type_error(&format!("{}: must be a boolean", self.path(key))))
+    }
+
+    fn uint(&self, key: &str) -> Result<Option<u64>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        safe_uint(&value, &self.path(key)).map(Some)
+    }
+
+    fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        value
+            .dyn_ref::<Uint8Array>()
+            .map(|b| Some(b.to_vec()))
+            .ok_or_else(|| type_error(&format!("{}: must be a Uint8Array", self.path(key))))
+    }
+
+    fn key_id(&self, key: &str) -> Result<Option<KeyId>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            Ok(None)
+        } else if let Some(s) = value.as_string() {
+            Ok(Some(KeyId::string(s)))
+        } else if let Some(b) = value.dyn_ref::<Uint8Array>() {
+            Ok(Some(KeyId::binary(b.to_vec())))
+        } else {
+            Err(type_error(&format!(
+                "{}: must be a string or a Uint8Array",
+                self.path(key)
+            )))
+        }
+    }
+}
+
+fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
+    if value.is_undefined() {
+        return Ok(None);
+    }
+    if let Some(s) = value.as_string() {
+        return Ok(Some(Audience::One(s)));
+    }
+    if Array::is_array(value) {
+        let list = Array::from(value)
+            .iter()
+            .map(|item| item.as_string())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| type_error("spec.aud: every audience must be a string"))?;
+        return Ok(Some(Audience::Many(list)));
+    }
+    Err(type_error(
+        "spec.aud: must be a string or an array of strings",
+    ))
+}
+
+fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
+    let mut options = VerificationOptions::new();
+    let Some(fields) = Fields::optional(
+        value,
+        "options",
+        &[
+            "now",
+            "verifyExp",
+            "requireExp",
+            "verifyNbf",
+            "issuer",
+            "requireIss",
+            "audience",
+            "requireAud",
+            "uri",
+            "method",
+            "tokenSeenBefore",
+            "fingerprint",
+        ],
+    )?
+    else {
+        return Ok(options);
+    };
+
+    options.now = fields.uint("now")?;
+    if let Some(v) = fields.boolean("verifyExp")? {
+        options.verify_exp = v;
+    }
+    if let Some(v) = fields.boolean("requireExp")? {
+        options.require_exp = v;
+    }
+    if let Some(v) = fields.boolean("verifyNbf")? {
+        options.verify_nbf = v;
+    }
+    options.expected_issuer = fields.string("issuer")?;
+    if let Some(v) = fields.boolean("requireIss")? {
+        options.require_iss = v;
+    }
+    options.expected_audiences = fields.string("audience")?.into_iter().collect();
+    if let Some(v) = fields.boolean("requireAud")? {
+        options.require_aud = v;
+    }
+    if let Some(uri) = fields.string("uri")? {
+        options = options.verify_catu(true).uri(uri);
+    }
+    if let Some(method) = fields.string("method")? {
+        options = options.verify_catm(true).http_method(method);
+    }
+    if let Some(seen) = fields.boolean("tokenSeenBefore")? {
+        options = options.verify_catreplay(true).token_seen_before(seen);
+    }
+    if let Some(fp) = Fields::optional(
+        &fields.get("fingerprint")?,
+        "options.fingerprint",
+        &["type", "value"],
+    )? {
+        let kind = fp
+            .uint("type")?
+            .and_then(|t| i64::try_from(t).ok())
+            .and_then(cat::FingerprintType::from_i64)
+            .ok_or_else(|| {
+                type_error("options.fingerprint.type: must be a FingerprintType value")
+            })?;
+        let value = fp
+            .string("value")?
+            .ok_or_else(|| type_error("options.fingerprint.value: must be a string"))?;
+        options = options
+            .verify_catnetprint(true)
+            .fingerprint_type(kind)
+            .fingerprint_value(value);
+    }
+    Ok(options)
+}
+
+/// The algorithms a caller can name. Parsing into this, rather than straight
+/// into `Algorithm` (which is #[non_exhaustive]), keeps each name tied to its
+/// key type with no catch-all arm.
+#[derive(Clone, Copy)]
+enum Alg {
+    Hs256,
+    Es256,
+    Ps256,
+}
+
+impl Alg {
+    fn algorithm(self) -> Algorithm {
+        match self {
+            Alg::Hs256 => Algorithm::HmacSha256,
+            Alg::Es256 => Algorithm::Es256,
+            Alg::Ps256 => Algorithm::Ps256,
+        }
+    }
+
+    /// The key, checked: an HMAC secret of at least 32 bytes (RFC 7518 §3.2),
+    /// or a well-formed SPKI public key.
+    fn verifying_key(self, key: &[u8]) -> Result<VerifyingKey<'_>> {
+        match self {
+            Alg::Hs256 => VerifyingKey::hmac_sha256(key),
+            Alg::Es256 => VerifyingKey::es256_spki(key),
+            Alg::Ps256 => VerifyingKey::ps256_spki(key),
+        }
+        .map_err(cat_error)
+    }
+}
+
+fn parse_algorithm(value: &JsValue, path: &str) -> Result<Alg> {
+    match value.as_string().as_deref() {
+        Some("HS256") => Ok(Alg::Hs256),
+        Some("ES256") => Ok(Alg::Es256),
+        Some("PS256") => Ok(Alg::Ps256),
+        _ => Err(type_error(&format!(
+            "{path}: must be \"HS256\", \"ES256\" or \"PS256\""
+        ))),
+    }
+}
+
+fn algorithm_name(alg: Algorithm) -> Option<&'static str> {
+    match alg {
+        Algorithm::HmacSha256 => Some("HS256"),
+        Algorithm::Es256 => Some("ES256"),
+        Algorithm::Ps256 => Some("PS256"),
+        // `Algorithm` is #[non_exhaustive]; unknown ones read as undefined.
+        _ => None,
+    }
+}

@@ -58,3 +58,21 @@ wasm-bindgen-test = "0.3"
 [[bench]]
 name = "cat"
 harness = false
+
+[workspace]
+# bindings/wasm is the JavaScript/TypeScript package (see npm/). cargo-fuzz
+# builds the fuzz crate on its own (with nightly), so it stays out.
+members = [".", "bindings/wasm"]
+exclude = ["fuzz"]
+
+# Size-optimized build for the WebAssembly npm package (npm/scripts/build.mjs).
+# A custom profile so `release` stays tuned for native speed. Profiles only take
+# effect at the workspace root, which is why it lives here.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+# No `strip`: wasm-bindgen reads the target_features section, and wasm-opt
+# strips debug info from its output instead.

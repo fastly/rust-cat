@@ -17,9 +17,9 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --verbose --workspace
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --verbose --workspace
     - name: Run examples
       # Run every example, not just build it: each exits non-zero when an
       # outcome it demonstrates doesn't happen. Discovered from cargo
@@ -47,9 +47,9 @@ jobs:
     - name: Install MSRV toolchain
       uses: dtolnay/rust-toolchain@1.88.0
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --verbose --workspace
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --verbose --workspace
     - name: Run examples
       # Run every example, not just build it: each exits non-zero when an
       # outcome it demonstrates doesn't happen. Discovered from cargo
@@ -70,7 +70,8 @@ jobs:
     # WebAssembly targets: wasm32-wasip1 (WASI hosts such as Fastly Compute)
     # runs the full suite under wasmtime, and wasm32-unknown-unknown with the
     # `js` feature runs tests/wasm_js.rs under Node.js. The test runners come
-    # from .cargo/config.toml.
+    # from .cargo/config.toml. Then the npm package (npm/) is built and tested
+    # in Node.js 22 and 24 and in headless Chromium.
     runs-on: ubuntu-latest
 
     steps:
@@ -80,6 +81,8 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: 22
+        cache: npm
+        cache-dependency-path: npm/package-lock.json
     - uses: bytecodealliance/actions/wasmtime/setup@v1
     - name: Install wasm-bindgen-test-runner
       # The runner must match the wasm-bindgen crate version exactly, and
@@ -92,3 +95,24 @@ jobs:
       run: cargo test --verbose --target wasm32-wasip1
     - name: Test wasm32-unknown-unknown (Node.js)
       run: cargo test --verbose --target wasm32-unknown-unknown --features js --test wasm_js
+    - name: Build the npm package
+      working-directory: npm
+      run: |
+        npm ci
+        npm run build
+    - name: Test the npm package (Node.js 22)
+      working-directory: npm
+      run: |
+        npm run test:node
+        npm run test:types
+    - name: Test the npm package (Chromium)
+      working-directory: npm
+      run: |
+        npx playwright install --with-deps chromium
+        npm run test:browser
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Test the npm package (Node.js 24)
+      working-directory: npm
+      run: npm run test:node

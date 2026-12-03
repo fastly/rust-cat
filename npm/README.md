@@ -1,0 +1,173 @@
+# @fastly/common-access-token
+
+Create and verify [Common Access Tokens](https://github.com/fastly/rust-cat)
+(CAT: CBOR, COSE and CWT tokens for HTTP authorization) from JavaScript and
+TypeScript, in browsers and Node.js 22 or later. It's the
+[`common-access-token`](https://crates.io/crates/common-access-token) Rust
+crate compiled to WebAssembly, so the two produce and accept the same tokens.
+
+Supports HS256 (HMAC-SHA256), ES256 (ECDSA P-256) and PS256 (RSASSA-PSS).
+
+## Usage
+
+```js
+import { signToken, verifyToken, base64UrlEncode } from "@fastly/common-access-token";
+
+const key = new TextEncoder().encode("a-shared-secret-of-at-least-32-bytes");
+
+const bytes = signToken(
+  { alg: "HS256", kid: "key-1", iss: "https://auth.example.com", expiresIn: 3600 },
+  key,
+);
+const header = base64UrlEncode(bytes); // to send in a URL or header
+
+// Checks the signature, then the claims: exp and nbf, plus any you ask for.
+const token = verifyToken(bytes, "HS256", key, { issuer: "https://auth.example.com" });
+console.log(token.issuer, token.expiration);
+```
+
+The same import works in Node.js (ESM or `require`) and in browsers and
+bundlers. There is no `init()` to call: the browser build loads the
+WebAssembly module before its exports are used.
+
+### Signing
+
+`signToken(spec, key)` returns the token's CBOR bytes. `spec` fields:
+
+| Field | Type | |
+|---|---|---|
+| `alg` | `"HS256" \| "ES256" \| "PS256"` | required |
+| `kid`, `unprotectedKid` | `string \| Uint8Array` | key ID in the protected or unprotected header |
+| `iss`, `sub` | `string` | |
+| `aud` | `string \| string[]` | |
+| `exp`, `nbf`, `iat` | `number` | Unix seconds |
+| `expiresIn` | `number` | seconds from now; instead of `exp` |
+| `cti` | `Uint8Array` | |
+| `claims` | `Map` or object | other claims by integer label, such as the CAT claims |
+
+### Verifying
+
+`verifyToken(bytes, alg, key, options?)` decodes the token, checks that its
+`alg` is the one you expect, verifies the signature, and checks the claims. It
+returns a `Token`, or throws.
+
+`decodeToken(bytes)` decodes without verifying. Treat what you read from it as
+untrusted until `token.verifySignature(alg, key)` and
+`token.verifyClaims(options)` pass.
+
+Options:
+
+| Option | |
+|---|---|
+| `now` | the current time in Unix seconds (default `Date.now()`) |
+| `verifyExp`, `verifyNbf` | check `exp` / `nbf` when present (default `true`) |
+| `requireExp` | reject tokens without `exp` |
+| `issuer`, `requireIss` | expected `iss`; `requireIss` also rejects tokens without one |
+| `audience`, `requireAud` | expected `aud` (any entry of an array matches) |
+| `uri` | request URI, checked against `catu` |
+| `method` | HTTP method, checked against `catm` |
+| `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
+| `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
+
+Each CAT check runs only when you pass what it checks against. A token
+restricted to a URI isn't rejected if you don't pass `uri`, so pass every
+piece of request context you have.
+
+Unknown option names throw a `TypeError`, so a typo can't silently turn a
+check off.
+
+### Keys
+
+- **HS256**: the raw shared secret, at least 32 bytes.
+- **ES256 / PS256**: a PKCS#8 DER private key to sign, and an SPKI DER public
+  key to verify. `pemToDer` converts `PRIVATE KEY` and `PUBLIC KEY` PEM blocks.
+  WebCrypto exports these formats directly
+  (`crypto.subtle.exportKey("pkcs8" | "spki", key)`).
+
+Don't sign HS256 tokens in a browser: anyone who can read the page can read
+the secret. Verify ES256 or PS256 tokens there, and sign on a server.
+
+### CAT claims and constants
+
+Claim labels and claim-value codes are exported as enums: `ClaimKey`,
+`UriComponent`, `MatchType`, `ReplayValue`, `RenewalType`, `RenewalParam`,
+`NetprintParam` and `FingerprintType`.
+
+```js
+import { ClaimKey, MatchType, ReplayValue, UriComponent, signToken } from "@fastly/common-access-token";
+
+signToken(
+  {
+    alg: "HS256",
+    expiresIn: 300,
+    claims: {
+      [ClaimKey.Catu]: {
+        [UriComponent.Scheme]: { [MatchType.Exact]: "https" },
+        [UriComponent.Host]: { [MatchType.Suffix]: ".example.com" },
+      },
+      [ClaimKey.Catm]: ["GET", "HEAD"],
+      [ClaimKey.Catreplay]: ReplayValue.Prohibited,
+    },
+  },
+  key,
+);
+```
+
+### Claim values
+
+| CBOR | JavaScript |
+|---|---|
+| integer | `number`, or `bigint` beyond ±(2^53 − 1) |
+| float | `number`, or `{ float: n }` to encode an integral value as a float |
+| text / byte string | `string` / `Uint8Array` (a Node.js `Buffer` works) |
+| array | `Array` |
+| map | `Map` with integer keys, or a plain object with integer keys |
+| tag | `{ tag, value }` |
+| null | `null` |
+
+Decoded maps are always `Map`s, and decoded floats are plain numbers.
+Booleans and `undefined` aren't supported.
+
+### Errors
+
+Tokens that fail to decode, sign or verify throw an `Error` with
+`name === "CatError"` and a `code`, such as `"Expired"`,
+`"SignatureVerification"` or `"InvalidUriClaim"` (the `CatErrorCode` type
+lists them all). Bad arguments throw a `TypeError`.
+
+```js
+try {
+  verifyToken(bytes, "ES256", publicKey, { uri: request.url });
+} catch (e) {
+  if (e.name === "CatError" && e.code === "Expired") {
+    // ask for a new token
+  }
+  throw e;
+}
+```
+
+## Bundlers
+
+The browser build finds its `.wasm` file with
+`new URL("…_bg.wasm", import.meta.url)` and uses top-level await. Vite and
+webpack 5 handle both without configuration. Other tools may need to be told
+to copy the `.wasm` file next to the JavaScript.
+
+## Building from source
+
+From this directory, with the `wasm32-unknown-unknown` Rust target and
+`wasm-bindgen-cli` at the version of the `wasm-bindgen` crate in `Cargo.lock`
+(the build prints the install command if it's missing):
+
+```sh
+npm install
+npm run build        # or build:dev for a faster, unoptimized build
+npm test             # Node.js tests, type checks, and a headless Chromium test
+```
+
+Set `CAT_BROWSER_CHANNEL=chrome` to run the browser test in an installed
+Chrome instead of Playwright's Chromium (`npx playwright install chromium`).
+
+## License
+
+MIT
