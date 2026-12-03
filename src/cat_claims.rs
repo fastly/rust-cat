@@ -624,9 +624,11 @@ pub mod catnip {
         ///
         /// The RFC 9164 interface form (`[address, prefix-length]`, with the
         /// address first) is rejected, because it isn't a network identifier.
-        /// So are prefixes with host bits set, and prefixes whose address
-        /// bytes end in a zero byte, which RFC 9164 §4.3 requires decoders to
-        /// reject.
+        /// So are prefixes with host bits set (any one bit past the prefix
+        /// length) and prefixes whose address bytes are longer than the
+        /// address. Trailing zero bytes, which RFC 9164 4.2 has encoders omit,
+        /// are accepted for interoperability: CTA-5007-B's own example (A.5)
+        /// includes one. [`NetworkIdentifier::to_cbor`] never writes them.
         pub fn from_cbor(value: &CborValue) -> Result<Self, Error> {
             let invalid =
                 |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
@@ -663,11 +665,14 @@ pub mod catnip {
                                 if b.len() > size {
                                     return Err(invalid("prefix address too long"));
                                 }
-                                // RFC 9164 §4.3: trailing zero bytes must be
-                                // omitted, so `52([8, h'0a000000'])` is invalid
-                                if b.last() == Some(&0) {
-                                    return Err(invalid("prefix address ends in a zero byte"));
-                                }
+                                // RFC 9164 4.2 has encoders omit trailing
+                                // zero bytes, and 4.3 has decoders check for
+                                // them. They're accepted here, deliberately:
+                                // CTA-5007-B's own catnip example (A.5)
+                                // includes one, and a zero byte past the
+                                // prefix changes nothing, since the host-bit
+                                // check below still rejects any one bit
+                                // past the prefix length.
                                 let mut bytes = b.clone();
                                 bytes.resize(size, 0);
                                 let mut masked = bytes.clone();
@@ -828,12 +833,18 @@ pub mod catnip {
 
     impl NetworkIdentifier {
         /// Whether a client at `ip` in autonomous system `asn` is in this
-        /// network. An IPv4-mapped IPv6 address matches IPv4 prefixes.
+        /// network
+        ///
+        /// An IPv4-mapped IPv6 client (`::ffff:192.0.2.1`) matches IPv4
+        /// prefixes as its IPv4 address, and IPv6 prefixes as itself. A plain
+        /// IPv4 client doesn't match IPv6 prefixes.
         pub fn contains(&self, ip: Option<IpAddr>, asn: Option<u32>) -> bool {
             match *self {
-                Self::Address(addr) => ip.map(|ip| ip.to_canonical()) == Some(addr),
+                Self::Address(addr) => {
+                    ip.is_some_and(|ip| ip.to_canonical() == addr.to_canonical())
+                }
                 Self::Prefix(net, len) => ip.is_some_and(|ip| {
-                    let ip = ip.to_canonical();
+                    let ip = if net.is_ipv4() { ip.to_canonical() } else { ip };
                     if ip.is_ipv4() != net.is_ipv4() {
                         return false;
                     }

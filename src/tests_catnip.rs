@@ -183,3 +183,60 @@ fn the_c4m_vector_decodes_but_isnt_a_valid_cta_claim() {
         Err(Error::InvalidNetworkClaim(_))
     ));
 }
+
+#[test]
+fn cta_5007_b_a5_prefix_with_a_trailing_zero_byte_is_accepted() {
+    // CTA-5007-B A.5's catnip example encodes 10.0.0.0/16 with the address
+    // bytes 0a 00. RFC 9164 4.2 has encoders omit trailing zero bytes (the
+    // canonical form is [16, h'0a']) and 4.3 has decoders check for them,
+    // but this crate accepts them, deliberately, for interoperability with
+    // the spec's own example: no bit past the prefix length is set, so the
+    // meaning is unambiguous.
+    let v4 = |len: i64, bytes: Vec<u8>| {
+        CborValue::Tag(
+            catnip::TAG_IPV4,
+            Box::new(CborValue::Array(vec![
+                CborValue::Integer(len),
+                CborValue::Bytes(bytes),
+            ])),
+        )
+    };
+    for bytes in [vec![0x0a, 0x00], vec![0x0a]] {
+        with_catnip(vec![v4(16, bytes.clone())])
+            .verify_claims(&check().client_ip(ip("10.0.1.2")))
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e}"));
+    }
+    // h'0a01' is 10.1.0.0/16: its second byte is within the prefix.
+    with_catnip(vec![v4(16, vec![0x0a, 0x01])])
+        .verify_claims(&check().client_ip(ip("10.1.2.3")))
+        .unwrap();
+    // Still rejected: a one bit past the prefix length, and address bytes
+    // longer than an IPv4 address.
+    for (bytes, what) in [
+        (vec![0x0a, 0x00, 0x01], "host bits"),
+        (vec![0x0a, 0, 0, 0, 0], "too long"),
+    ] {
+        match with_catnip(vec![v4(16, bytes)]).verify_claims(&check().client_ip(ip("10.0.1.2"))) {
+            Err(Error::InvalidNetworkClaim(m)) => assert!(m.contains(what), "{what}: {m}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn ipv4_mapped_addresses_match_both_families() {
+    let mapped = ip("::ffff:192.0.2.1");
+    // As IPv4, against IPv4 prefixes and addresses.
+    assert!(prefix("192.0.2.0", 24).contains(Some(mapped), None));
+    assert!(NetworkIdentifier::Address(ip("192.0.2.1")).contains(Some(mapped), None));
+    // As itself, against IPv6 prefixes.
+    assert!(prefix("::", 0).contains(Some(mapped), None));
+    assert!(prefix("::ffff:192.0.2.0", 120).contains(Some(mapped), None));
+    assert!(!prefix("2001:db8::", 32).contains(Some(mapped), None));
+    // A stored mapped address matches the same client in either form.
+    let stored = NetworkIdentifier::Address(mapped);
+    assert!(stored.contains(Some(mapped), None));
+    assert!(stored.contains(Some(ip("192.0.2.1")), None));
+    // A plain IPv4 client isn't in an IPv6 prefix.
+    assert!(!prefix("::", 0).contains(Some(ip("192.0.2.1")), None));
+}

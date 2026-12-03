@@ -666,7 +666,6 @@ impl Token {
         Ok(())
     }
 
-    /// Verify the CATM (HTTP method) claim against the provided method
     /// Verify the CATNIP claim (CTA-5007-B 4.6.9) against the client's IP
     /// address and ASN
     fn verify_catnip_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
@@ -713,6 +712,7 @@ impl Token {
         ))
     }
 
+    /// Verify the CATM (HTTP method) claim against the provided method
     fn verify_catm_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
 

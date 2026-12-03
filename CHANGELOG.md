@@ -121,6 +121,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   draft-ietf-moq-c4m-02's test vectors) and ASN 0 are rejected. `catnip::parse`
   still decodes them. Also `NetworkIdentifier::contains` and
   `Error::InvalidNetworkClaim`.
+- Decoding a CATNIP prefix accepts trailing zero bytes in its address (for
+  example `52([16, h'0a00'])` for 10.0.0.0/16), as long as no bit past the
+  prefix length is set. RFC 9164 has encoders omit them and decoders check
+  for them, but CTA-5007-B's own catnip example includes one, so they're
+  accepted for interoperability. Before, they were rejected. Encoding still
+  omits them.
 
 ### Fixed
 
@@ -229,9 +235,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prefix`, `to_cbor` and `from_cbor`, plus `catnip::from_identifiers` and
   `catnip::parse` for reading a whole claim. `catnip::TAG_IPV4` (52) and
   `catnip::TAG_IPV6` (54) are the RFC 9164 tags. `from_cbor` rejects a prefix
-  that is longer than its address, has host bits set, or whose address ends in
-  a zero byte (RFC 9164 §4.3), the RFC 9164 interface form, and a reversed ASN
-  range. `to_cbor` and `from_identifiers` reject entries that decoding would
+  that is longer than its address or has host bits set, the RFC 9164
+  interface form, and a reversed ASN range. `to_cbor` and `from_identifiers` reject entries that decoding would
   reject: a prefix longer than its address or with host bits set, and a
   reversed ASN range.
 - **Media over QUIC (MoQ)** support for draft-ietf-moq-c4m-02 (only -02;
