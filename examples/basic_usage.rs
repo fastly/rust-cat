@@ -1,5 +1,5 @@
 use common_access_token::{
-    current_timestamp, Algorithm, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    current_timestamp, Algorithm, CborValue, KeyId, MapKey, RegisteredClaims, TokenBuilder,
     VerificationOptions, VerifyingKey,
 };
 use std::collections::BTreeMap;
@@ -88,19 +88,23 @@ fn create_token_with_binary_kid(key: &[u8]) -> common_access_token::Token {
 fn create_token_with_nested_map(key: &[u8]) -> common_access_token::Token {
     let now = current_timestamp();
 
-    // Create a nested map for the token
-    let mut nested_map = BTreeMap::new();
-    nested_map.insert(1, CborValue::Text("nested-text-value".to_string()));
-    nested_map.insert(2, CborValue::Integer(42));
-    nested_map.insert(3, CborValue::Bytes(vec![1, 2, 3, 4, 5]));
+    // Create a second level nested map. Map keys can be integers or, since
+    // 0.7.0, text (CTA-5007-B §4.3.1).
+    let second_level_map = CborValue::map([
+        (
+            MapKey::from(1),
+            CborValue::Text("second-level-text".to_string()),
+        ),
+        (MapKey::from("count"), CborValue::Integer(99)),
+    ]);
 
-    // Create a second level nested map
-    let mut second_level_map = BTreeMap::new();
-    second_level_map.insert(1, CborValue::Text("second-level-text".to_string()));
-    second_level_map.insert(2, CborValue::Integer(99));
-
-    // Add the second level map to the first level
-    nested_map.insert(4, CborValue::Map(second_level_map));
+    // Create the first level map, holding the second
+    let nested_map = BTreeMap::from([
+        (1, CborValue::Text("nested-text-value".to_string())),
+        (2, CborValue::Integer(42)),
+        (3, CborValue::Bytes(vec![1, 2, 3, 4, 5])),
+        (4, second_level_map),
+    ]);
 
     // Create a token with a nested map claim
     TokenBuilder::new()
@@ -219,32 +223,32 @@ fn verify_nested_map_token(token_bytes: &[u8], key: &[u8]) {
     println!("Successfully verified nested map token");
 
     // Check for the nested map claim
-    if let Some(CborValue::Map(map)) = token.claims.custom.get(&200) {
+    if let Some(nested @ CborValue::Map(map)) = token.get_custom_claim(200) {
         println!("  Found nested map claim with {} entries", map.len());
 
         // Print first level entries
-        if let Some(CborValue::Text(text)) = map.get(&1) {
+        if let Some(CborValue::Text(text)) = nested.get(1) {
             println!("  Entry 1: Text = {}", text);
         }
 
-        if let Some(CborValue::Integer(num)) = map.get(&2) {
+        if let Some(CborValue::Integer(num)) = nested.get(2) {
             println!("  Entry 2: Integer = {}", num);
         }
 
-        if let Some(CborValue::Bytes(bytes)) = map.get(&3) {
+        if let Some(CborValue::Bytes(bytes)) = nested.get(3) {
             println!("  Entry 3: Bytes = {:?}", bytes);
         }
 
         // Check for second level map
-        if let Some(CborValue::Map(second_map)) = map.get(&4) {
+        if let Some(second @ CborValue::Map(second_map)) = nested.get(4) {
             println!("  Entry 4: Nested map with {} entries", second_map.len());
 
-            if let Some(CborValue::Text(text)) = second_map.get(&1) {
+            if let Some(CborValue::Text(text)) = second.get(1) {
                 println!("    Nested Entry 1: Text = {}", text);
             }
 
-            if let Some(CborValue::Integer(num)) = second_map.get(&2) {
-                println!("    Nested Entry 2: Integer = {}", num);
+            if let Some(CborValue::Integer(num)) = second.get("count") {
+                println!("    Nested Entry \"count\": Integer = {}", num);
             }
         }
     } else {

@@ -507,21 +507,60 @@ test("values CBOR can't hold are rejected", () => {
   assert.throws(() => sign(undefined), /undefined/);
   assert.throws(() => sign(2 ** 53), /bigint/);
   assert.throws(() => sign(2n ** 63n), /64-bit/);
-  assert.throws(() => sign({ name: "x" }), /isn't an integer claim label/);
   assert.throws(() => sign({ tag: 1 }), /exactly \{ tag, value \}/);
+  assert.throws(() => sign({ simple: 1, x: 2 }), /exactly \{ simple: number \}/);
+  assert.throws(() => sign({ simple: 24 }), /24-31 are reserved/);
+  assert.throws(() => sign({ simple: 256 }), /24-31 are reserved/);
   assert.throws(() => sign(new Map([[1, "a"], [1n, "b"]])), /duplicate map key 1/);
-  // String Map keys are reserved for text keys, not read as labels.
-  assert.throws(() => sign(new Map([["one", 1]])), /text map keys aren't supported yet/);
-  assert.throws(() => sign(new Map([["12", 1]])), /text map keys aren't supported yet/);
-  // A plain object's keys are always labels.
-  assert.deepEqual(
-    decodeToken(signToken({ alg: "HS256", claims: new Map([[900, { 12: 1 }]]) }, HMAC_KEY)).claims().get(900),
-    new Map([[12, 1]]),
-  );
+  assert.throws(() => sign(new Map([[[1, "a"], 1], [[1n, "a"], 2]])), /duplicate map key \[1, "a"\]/);
+  assert.throws(() => sign(new Map([[[[1]], 1]])), /can't contain another array/);
+  assert.throws(() => sign(new Map([[{}, 1]])), /must be a safe integer, a bigint, a string/);
+  assert.throws(() => sign(new Map([[1.5, 1]])), /must be a safe integer/);
   assert.throws(() => sign(new Date()), /can't encode/);
   const cyclic = [];
   cyclic.push(cyclic);
   assert.throws(() => sign(cyclic), /nested at most/);
+});
+
+test("maps take integer, text and array keys", () => {
+  const roundTrip = (value) =>
+    decodeToken(signToken({ alg: "HS256", claims: new Map([[900, value]]) }, HMAC_KEY)).claims().get(900);
+  // A Map's string keys are text keys, even when they look like integers
+  assert.deepEqual(roundTrip(new Map([["one", 1], ["12", 2], [12, 3]])), new Map([[12, 3], ["12", 2], ["one", 1]]));
+  // A plain object's canonical integer keys are integers, and the rest text
+  assert.deepEqual(
+    roundTrip({ 12: 1, "-7": 2, "01": 3, "+1": 4, "-0": 5, name: 6, 9007199254740992: 7 }),
+    new Map([[-7, 2], [12, 1], ["+1", 4], ["-0", 5], ["01", 3], ["name", 6], ["9007199254740992", 7]]),
+  );
+  // Array keys decode as frozen arrays, found by iterating, not Map.get
+  const decoded = roundTrip(new Map([[[322, "Location"], "x"]]));
+  const [[key, value]] = [...decoded];
+  assert.deepEqual(key, [322, "Location"]);
+  assert.ok(Object.isFrozen(key));
+  assert.equal(value, "x");
+  assert.equal(decoded.get([322, "Location"]), undefined);
+  // Text and array claim labels
+  const token = decodeToken(
+    signToken({ alg: "HS256", claims: new Map([["note", "hi"], [["a", 1], 2]]) }, HMAC_KEY),
+  );
+  assert.equal(token.claim("note"), "hi");
+  assert.equal(token.claim(["a", 1]), 2);
+  assert.equal(token.claim(["a", 2]), undefined);
+  assert.deepEqual([...token.claims().keys()].map(String), ["note", "a,1"]);
+});
+
+test("CBOR simple values are { simple: n }", () => {
+  const roundTrip = (value) =>
+    decodeToken(signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY)).claim(100);
+  assert.deepEqual(roundTrip({ simple: 0 }), { simple: 0 });
+  assert.deepEqual(roundTrip({ simple: 19 }), { simple: 19 });
+  assert.deepEqual(roundTrip({ simple: 32 }), { simple: 32 });
+  assert.deepEqual(roundTrip({ simple: 255 }), { simple: 255 });
+  // 20-23 are false, true, null and undefined
+  assert.equal(roundTrip({ simple: 20 }), false);
+  assert.equal(roundTrip({ simple: 21 }), true);
+  assert.equal(roundTrip({ simple: 22 }), null);
+  assert.deepEqual(roundTrip({ simple: 23 }), { simple: 23 });
 });
 
 // --- Interop

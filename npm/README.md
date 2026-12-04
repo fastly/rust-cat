@@ -48,7 +48,7 @@ WebAssembly module before its exports are used.
 | `exp`, `nbf`, `iat` | `number` | Unix seconds |
 | `expiresIn` | `number` | seconds from now; instead of `exp` |
 | `cti` | `Uint8Array` | |
-| `claims` | `Map` or object | other claims by integer label, such as the CAT claims |
+| `claims` | `Map` or object | other claims by label (usually an integer), such as the CAT claims |
 
 ### Verifying
 
@@ -211,16 +211,36 @@ verifying, or a label to the readers, to use others.
 | float | `number`, or `{ float: n }` to encode an integral value as a float |
 | text / byte string | `string` / `Uint8Array` (a Node.js `Buffer` works) |
 | array | `Array` |
-| map | `Map` with `number` keys, or a plain object with integer keys |
+| map | `Map`, or a plain object (see below for keys) |
 | tag | `{ tag, value }` |
 | null | `null` |
 | boolean | `boolean` |
+| undefined, other simple values | `{ simple: n }` (undefined is 23) |
 
-Decoded maps are always `Map`s, and decoded floats are plain numbers.
-`undefined` isn't supported. Map types are keyed `number | string`: a
-`number` key is an integer label, and `string` keys are reserved for CBOR text
-keys, which aren't supported yet (a `Map` with a string key throws a
-`TypeError`; it isn't read as a label).
+Decoded maps are always `Map`s, and decoded floats are plain numbers. JS
+`undefined` isn't a claim value; write CBOR's undefined as `{ simple: 23 }`.
+Simple values 20–22 are `false`, `true` and `null`, and 24–31 are reserved
+and throw a `TypeError`.
+
+Map keys (the `MapKey` type) are integers, text, or arrays of those, as
+CTA-5007-B §4.3.1 allows:
+
+- A `Map`'s `number` and `bigint` keys are integers, its `string` keys are
+  text (even `"12"`), and its array keys (`[322, "Location"]`) are arrays.
+- A plain object's keys are always strings. A canonical integer
+  (`/^(0|-?[1-9][0-9]*)$/`, within ±`Number.MAX_SAFE_INTEGER`) is an integer
+  key, and anything else is a text key, so `{ 12: x }` is keyed by the integer
+  12 and `{ "01": x }` by the text `"01"`. Use a `Map` for a text key that
+  looks like an integer, or for a text key named `tag`, `float` or `simple`:
+  an object with one of those keys is a special form above, never a map.
+- Decoded integer keys are numbers (bigints beyond ±(2^53 − 1)), text keys
+  strings, and array keys frozen arrays. `Map.get` finds an array key only by
+  identity, so look one up by iterating:
+  `[...map].find(([k]) => Array.isArray(k) && k[0] === 322)`.
+
+`token.claim(label)` takes any `MapKey`, so `token.claim("note")` reads a claim
+with a text label. Claims with text labels are never registered claims: a text
+`"aud"` isn't `aud`, and verification ignores it like any unknown claim.
 
 `token.audience` is the `aud` claim as encoded: a string, or an array of
 strings. To match audiences use `token.audiences`, which is every audience in

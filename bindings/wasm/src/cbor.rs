@@ -7,22 +7,33 @@
 //! | text string          | `string`                                           |
 //! | byte string          | `Uint8Array` (a Node.js `Buffer` is accepted)      |
 //! | array                | `Array`                                            |
-//! | map (integer keys)   | `Map<number, …>`, or a plain object with integer keys |
-//!
-//! A `Map`'s `number` and `bigint` keys are integer labels. Its `string` keys
-//! are reserved for text keys, which aren't supported yet, so they're
-//! rejected rather than read as labels. A plain object's keys are always
-//! strings, so they're read as integer labels.
+//! | map                  | `Map`, or a plain object                           |
 //! | null                 | `null`                                             |
 //! | boolean              | `boolean`                                          |
+//! | undefined, other simple values | `{ simple: number }` (undefined is 23)   |
 //! | tag                  | `{ tag: number \| bigint, value: … }`              |
 //!
-//! Decoded maps are always `Map`s, and decoded floats are plain numbers, so an
-//! integral float such as `2.0` reads back as `2` and re-encodes as an integer
-//! unless wrapped in `{ float }`.
+//! Map keys (CTA-5007-B §4.3.1) are integers, text, or arrays of those:
+//!
+//! - A `Map`'s `number` and `bigint` keys are integers, its `string` keys are
+//!   text, and its array keys (of numbers, bigints and strings) are arrays.
+//! - A plain object's keys are always strings. A canonical integer string
+//!   (`/^(0|-?[1-9][0-9]*)$/`, within ±`Number.MAX_SAFE_INTEGER`) is an
+//!   integer key, and any other string is a text key. A text key that looks
+//!   like an integer needs a `Map`.
+//! - An object with a key named `tag`, `float` or `simple` is one of the
+//!   special forms above, never a map; a text-keyed map with those keys needs
+//!   a `Map`.
+//!
+//! Decoded maps are always `Map`s. Their integer keys are numbers (bigints
+//! beyond ±(2^53 − 1)), text keys strings, and array keys frozen arrays, which
+//! `Map.get` only finds by identity, so look them up by iterating. Decoded
+//! floats are plain numbers, so an integral float such as `2.0` reads back as
+//! `2` and re-encodes as an integer unless wrapped in `{ float }`.
 
-use common_access_token::CborValue;
+use common_access_token::{CborValue, MapKey};
 use js_sys::{Array, BigInt, Map, Number, Object, Reflect, Uint8Array};
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -64,6 +75,8 @@ pub fn to_js(value: &CborValue) -> Result<JsValue> {
             array.into()
         }
         CborValue::Map(entries) => map_to_js(entries)?.into(),
+        CborValue::Undefined => simple_to_js(23)?,
+        CborValue::Simple(n) => simple_to_js(*n)?,
         CborValue::Tag(tag, inner) => {
             let object = Object::new();
             set(&object, "tag", &uint_to_js(*tag))?;
@@ -74,13 +87,34 @@ pub fn to_js(value: &CborValue) -> Result<JsValue> {
     })
 }
 
-/// Converts an integer-keyed CBOR map to a JavaScript `Map`.
-pub fn map_to_js(entries: &BTreeMap<i32, CborValue>) -> Result<Map> {
+fn simple_to_js(n: u8) -> Result<JsValue> {
+    let object = Object::new();
+    set(&object, "simple", &JsValue::from(n))?;
+    Ok(object.into())
+}
+
+/// Converts a CBOR map to a JavaScript `Map`.
+pub fn map_to_js(entries: &BTreeMap<MapKey, CborValue>) -> Result<Map> {
     let map = Map::new();
     for (key, value) in entries {
-        map.set(&JsValue::from(*key), &to_js(value)?);
+        map.set(&key_to_js(key), &to_js(value)?);
     }
     Ok(map)
+}
+
+/// Converts a map key to JavaScript: a number (or bigint), a string, or a
+/// frozen array of those.
+pub fn key_to_js(key: &MapKey) -> JsValue {
+    match key {
+        MapKey::Int(i) => int_to_js(*i),
+        MapKey::Text(s) => JsValue::from_str(s),
+        MapKey::Array(keys) => {
+            let array: Array = keys.iter().map(key_to_js).collect();
+            Object::freeze(&array).into()
+        }
+        // MapKey is non_exhaustive; the core decoder produces nothing else.
+        other => JsValue::from_str(&other.to_string()),
+    }
 }
 
 /// Converts a JavaScript value to CBOR. `path` names the value in errors.
@@ -124,17 +158,22 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
             if error.is_some() {
                 return;
             }
-            let converted = map_key(&key, path).and_then(|k| {
+            let converted = key_from_js_at(&key, path, depth).and_then(|k| {
                 let item = from_js_at(&item, &format!("{path}.get({k})"), depth + 1)?;
                 Ok((k, item))
             });
             match converted {
-                // Distinct JS keys (1 and 1n) can name the same label.
-                Ok((k, item)) => {
-                    if entries.insert(k, item).is_some() {
+                // Distinct JS keys (1 and 1n, or two equal arrays) can name
+                // the same CBOR key.
+                Ok((k, item)) => match entries.entry(k) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(item);
+                    }
+                    Entry::Occupied(slot) => {
+                        let k = slot.key();
                         error = Some(type_error(&format!("{path}: duplicate map key {k}")));
                     }
-                }
+                },
                 Err(e) => error = Some(e),
             }
         });
@@ -156,8 +195,8 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
     )))
 }
 
-/// A plain object is a tag (`{ tag, value }`), a float (`{ float }`), or a map
-/// whose keys are all integers.
+/// A plain object is a tag (`{ tag, value }`), a float (`{ float }`), a
+/// simple value (`{ simple }`), or a map.
 fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue> {
     let keys: Vec<String> = Object::keys(object)
         .iter()
@@ -192,16 +231,25 @@ fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue
         };
     }
 
+    if has("simple") {
+        let n = get(object, "simple")?;
+        return match (keys.len(), n.as_f64()) {
+            (1, Some(n)) if Number::is_integer(&JsValue::from_f64(n)) => {
+                simple_from_number(n, path)
+            }
+            _ => Err(type_error(&format!(
+                "{path}: a simple value must be exactly {{ simple: number }}"
+            ))),
+        };
+    }
+
     check_container_depth(depth, path)?;
     let mut entries = BTreeMap::new();
     for key in keys {
-        let label = parse_label(&key).ok_or_else(|| {
-            type_error(&format!(
-                "{path}: object key {key:?} isn't an integer claim label"
-            ))
-        })?;
         let item = from_js_at(&get(object, &key)?, &format!("{path}[{key}]"), depth + 1)?;
-        entries.insert(label, item);
+        // Object keys are distinct strings, and only the canonical form of an
+        // integer reads as one, so two keys can't collide.
+        entries.insert(object_key(key), item);
     }
     Ok(CborValue::Map(entries))
 }
@@ -219,37 +267,72 @@ fn number_to_cbor(n: f64, path: &str) -> Result<CborValue> {
     }
 }
 
-/// Reads a claim label (an `i32`) from a `Map` key: a number or bigint. A
-/// string key is a text key, which isn't supported yet.
-fn map_key(key: &JsValue, path: &str) -> Result<i32> {
-    if let Some(text) = key.as_string() {
-        return Err(type_error(&format!(
-            "{path}: map key {text:?} is text; text map keys aren't supported yet \
-             (use a number for an integer label)"
-        )));
+/// A CBOR simple value (RFC 8949 §3.3) from `{ simple: n }`. 20-23 are
+/// false, true, null and undefined; 24-31 are reserved and can't be encoded.
+fn simple_from_number(n: f64, path: &str) -> Result<CborValue> {
+    match n {
+        20.0 => Ok(CborValue::Bool(false)),
+        21.0 => Ok(CborValue::Bool(true)),
+        22.0 => Ok(CborValue::Null),
+        23.0 => Ok(CborValue::Undefined),
+        n if (0.0..=19.0).contains(&n) || (32.0..=255.0).contains(&n) => {
+            Ok(CborValue::Simple(n as u8))
+        }
+        _ => Err(type_error(&format!(
+            "{path}: simple value {n} must be 0-23 or 32-255 (24-31 are reserved)"
+        ))),
     }
-    let label = if let Some(n) = key.as_f64() {
-        (n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX))
-            .then_some(n as i32)
-    } else if key.is_bigint() {
-        i64::try_from(BigInt::unchecked_from_js(key.clone()))
-            .ok()
-            .and_then(|i| i32::try_from(i).ok())
-    } else {
-        None
-    };
-    label.ok_or_else(|| {
-        type_error(&format!(
-            "{path}: map key {key:?} isn't an integer claim label in the 32-bit range"
-        ))
-    })
 }
 
-/// Parses a canonical integer string ("12", "-7"), as object keys arrive.
-fn parse_label(key: &str) -> Option<i32> {
-    let label: i32 = key.parse().ok()?;
-    // Reject forms a number key wouldn't produce, such as "+1" or "01".
-    (label.to_string() == key).then_some(label)
+/// Reads a map key (CTA-5007-B §4.3.1) from JavaScript: a number or bigint
+/// (integer), a string (text), or an array of those. `path` names the map in
+/// errors.
+pub fn key_from_js(key: &JsValue, path: &str) -> Result<MapKey> {
+    key_from_js_at(key, path, 0)
+}
+
+/// As [`key_from_js`], for a key of a map at `depth`. An array key counts as
+/// one more nesting level, as in the core encoder.
+fn key_from_js_at(key: &JsValue, path: &str, depth: usize) -> Result<MapKey> {
+    if Array::is_array(key) {
+        check_container_depth(depth + 1, path)?;
+        let array: &Array = key.unchecked_ref();
+        let mut keys = Vec::with_capacity(array.length() as usize);
+        for item in array.iter() {
+            if Array::is_array(&item) {
+                return Err(type_error(&format!(
+                    "{path}: an array map key can't contain another array"
+                )));
+            }
+            keys.push(key_from_js_at(&item, path, depth + 1)?);
+        }
+        return Ok(MapKey::Array(keys));
+    }
+    if let Some(text) = key.as_string() {
+        return Ok(MapKey::Text(text));
+    }
+    if key.as_f64().is_some() && Number::is_safe_integer(key) {
+        // Safe integers are exact in an f64, so the cast is lossless.
+        return Ok(MapKey::Int(key.as_f64().unwrap_or_default() as i64));
+    }
+    if key.is_bigint() {
+        return Ok(MapKey::Int(bigint_to_i64(key, path)?));
+    }
+    Err(type_error(&format!(
+        "{path}: map key {key:?} must be a safe integer, a bigint, a string, \
+         or an array of those"
+    )))
+}
+
+/// Reads a plain object's key: a canonical integer string within
+/// ±`Number.MAX_SAFE_INTEGER` ("12", "-7") is an integer key, as a `number`
+/// key would produce, and anything else ("+1", "01", "aud") is a text key.
+fn object_key(key: String) -> MapKey {
+    const MAX_SAFE: i64 = (1 << 53) - 1;
+    match key.parse::<i64>() {
+        Ok(i) if (-MAX_SAFE..=MAX_SAFE).contains(&i) && i.to_string() == key => MapKey::Int(i),
+        _ => MapKey::Text(key),
+    }
 }
 
 pub(crate) fn is_plain_object(value: &JsValue) -> bool {

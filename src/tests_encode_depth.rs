@@ -15,7 +15,7 @@ fn nested(levels: usize, mixed: bool) -> CborValue {
     for i in 0..levels {
         value = match (mixed, i % 3) {
             (true, 1) => CborValue::Tag(1000, Box::new(value)),
-            (true, 2) => CborValue::Map(BTreeMap::from([(0, value)])),
+            (true, 2) => CborValue::map(BTreeMap::from([(0, value)])),
             _ => CborValue::Array(vec![value]),
         };
     }
@@ -67,7 +67,10 @@ fn deep_header_values_are_refused_too() {
         .algorithm(Algorithm::HmacSha256)
         .sign(KEY)
         .unwrap();
-    token.header.unprotected.insert(99, nested(32, false));
+    token
+        .header
+        .unprotected
+        .insert(99.into(), nested(32, false));
     assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(_))));
 }
 
