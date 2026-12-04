@@ -96,6 +96,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the token on any other connection"; before, the binding went unchecked
   unless the caller opted in. Outside MoQ, `catreplay` stays opt-in, as
   CTA-5007-B 4.6.6 allows.
+- CATU regular expressions must use POSIX ERE syntax, which CTA-5007-B
+  4.6.10 specifies, where it differs from the Rust regex syntax they're
+  compiled with. A pattern is rejected (`Error::InvalidUriClaim`) if it has
+  a backslash inside a bracket expression (POSIX reads `[\d]` as a
+  backslash or `d`; Rust read it as any digit), a `[` inside a bracket
+  expression other than a POSIX class, a set operation (`&&`, `--`, `~~`),
+  an escape before a letter, digit or space (`\d`, `\w`, `\s`, `\b`,
+  `\p{..}`, back-references, ...), a `(?` group or flag (`(?i)`,
+  `(?:..)`), or `{,n}`. Before, these compiled with Rust's meaning and could
+  match URIs the issuer didn't intend. Escaped punctuation (`\.`, `\/`)
+  and POSIX classes (`[[:digit:]]`) are unaffected.
 
 #### Migrating from 0.5
 
@@ -139,6 +150,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::UnverifiedClaim` unless it sets `verify_catreplay(true)` and
   `token_seen_before(..)`: `true` when the token's `cti` was already
   accepted on another connection.
+- Issuers whose CATU regexes use Rust- or PCRE-only syntax must rewrite them
+  in POSIX ERE: `[0-9]` for `\d`, `[[:alnum:]_]` for `\w`, and a capturing
+  `(..)` for `(?:..)` (check how any group values line up). POSIX ERE has no
+  case-insensitive flag, so drop `(?i)` and give each letter both cases:
+  `(?i)^/api$` becomes `^/[Aa][Pp][Ii]$`.
 
 ### Added
 

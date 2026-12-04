@@ -101,7 +101,7 @@ fn regex_null_group_values_only_require_the_pattern() {
         "does not match required regex pattern",
     );
     // A group that didn't participate is fine with a null value.
-    assert!(verify(path_regex("^/users/(?:(admin)|[a-z]+)/", &[None]), URI).is_ok());
+    assert!(verify(path_regex("^/users/((admin)|[a-z]+)/", &[None, None]), URI).is_ok());
     // Unanchored.
     assert!(verify(path_regex("/([0-9]+)", &[None]), URI).is_ok());
 }
@@ -601,4 +601,60 @@ fn percent_encoding_is_normalized() {
         "https://example.com/%G1%4",
         true,
     );
+}
+
+#[test]
+fn regex_syntax_outside_posix_ere_is_rejected() {
+    let uri = "https://example.com/v5/a.m3u8";
+    for (pattern, why) in [
+        // POSIX reads a backslash in brackets literally: [\d] is "\" or "d".
+        (r"^/v[\d]/", "backslash in a bracket"),
+        (r"^/v\d/", "the escape \\d"),
+        (r"\w+\.m3u8$", "the escape \\w"),
+        (r"\bm3u8", "the escape \\b"),
+        (r"\p{L}", "the escape \\p"),
+        (r"\x41", "the escape \\x"),
+        (r"\Am3u8", "the escape \\A"),
+        (r"(a)\1", "the escape \\1"),
+        ("(?i)/V5/", "(? groups"),
+        ("^/(?:v5)/", "(? groups"),
+        ("^/(?P<v>v5)/", "(? groups"),
+        ("^/v{,2}5", "{,n}"),
+        ("^/v[[5]]/", "a [ in a bracket"),
+        ("^/v[0-9&&5]/", "set operation"),
+        ("^/v[0-9--4]/", "set operation"),
+        ("^/v[[:word:]]/", "[:word:] isn't a POSIX character class"),
+        ("^/v[[.5.]]/", "collating elements"),
+        ("^/v[5", "unterminated bracket"),
+        ("m3u8\\", "trailing backslash"),
+    ] {
+        assert_uri_claim_error(
+            verify(path_regex(pattern, &[]), uri),
+            "Unsupported CATU regex syntax",
+        );
+        match verify(path_regex(pattern, &[]), uri) {
+            Err(Error::InvalidUriClaim(m)) => assert!(m.contains(why), "{pattern}: {m}"),
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn posix_ere_syntax_is_accepted() {
+    let uri = "https://example.com/v5/a.m3u8";
+    for pattern in [
+        "^/v[0-9]/",
+        "^/v[[:digit:]]+/[[:alpha:]]\\.m3u8$",
+        "\\.m3u8$",
+        "^\\/v5",
+        "^/v5/a\\.m3u8$",
+        "^/(v5|v6)/",
+        "^/v[^a-z]/",
+        "^/v5{1}/a{1,}\\.m3u8",
+        "[]a]\\.m3u8",
+        "[^]x]\\.m3u8$",
+        "^/v[a-z0-9-]",
+    ] {
+        verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
 }

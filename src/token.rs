@@ -2574,6 +2574,11 @@ fn verify_regex_match(
             "Malformed CATU regex group value for {component_name}: expected text or null, got {bad:?}"
         )));
     }
+    check_posix_ere(pattern).map_err(|reason| {
+        Error::InvalidUriClaim(format!(
+            "Unsupported CATU regex syntax in '{pattern}': {reason}"
+        ))
+    })?;
     let regex = Regex::new(pattern)
         .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
     // captures_len counts the implicit group 0, the whole match.
@@ -2597,6 +2602,103 @@ fn verify_regex_match(
         )));
     }
     Ok(())
+}
+
+/// Reject CATU regex syntax that POSIX ERE (the syntax CTA-5007-B 4.6.10
+/// specifies) and the Rust regex engine read differently, so a pattern
+/// never matches URIs its issuer didn't intend.
+///
+/// Accepted: literals; `.` `^` `$` `|` `(` `)` `*` `+` `?` and `{m}`
+/// `{m,}` `{m,n}`; a backslash before ASCII punctuation (`\.` `\/` `\*`),
+/// which both read as that character; and bracket expressions (`[a-z]`,
+/// `[^0-9]`, a leading `]` as a literal) with the POSIX character classes
+/// such as `[[:digit:]]`.
+///
+/// Rejected, although the Rust engine would compile them:
+/// - a backslash inside a bracket expression, which POSIX reads literally
+///   (`[\d]` is a backslash or a `d`) and Rust as an escape;
+/// - a `[` inside a bracket expression other than a `[:class:]`, which
+///   POSIX reads literally and Rust as a nested class, and the set
+///   operators `&&` `--` `~~`; collating elements `[.x.]` and equivalence
+///   classes `[=x=]`, which Rust doesn't support;
+/// - a backslash before a letter, digit, space or non-ASCII character:
+///   `\d` `\w` `\s` `\b` `\p{..}` `\x..` `\A` `\z` `\Q` and the like,
+///   which aren't POSIX ERE, and back-references;
+/// - `(?` groups and flags (`(?i)`, `(?:..)`, named groups);
+/// - `{,n}`.
+fn check_posix_ere(pattern: &str) -> Result<(), String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => match chars.get(i + 1) {
+                Some(c) if c.is_ascii_punctuation() => i += 2,
+                Some(c) => return Err(format!("the escape \\{c} isn't POSIX ERE")),
+                None => return Err("a trailing backslash".to_string()),
+            },
+            '(' if chars.get(i + 1) == Some(&'?') => {
+                return Err("(? groups and flags aren't POSIX ERE".to_string())
+            }
+            '{' if chars.get(i + 1) == Some(&',') => return Err("{,n} isn't POSIX ERE".to_string()),
+            '[' => i = check_posix_bracket(&chars, i)?,
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Checks the bracket expression starting at `chars[start]` (a `[`) and
+/// returns the index just past its closing `]`.
+fn check_posix_bracket(chars: &[char], start: usize) -> Result<usize, String> {
+    const CLASSES: [&str; 12] = [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ];
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'^') {
+        i += 1;
+    }
+    // A `]` first in the list is a literal, in both dialects.
+    if chars.get(i) == Some(&']') {
+        i += 1;
+    }
+    loop {
+        let next = chars.get(i + 1).copied();
+        match chars.get(i) {
+            None => return Err("an unterminated bracket expression".to_string()),
+            Some(']') => return Ok(i + 1),
+            Some('\\') => {
+                return Err(
+                    "a backslash in a bracket expression is literal in POSIX ERE".to_string(),
+                )
+            }
+            Some('[') => match next {
+                Some(':') => {
+                    let name_start = i + 2;
+                    let end = (name_start..chars.len().saturating_sub(1))
+                        .find(|&j| chars[j] == ':' && chars[j + 1] == ']')
+                        .ok_or("an unterminated [: character class")?;
+                    let name: String = chars[name_start..end].iter().collect();
+                    if !CLASSES.contains(&name.as_str()) {
+                        return Err(format!("[:{name}:] isn't a POSIX character class"));
+                    }
+                    i = end + 2;
+                }
+                Some('.') | Some('=') => {
+                    return Err(
+                        "collating elements and equivalence classes aren't supported".to_string(),
+                    )
+                }
+                _ => return Err("a [ in a bracket expression is literal in POSIX ERE".to_string()),
+            },
+            Some(&c @ ('&' | '-' | '~')) if next == Some(c) => {
+                return Err(format!(
+                    "{c}{c} in a bracket expression is a set operation, not POSIX ERE"
+                ))
+            }
+            Some(_) => i += 1,
+        }
+    }
 }
 
 /// Maximum nesting depth of maps and arrays accepted when decoding.
