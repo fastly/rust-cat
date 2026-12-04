@@ -429,6 +429,20 @@ pub mod catr {
         key_ok && value.is_none_or(is_sf_bare_item)
     }
 
+    /// Padded base64 (RFC 4648 4) that decodes, as RFC 8941 4.1.8 serialises
+    /// a byte sequence: a multiple of four characters, with `=` only as up to
+    /// two final padding characters
+    fn is_base64(s: &[u8]) -> bool {
+        if s.len() % 4 != 0 {
+            return false;
+        }
+        let padding = s.iter().rev().take_while(|c| **c == b'=').count();
+        padding <= 2
+            && s[..s.len() - padding]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
+    }
+
     /// An RFC 8941 3.3 bare item: integer, decimal, string, token, byte
     /// sequence or boolean
     fn is_sf_bare_item(v: &str) -> bool {
@@ -455,13 +469,7 @@ pub mod catr {
                 }
                 true
             }
-            Some(b':') => {
-                b.len() >= 2
-                    && b[b.len() - 1] == b':'
-                    && b[1..b.len() - 1]
-                        .iter()
-                        .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(c))
-            }
+            Some(b':') => b.len() >= 2 && b[b.len() - 1] == b':' && is_base64(&b[1..b.len() - 1]),
             Some(b'?') => v == "?0" || v == "?1",
             Some(c) if c.is_ascii_alphabetic() || *c == b'*' => b[1..]
                 .iter()

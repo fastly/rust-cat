@@ -106,7 +106,15 @@ fn catr_builders_produce_valid_claims() {
             300,
             None,
             Some("CTA-Common-Access-Token"),
-            Some(vec!["a=1", "b", "c=?1", "d=\"x y\"", "e=tok/en"]),
+            Some(vec![
+                "a=1",
+                "b",
+                "c=?1",
+                "d=\"x y\"",
+                "e=tok/en",
+                "f=:aGk=:",
+                "g=::",
+            ]),
         ),
         catr::redirect_renewal(300, Some(30), Some(307)),
         catr::redirect_renewal(300, None, None),
@@ -216,6 +224,18 @@ fn catr_rejects_what_a_recipient_must_not_renew() {
         ),
         (
             catr::header_renewal(300, None, None, Some(vec!["a=?2"])),
+            "RFC 8941",
+        ),
+        (
+            catr::header_renewal(300, None, None, Some(vec!["a=:A:"])),
+            "RFC 8941",
+        ),
+        (
+            catr::header_renewal(300, None, None, Some(vec!["a=:ab=c:"])),
+            "RFC 8941",
+        ),
+        (
+            catr::header_renewal(300, None, None, Some(vec!["a=:abc=d==:"])),
             "RFC 8941",
         ),
         // Redirect status codes
