@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidNetworkClaim`. `ClaimKey.Geohash` (282). Contradictory verify
   options (`skipAudienceCheck` with `audience`, `notRelevant` with that
   claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
+  So does a `moqtLabels`, when signing or verifying, whose `moqt` and `reval`
+  are the same label (an omitted one counts as its default).
   Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
   `Buffer` is one); anything else throws a `TypeError`, rather than being
   copied as zero bytes. A string with a lone surrogate, which has no UTF-8
