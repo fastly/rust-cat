@@ -145,8 +145,7 @@ pub mod utils;
 mod tests_clock;
 
 pub use cat_claims::{
-    catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
-    catnetprint, catnip, catpor, catr, catreplay, cattpk, catu, catv,
+    catdpop, catgeoiso3166, catm, catnetprint, catnip, catr, catreplay, catu, catv,
 };
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
