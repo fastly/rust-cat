@@ -50,9 +50,12 @@ fn one_level_deeper_is_refused_when_signing() {
 }
 
 #[test]
-fn a_very_deep_value_is_refused_without_deep_recursion() {
+fn a_far_deeper_value_is_refused() {
+    // Encoding stops at the limit rather than walking the whole value. Kept
+    // to a few hundred levels: building, cloning and dropping the value
+    // recurse once per level, which would overflow wasm's small stack.
     assert!(matches!(
-        sign(nested(2000, false)),
+        sign(nested(300, false)),
         Err(Error::InvalidFormat(_))
     ));
 }
