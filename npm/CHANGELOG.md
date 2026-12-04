@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A typed `catu` (URI) claim: `TokenSpec.catu`, keyed by URI component name
+  (`{ host: { suffix: ".example.com" }, path: [{ prefix: "/a" }] }`), and
+  `Token.catuClaim()`, which reads it back in the same shape. An empty
+  array lists a component with no match, which restricts nothing, so a
+  decoded claim signs back to the same bytes. Each match's value is read
+  once. Unknown
+  components and match kinds, a repeated kind on a component, and `catu`
+  together with `claims[ClaimKey.Catu]` throw a `TypeError`. New types:
+  `CatuSpec`, `CatuClaim`, `UriComponentName`, `UriMatchSpec` and `UriMatch`.
 - The first version: `signToken`, `verifyToken`, `decodeToken` and the `Token`
   class for HS256, ES256 and PS256 tokens; `CatError` codes; claim-label and
   claim-value enums; `base64UrlEncode`, `base64UrlDecode`, `pemToDer` and
@@ -35,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidNetworkClaim`. `ClaimKey.Geohash` (282). Contradictory verify
   options (`skipAudienceCheck` with `audience`, `notRelevant` with that
   claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
+  So does a `moqtLabels`, when signing or verifying, whose `moqt` and `reval`
+  are the same label (an omitted one counts as its default).
   Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
   `Buffer` is one); anything else throws a `TypeError`, rather than being
   copied as zero bytes. A string with a lone surrogate, which has no UTF-8
@@ -67,3 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prefixes longer than /24 or /56. **Not CTA-5007-B conformant** in an
   unencrypted token; only verifiers that opt in accept it.
 - `moqt` scopes are encoded with their actions sorted and deduplicated.
+- Name lookups: `claimName(label)` and `claimLabel(name)` for every
+  `ClaimKey` (`claimName(ClaimKey.MoqtReval)` is `"moqt-reval"`),
+  `headerParamName` / `headerParamLabel` for the COSE header parameters
+  (`alg`, `crit`, `kid`), and `replayValueName` / `replayValueFromName` for
+  `catreplay` values (`permitted`, `prohibited`, `reuse_detection`). Each
+  returns `undefined` for a code or name it doesn't know; names are matched
+  exactly, case-sensitively.

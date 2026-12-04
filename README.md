@@ -552,7 +552,27 @@ let token_builder = TokenBuilder::new()
     .custom_cbor(cat_keys::CATU, catu::create(catu_components));
 ```
 
-The CATU module provides several match types:
+The typed `CatuClaim` builds the same claim, and reads one back from a token. A component can hold several matches of different types, which must all hold:
+
+```rust
+use common_access_token::{CatuClaim, TokenBuilder, UriComponent, UriMatch};
+
+// A component holds one match of each type: a second one is an error
+let claim = CatuClaim::new()
+    .with(UriComponent::Scheme, UriMatch::Exact("https".into()))?
+    .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))?
+    .with(UriComponent::Path, UriMatch::Prefix("/content".into()))?
+    .with(UriComponent::Path, UriMatch::Suffix(".m3u8".into()))?;
+
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .catu(claim);
+
+// Reading it back: Ok(None) without the claim, an error if it's malformed
+// let claim = token.catu_claim()?;
+```
+
+The CATU module provides several match types (`UriMatch` has one variant for each):
 
 - `exact_match` - exact text match
 - `prefix_match` - prefix match
@@ -684,6 +704,14 @@ The `cat_keys` module provides constants for all CAT-specific claim keys:
 - `CATR` - Common Access Token Renewal (catr) claim key
 - `CATNETPRINT` - Common Access Token Network Fingerprint (catnetprint) claim
   key; provisional, see below
+
+`cat_keys::name` and `cat_keys::from_name` map these keys to their names and
+back (`cat_keys::name(cat_keys::CATU)` is `Some("catu")`). `cwt_keys`,
+`moqt_keys`, `cose_labels` and `replay_values` have the same pair, and
+`claim_name` / `claim_label` cover every claim key in `cwt_keys`, `cat_keys`
+and `moqt_keys`. Names are matched exactly (case-sensitive), and the names of
+provisional keys (`catnetprint`, `moqt`, `moqt-reval`) describe their default
+keys.
 
 ### CATNETPRINT (Common Access Token Network Fingerprint)
 

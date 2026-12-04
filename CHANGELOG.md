@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifier's (`CATM claim lists no methods`, for example), and the verifier
   reports `catreplay::create`'s (`catreplay 7 isn't defined; use 0, 1 or 2`).
   The error variants are unchanged.
+- `verify_claims` parses the `catu` claim with `CatuClaim::from_cbor` before
+  evaluating any match, so a malformed claim is reported as malformed even
+  when an earlier match also fails. Before, verification stopped
+  at the first failure in claim order. Which tokens are accepted is
+  unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
 
 #### Migrating from 0.6
 
@@ -103,9 +108,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a claim built with `catnip::create_allowing_precise` can be signed. **Not
   CTA-5007-B conformant**, as for the verifier option. ASN ranges and ASN 0
   are still refused.
+- Names for codes: `cwt_keys`, `cat_keys`, `moqt_keys`, `cose_labels` and
+  `replay_values` each have `name(code)` and `from_name(name)`
+  (`cat_keys::name(312)` is `Some("catu")`), and the crate-level
+  `claim_name(label)` and `claim_label(name)` cover every claim key in
+  `cwt_keys`, `cat_keys` and `moqt_keys`. Names are the spec spellings
+  (`moqt-reval`; `reuse_detection` for catreplay 2, as the `catreplay`
+  builder spells it), and `from_name` is exact and case-sensitive. The names
+  of `catnetprint`, `moqt` and `moqt-reval` describe their provisional
+  default keys, not a label a verifier overrides. `MoqtAction::from_name`
+  reads the draft's names (`"SUBSCRIBE_NAMESPACE"`), as `Display` writes
+  them.
+- A typed `catu` (URI) claim, `CatuClaim`, with `UriComponent` (`code`,
+  `from_code`, `as_str`, `FromStr`, `Display`) and `UriMatch` (`Exact`,
+  `Prefix`, `Suffix`, `Contains`, `Regex`, `Sha256`, `Sha512_256`, with
+  `match_type` and `type_name`). Build one with `CatuClaim::new().with(..)`
+  and set it with `TokenBuilder::catu`; read one back with
+  `Token::catu_claim`. `CatuClaim::from_cbor` applies the verifier's shape
+  rules with its messages, and `to_cbor` encodes as the `catu::*` builders
+  do, which still work. A component holds at most one match of each type, so
+  `with` fails with `Error::InvalidUriClaim` for a second match of a type
+  the component already has, rather than dropping a restriction.
+  `with_unrestricted` lists a component with no match, as a decoded claim
+  can, so it re-encodes as signed.
 
 ### Fixed
 
+- `VerificationOptions` with `verify_moqt` on and `moqt_claim_labels` whose
+  `moqt` and `reval` labels are equal are rejected as contradictory
+  (`Error::InvalidOptions`). Before, `moqt-reval` was read from the `moqt`
+  claim: verification of any token with a `moqt` claim failed with a
+  misleading `InvalidMoqtClaim`.
 - Signing or encoding a token whose claim or header values nest deeper than
   the decoder accepts (`MAX_NESTING_DEPTH`, counted the same way) fails with
   `Error::InvalidFormat`. Before, such a token signed but could never be

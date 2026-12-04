@@ -138,6 +138,7 @@
 //! ```
 
 pub mod cat_claims;
+pub mod catu_claim;
 pub mod claims;
 pub mod constants;
 pub mod error;
@@ -152,11 +153,12 @@ mod tests_clock;
 pub use cat_claims::{
     catdpop, catgeoiso3166, catm, catnetprint, catnip, catr, catreplay, catu, catv,
 };
+pub use catu_claim::{CatuClaim, UriComponent, UriMatch};
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
-    cat_keys, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
-    moqt_match_types, netprint_params, renewal_params, renewal_types, replay_values,
-    uri_components, FingerprintType,
+    cat_keys, claim_label, claim_name, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types,
+    moqt_actions, moqt_keys, moqt_match_types, netprint_params, renewal_params, renewal_types,
+    replay_values, uri_components, FingerprintType,
 };
 pub use error::Error;
 pub use header::{
@@ -193,6 +195,8 @@ mod tests_catnip;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]
+mod tests_catu_claim;
+#[cfg(test)]
 mod tests_catv;
 #[cfg(test)]
 mod tests_cbor_tags;
@@ -212,5 +216,7 @@ mod tests_kid;
 mod tests_map_keys;
 #[cfg(test)]
 mod tests_moqt;
+#[cfg(test)]
+mod tests_names;
 #[cfg(test)]
 mod tests_restrictive;

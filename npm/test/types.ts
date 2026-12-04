@@ -6,14 +6,23 @@ import {
   FingerprintType,
   MatchType,
   MoqtAction,
+  ReplayValue,
   UriComponent,
+  claimLabel,
+  claimName,
   decodeToken,
+  headerParamLabel,
+  headerParamName,
+  replayValueFromName,
+  replayValueName,
   signToken,
   verifyToken,
   type Algorithm,
   type CatError,
   type CborMap,
   type CborValue,
+  type CatuClaim,
+  type CatuSpec,
   type MapKey,
   type MoqtScope,
   type MoqtScopeSpec,
@@ -138,3 +147,38 @@ if (settings) {
 }
 const network: CatError["code"] = "InvalidNetworkClaim";
 const geohash: number = ClaimKey.Geohash;
+
+// Name lookups return undefined for unknown codes and names.
+const catuName: string | undefined = claimName(ClaimKey.Catu);
+const catuLabel: ClaimKey | undefined = claimLabel("catu");
+const anyLabel: number | undefined = claimLabel("catu");
+// @ts-expect-error the name may be undefined
+const definiteName: string = claimName(1);
+// @ts-expect-error the label may be undefined
+const definiteLabel: number = claimLabel("iss");
+// @ts-expect-error a label is a number
+claimName("iss");
+// @ts-expect-error a name is a string
+claimLabel(1);
+const kidName: string | undefined = headerParamName(4);
+const kidLabel: number | undefined = headerParamLabel("kid");
+const replayName: string | undefined = replayValueName(ReplayValue.ReuseDetection);
+const replayValue: ReplayValue | undefined = replayValueFromName("reuse_detection");
+// @ts-expect-error the value may be undefined
+const definiteReplay: ReplayValue = replayValueFromName("prohibited");
+// Typed catu
+const catuSpec: CatuSpec = {
+  host: { suffix: ".example.com" },
+  path: [{ prefix: "/a" }, { regex: "^/a/([0-9]+)$", groups: [null] }],
+  parent_path: { sha256: new Uint8Array(32) },
+};
+const catuToken = decodeToken(signToken({ alg, catu: catuSpec }, key));
+const catuClaim: CatuClaim | undefined = catuToken.catuClaim();
+const hostMatch = catuClaim?.host?.[0];
+// @ts-expect-error unknown URI component
+signToken({ alg, catu: { hostname: { exact: "a" } } }, key);
+// @ts-expect-error unknown match kind
+signToken({ alg, catu: { host: { equals: "a" } } }, key);
+// @ts-expect-error hash matches are bytes
+signToken({ alg, catu: { host: { sha256: "00" } } }, key);
+export { hostMatch };

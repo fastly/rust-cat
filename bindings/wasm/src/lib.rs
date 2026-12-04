@@ -8,6 +8,7 @@
 //! (see [`cbor`]). Every options object rejects unknown keys, so a misspelled
 //! check (`expectedIssur`) fails loudly instead of being skipped.
 
+mod catu;
 mod cbor;
 mod constants;
 mod error;
@@ -16,7 +17,7 @@ mod moqt;
 
 use common_access_token as cat;
 use common_access_token::{
-    cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    cwt_keys, Algorithm, Audience, CborValue, KeyId, MapKey, RegisteredClaims, TokenBuilder,
     VerificationOptions, VerifyingKey,
 };
 use js_sys::{Array, Map, Uint8Array};
@@ -110,6 +111,12 @@ export interface TokenSpec {
    * claims are signed as given.
    */
   claims?: CborMap;
+  /**
+   * The `catu` claim (CTA-5007-B 4.6.10), keyed by URI component name: the
+   * URI the token may be used for. Every match on every component must hold.
+   * Can't be combined with `claims[ClaimKey.Catu]`.
+   */
+  catu?: CatuSpec;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
   moqt?: MoqtScopeSpec[];
   /**
@@ -132,6 +139,56 @@ export interface TokenSpec {
    */
   allowUnencryptedPreciseCatnip?: boolean;
 }
+
+/** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
+export type UriComponentName =
+  | "scheme"
+  | "host"
+  | "port"
+  | "path"
+  | "query"
+  | "parent_path"
+  | "filename"
+  | "stem"
+  | "extension";
+
+/**
+ * A `catu` match, exactly one kind. Text matches compare the normalized
+ * component; the hash matches compare its SHA-256 or SHA-512/256 digest.
+ *
+ * `regex` is a POSIX extended regular expression, unanchored. Each `groups`
+ * entry stands for a capture group: `null` matches anything. Verifiers reject
+ * a claim whose pattern uses non-POSIX syntax, that lists more groups than the
+ * pattern has, or that gives a string for any group (POSIX capture semantics
+ * aren't implemented).
+ */
+export type UriMatchSpec =
+  | { exact: string }
+  | { prefix: string }
+  | { suffix: string }
+  | { contains: string }
+  | { regex: string; groups?: (string | null)[] }
+  | { sha256: Uint8Array }
+  | { sha512_256: Uint8Array };
+
+/** A decoded `catu` match. A regex always has `groups`. */
+export type UriMatch =
+  | { exact: string }
+  | { prefix: string }
+  | { suffix: string }
+  | { contains: string }
+  | { regex: string; groups: (string | null)[] }
+  | { sha256: Uint8Array }
+  | { sha512_256: Uint8Array };
+
+/**
+ * A `catu` claim to sign: one match, or several of different kinds (all must
+ * hold), per component.
+ */
+export type CatuSpec = { [C in UriComponentName]?: UriMatchSpec | UriMatchSpec[] };
+
+/** A decoded `catu` claim. Each component's matches are in an array. */
+export type CatuClaim = { [C in UriComponentName]?: UriMatch[] };
 
 /** A namespace field or track name. Strings are encoded as UTF-8. */
 export type MoqtName = string | Uint8Array;
@@ -173,6 +230,8 @@ export interface MoqtRequest {
 /**
  * Claim labels for `moqt` and `moqt-reval`. IANA hasn't assigned them; the
  * defaults (`ClaimKey.Moqt`, `ClaimKey.MoqtReval`) are the draft's placeholders.
+ * The two must differ (an omitted one counts as its default), and neither can
+ * be a registered claim (1-7); otherwise a `TypeError` is thrown.
  */
 export interface MoqtClaimLabels {
   moqt?: number;
@@ -363,6 +422,7 @@ pub fn sign_token(
             "iat",
             "cti",
             "claims",
+            "catu",
             "moqt",
             "moqtReval",
             "moqtLabels",
@@ -415,9 +475,22 @@ pub fn sign_token(
                      exp, nbf, iat or cti field"
                 )));
             }
-            custom_labels.push(label.clone());
+            custom_labels.push((label.clone(), "claims"));
             builder = builder.custom_cbor(label, value);
         }
+    }
+
+    let catu = spec.get("catu")?;
+    if !catu.is_undefined() {
+        let label = cat::cat_keys::CATU;
+        if custom_labels.iter().any(|(l, _)| *l == MapKey::from(label)) {
+            return Err(type_error(&format!(
+                "spec.catu: label {label} is also set in spec.claims"
+            )));
+        }
+        let claim = catu::parse_claim(&catu, "spec.catu")?;
+        custom_labels.push((label.into(), "catu"));
+        builder = builder.catu(claim);
     }
 
     let moqt = spec.get("moqt")?;
@@ -430,13 +503,18 @@ pub fn sign_token(
     // A moqt claim can also be given in spec.claims, under the moqt label;
     // tell validate_claims, so the MoQ rules apply to it there too.
     builder = builder.moqt_label(labels.moqt);
-    let mut claim_label = |field: &str, label: i32| {
-        if custom_labels.contains(&label.into()) {
+    let mut claim_label = |field: &'static str, label: i32| {
+        // parse_labels keeps moqt and moqtReval apart, but name whichever
+        // field the label came from so the message can't blame the wrong one.
+        if let Some((_, source)) = custom_labels
+            .iter()
+            .find(|(l, _)| *l == MapKey::from(label))
+        {
             return Err(type_error(&format!(
-                "spec.{field}: label {label} is also set in spec.claims"
+                "spec.{field}: label {label} is also set in spec.{source}"
             )));
         }
-        custom_labels.push(label.into());
+        custom_labels.push((label.into(), field));
         Ok(label)
     };
     if !moqt.is_undefined() {
@@ -773,6 +851,16 @@ impl Token {
     ) -> Result<()> {
         let options = parse_verify_options(&options)?;
         self.inner.verify_claims(&options).map_err(cat_error)
+    }
+
+    /// The `catu` (URI) claim, keyed by component name, or `undefined`
+    /// without one. Throws a `CatError` (`InvalidUriClaim`) if it's malformed.
+    #[wasm_bindgen(js_name = catuClaim, unchecked_return_type = "CatuClaim | undefined")]
+    pub fn catu_claim(&self) -> Result<JsValue> {
+        match self.inner.catu_claim().map_err(cat_error)? {
+            Some(claim) => catu::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     /// The `moqt` claim's scopes, read from `label` (default `ClaimKey.Moqt`).
