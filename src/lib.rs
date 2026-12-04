@@ -187,6 +187,8 @@ mod tests_builders;
 #[cfg(test)]
 mod tests_catdpop;
 #[cfg(test)]
+mod tests_cath;
+#[cfg(test)]
 mod tests_catm;
 #[cfg(test)]
 mod tests_catnetprint;

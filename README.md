@@ -315,7 +315,7 @@ token.verify_claims(&cat_options).expect("Failed to verify CAT-specific claims")
 
 #### Restrictive claims
 
-A token's `catu`, `catm`, `catnip` and `catnetprint` claims restrict the request
+A token's `catu`, `catm`, `cath`, `catnip` and `catnetprint` claims restrict the request
 it can be used for, and this library can't see the request. So `verify_claims`
 checks each one against the context you pass, and rejects a token carrying one
 whose context you didn't pass (`UnverifiedClaim`): CTA-5007-B §4.3.1.2 accepts a
@@ -325,6 +325,7 @@ claim only if what it asserts is "true or not relevant to the recipient".
 |---|---|
 | `catu` | `uri` |
 | `catm` | `http_method` |
+| `cath` | `request_header` (once per field line) or `request_headers` |
 | `catnip` | `client_ip` and/or `client_asn` |
 | `catnetprint` | `fingerprint_type` and `fingerprint_value` |
 
@@ -349,7 +350,7 @@ doesn't know the client's IP should still reject a token restricted to some
 networks, which is the default.
 
 Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
-those four claims can be listed, and not while their context is also passed
+those five claims can be listed, and not while their context is also passed
 (`InvalidOptions`). Under `verify_moqt`, `catm` is treated as not relevant,
 since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
 WebTransport, the session URL).
@@ -358,7 +359,7 @@ WebTransport, the session URL).
 `token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
 MAY; `token_seen_before` alone does nothing. Claims this library
 doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
-recipient doesn't understand: `catpor`, `catalpn`, `cath`, `catgeoiso3166`,
+recipient doesn't understand: `catpor`, `catalpn`, `catgeoiso3166`,
 `catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
 `catr` (which a renewal service, not a verifier, acts on).
 
@@ -513,7 +514,7 @@ A `moqt` claim under a label other than the default counts when written with
 `moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
 applies these checks.
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. This crate doesn't verify CATH yet: a token carrying it is accepted without its headers being checked.
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. CATH is verified (see [CATH](#cath-common-access-token-header)) but has no builder yet.
 
 | Claim | Key | CTA-5007-B |
 |---|---|---|
@@ -626,6 +627,37 @@ let token_builder = TokenBuilder::new()
     // ... other token configuration ...
     .custom_array(cat_keys::CATM, catm::create(allowed_methods).unwrap());
 ```
+
+### CATH (Common Access Token Header)
+
+The CATH claim (CTA-5007-B §4.6.13) restricts the request headers: a map from
+header names to the same match conditions `catu` uses. Every member must be
+satisfied by a header of that name, compared case-insensitively. Pass the
+request's header field lines, once per line:
+
+```rust
+use common_access_token::VerificationOptions;
+
+let options = VerificationOptions::new()
+    .request_header("User-Agent", "Mozilla/5.0")
+    .request_header("Accept", "text/html")
+    .request_header("Accept", "*/*"); // combined as "text/html, */*"
+```
+
+Field lines with the same name are combined before matching (RFC 9110 §5.3),
+joined with `", "` in the order given. `Cookie` lines are joined with `"; "`, as
+HTTP/2 and HTTP/3 split cookies are (RFC 9113 §8.2.3, RFC 9114 §4.2.1). Each
+value is trimmed of surrounding spaces and tabs. A member is never satisfied by
+a missing header, nor by one whose combined value is empty, even for an exact
+match on `""`. Leave out a value that isn't valid UTF-8 rather than converting
+it lossily, so a member for it fails.
+
+Values are matched exactly as `catu` matches URI components, including its
+regular-expression rules and limits. Mismatch messages name the header but not
+its value, which can be a credential. A claim that isn't a map of text keys to
+match conditions, or that lists a header twice (compared case-insensitively),
+is rejected with `Error::InvalidHeaderClaim`, as are failed matches. There's no
+builder yet; build the claim with `CborValue::map`, which takes text keys.
 
 ### CATNIP (Common Access Token Network IP)
 
@@ -844,6 +876,13 @@ Notes for validators:
   and `token_seen_before`. Set `token_seen_before(true)` only when the token's
   `cti` was already accepted on a *different* connection; reuse on the same
   connection is allowed.
+- **Other restrictive claims.** `catm` is treated as not relevant under
+  `verify_moqt`, since a MoQ action has no HTTP method. `cath` isn't: a
+  WebTransport session is opened by an HTTP request, whose headers (`Origin`,
+  for example) a `cath` claim can restrict, so pass them with
+  `request_header`. Over native QUIC there are no request headers, so list
+  `cath` in `not_relevant` there. Either way, a token with `cath` is rejected
+  (`UnverifiedClaim`) until you've said which.
 - **Forwarding upstream.** Forward the raw token bytes you received.
   `to_bytes()` re-encodes the outer COSE structure.
 

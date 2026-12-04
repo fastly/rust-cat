@@ -241,8 +241,8 @@ export interface MoqtClaimLabels {
 /**
  * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
  * are checked when present. A token that restricts the request (catu, catm,
- * catnip, catnetprint) is checked against what you pass: `uri`, `method`,
- * `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
+ * cath, catnip, catnetprint) is checked against what you pass: `uri`,
+ * `method`, `headers`, `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
  * rejected (`UnverifiedClaim`), since its restriction can't be judged; pass
  * every piece of request context you have, and list a claim that genuinely
  * can't apply to you in `notRelevant`. catreplay is checked when you pass
@@ -295,6 +295,16 @@ export interface VerifyOptions {
   uri?: string;
   /** HTTP method to check the catm claim against (compared exactly). */
   method?: string;
+  /**
+   * The request's headers, to check the cath claim against: a fetch
+   * `Headers` object, any iterable of `[name, value]` pairs (one per field
+   * line), or an object from names to a value or an array of values. Names
+   * compare case-insensitively. Repeated names are combined in order, joined
+   * with `", "` (`Cookie` with `"; "`). A missing or empty header never
+   * satisfies a cath member. Passing `headers`, even empty, says the request
+   * has no others.
+   */
+  headers?: Iterable<readonly [string, string]> | Record<string, string | readonly string[]>;
   /** The client's IP address, to check the catnip claim against. */
   clientIp?: string;
   /**
@@ -310,11 +320,13 @@ export interface VerifyOptions {
    */
   allowUnencryptedPreciseCatnip?: boolean;
   /**
-   * Restrictive claims that can't apply to this recipient (catu, catm, catnip,
-   * catnetprint, by `ClaimKey`), so tokens carrying them aren't rejected for
-   * want of context. Listing one that does apply is **not CTA-5007-B
-   * conformant**. Any other claim, or one whose context you also pass, throws
-   * a `TypeError`. Under `moqt`, catm is treated as not relevant.
+   * Restrictive claims that can't apply to this recipient (catu, catm, cath,
+   * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
+   * rejected for want of context. Listing one that does apply is **not
+   * CTA-5007-B conformant**. Any other claim, or one whose context you also
+   * pass, throws a `TypeError`. Under `moqt`, catm is treated as not
+   * relevant; cath isn't (pass the headers of the request that opened a
+   * WebTransport session, or list cath over native QUIC).
    */
   notRelevant?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
@@ -369,6 +381,7 @@ export type CatErrorCode =
   | "InvalidClaimValue"
   | "InvalidRegisteredClaim"
   | "InvalidUriClaim"
+  | "InvalidHeaderClaim"
   | "InvalidMethodClaim"
   | "InvalidRenewalClaim"
   | "ReplayViolation"
@@ -995,6 +1008,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "skipCatvCheck",
             "uri",
             "method",
+            "headers",
             "tokenSeenBefore",
             "fingerprint",
             "catnetprintLabel",
@@ -1055,6 +1069,10 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(method) = fields.string("method")? {
         options = options.verify_catm(true).http_method(method);
+    }
+    let headers = fields.get("headers")?;
+    if !headers.is_undefined() {
+        options = options.request_headers(parse_request_headers(&headers, "options.headers")?);
     }
     if let Some(seen) = fields.boolean("tokenSeenBefore")? {
         options = options.verify_catreplay(true).token_seen_before(seen);
@@ -1156,6 +1174,59 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
     }
     Ok(options)
+}
+
+/// Reads request headers: an object from names to a string or an array of
+/// strings, or any iterable of `[name, value]` pairs (a fetch `Headers`
+/// object, a `Map`, an array). Each pair is one field line.
+fn parse_request_headers(value: &JsValue, path: &str) -> Result<Vec<(String, String)>> {
+    let expected = || {
+        type_error(&format!(
+            "{path}: must be a Headers object, an iterable of [name, value] pairs, \
+             or an object of header names to strings"
+        ))
+    };
+    let string = |v: &JsValue, at: &str| {
+        cbor::js_string(v, at)?.ok_or_else(|| type_error(&format!("{at}: must be a string")))
+    };
+    let mut lines = Vec::new();
+    if cbor::is_plain_object(value) {
+        let object: &js_sys::Object = value.unchecked_ref();
+        for key in js_sys::Object::keys(object).iter() {
+            let name = string(&key, &format!("{path} key"))?;
+            let at = format!("{path}[{name:?}]");
+            let entry = js_sys::Reflect::get(object, &key)?;
+            if Array::is_array(&entry) {
+                for (i, v) in Array::from(&entry).iter().enumerate() {
+                    lines.push((name.clone(), string(&v, &format!("{at}[{i}]"))?));
+                }
+            } else {
+                lines.push((name, string(&entry, &at)?));
+            }
+        }
+        return Ok(lines);
+    }
+    // try_iter reads Symbol.iterator, which throws on a primitive, and a
+    // string, though iterable, isn't a list of field lines.
+    if !value.is_object() {
+        return Err(expected());
+    }
+    let Some(iter) = js_sys::try_iter(value)? else {
+        return Err(expected());
+    };
+    for (i, pair) in iter.enumerate() {
+        let pair = pair?;
+        let at = format!("{path}[{i}]");
+        let pair = pair
+            .dyn_ref::<Array>()
+            .filter(|p| p.length() == 2)
+            .ok_or_else(|| type_error(&format!("{at}: must be a [name, value] pair")))?;
+        lines.push((
+            string(&pair.get(0), &format!("{at}[0]"))?,
+            string(&pair.get(1), &format!("{at}[1]"))?,
+        ));
+    }
+    Ok(lines)
 }
 
 /// Reads a byte argument, which must be a `Uint8Array` (a Node.js `Buffer`

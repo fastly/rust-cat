@@ -50,6 +50,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when an earlier match also fails. Before, verification stopped
   at the first failure in claim order. Which tokens are accepted is
   unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
+- **Breaking:** the `cath` claim (CTA-5007-B §4.6.13, which recipients MUST
+  support) is enforced. Before, it was ignored, so a token restricted to
+  certain request headers was accepted with any. It's now a restrictive claim
+  like `catu`: checked against the request headers passed with
+  `VerificationOptions::request_header` / `request_headers`, and rejected
+  (`UnverifiedClaim`) when none are passed, unless listed in `not_relevant`.
+  Every member needs a header of that name (compared case-insensitively) whose
+  combined value matches as `catu` values do; a missing or empty header never
+  satisfies one. Field lines are combined with `", "`, `Cookie` lines with
+  `"; "`. A malformed claim, including one listing a header twice, is
+  rejected with the new `Error::InvalidHeaderClaim`, as is a mismatch.
+  Mismatch messages leave out header values. Under `verify_moqt`, `cath` isn't
+  exempt, unlike `catm`.
 
 #### Migrating from 0.6
 
@@ -76,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integer-keyed maps.
 - An issuer whose CATU regexes exceed these limits must simplify them.
   Ordinary path, host and extension patterns are far below them.
+- A verifier that may see tokens with `cath` passes the request's header
+  field lines (`request_header`, once per line), or lists `cath` in
+  `not_relevant` if it has no request headers (for example, MoQ over native
+  QUIC).
 
 ### Added
 
@@ -131,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the component already has, rather than dropping a restriction.
   `with_unrestricted` lists a component with no match, as a decoded claim
   can, so it re-encodes as signed.
+- `VerificationOptions::request_header` and `request_headers`, the request
+  headers for the `cath` check, and `Error::InvalidHeaderClaim`.
 
 ### Fixed
 
