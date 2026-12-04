@@ -2090,6 +2090,8 @@ pub struct TokenBuilder {
     allow_precise_catnip: bool,
     /// Set by `allow_unencrypted_catgeocoord`
     allow_unencrypted_catgeocoord: bool,
+    /// Set by `catif_response`
+    catif_response: bool,
 }
 
 impl TokenBuilder {
@@ -2243,6 +2245,21 @@ impl TokenBuilder {
     /// template is still refused: the recipient signs that token.
     pub fn allow_unencrypted_catgeocoord(mut self, allow: bool) -> Self {
         self.allow_unencrypted_catgeocoord = allow;
+        self
+    }
+
+    /// Say this token is one a recipient issues in response to a `catif`
+    /// claim, such as the token embedded in a redirect, so that
+    /// [`TokenBuilder::validate_claims`] accepts a `catifdata` claim in it
+    ///
+    /// CTA-5007-B 4.7.3 says issuers "MUST NOT" use `catifdata` "except in
+    /// the context of a "catif" claim", so `validate_claims` otherwise
+    /// refuses one. This is conformant: it names that context. The claim's
+    /// shape is still checked (text, or an array of text, as
+    /// [`catifdata::text`](crate::cat_claims::catifdata::text) and
+    /// [`list`](crate::cat_claims::catifdata::list) build). Off by default.
+    pub fn catif_response(mut self, is_response: bool) -> Self {
+        self.catif_response = is_response;
         self
     }
 
@@ -2481,6 +2498,7 @@ impl TokenBuilder {
                 allow_precise_catnip: self.allow_precise_catnip,
                 allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
                 in_catif_template: false,
+                catif_response: self.catif_response,
             })?;
         }
         let payload_bytes = encode_map(&map)?;

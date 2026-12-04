@@ -182,7 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `cattpk::create` (§4.6.18): a DER SubjectPublicKeyInfo, parsed to check.
   - `catifdata::text`, `list` and `template` (§4.7.3): text for the token a
     recipient signs when acting on `catif`, and a template, with replacers,
-    for a `catif` token's claim set, as in §4.9.1.2.
+    for a `catif` token's claim set, as in §4.9.1.2. Issuers "MUST NOT" use
+    it elsewhere, so `validate_claims` refuses it in a token unless
+    `TokenBuilder::catif_response(true)` marks it as one issued in response
+    to a `catif` claim.
 
 ### Fixed
 

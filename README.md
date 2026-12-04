@@ -526,7 +526,7 @@ shape.
 | `catgeocoord::create` | coordinates (317) | §4.6.15 | latitude, longitude and radius ranges. It must be conveyed encrypted, which this crate can't do, so `validate_claims` refuses it unless `allow_unencrypted_catgeocoord(true)` is set (not conformant) |
 | `catgeoalt::create` | altitude (318) | §4.6.17 | a finite altitude and a non-negative deviation |
 | `cattpk::create` | TLS public key (319) | §4.6.18 | a DER SubjectPublicKeyInfo |
-| `catifdata::text`, `list`, `template` | if data (320) | §4.7.3 | text or text arrays; in a `catif` token template, also replacers. Issuers use it only with `catif` |
+| `catifdata::text`, `list`, `template` | if data (320) | §4.7.3 | text or text arrays; in a `catif` token template, also replacers. §4.7.3 forbids it outside the context of a `catif` claim, so `validate_claims` refuses it except in a template or a token marked `catif_response(true)`, the one a recipient issues in response to a `catif` claim |
 
 The geo builders emit WGS84 coordinates without a CRS wrapper (tag 279), as
 CTA-5007-B requires for WGS84.

@@ -2509,10 +2509,12 @@ pub mod cattpk {
 ///   claim set an issuer writes, where it can also hold the integers the
 ///   recipient replaces, as in 4.9.1.2's example;
 /// - [`text`](catifdata::text) and [`list`](catifdata::list), in the token a
-///   recipient signs when it acts on
-///   such a `catif` claim, which holds only text.
+///   recipient signs when it acts on such a `catif` claim, which holds only
+///   text. Sign that token with
+///   [`TokenBuilder::catif_response`](crate::TokenBuilder::catif_response).
 ///
-/// Don't put one in an ordinary token.
+/// [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
+/// refuses one in any other token.
 ///
 /// ```
 /// use common_access_token::{catif, catifdata, cwt_keys, CborValue};

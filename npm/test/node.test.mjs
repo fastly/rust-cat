@@ -640,10 +640,16 @@ test("CAT claims are validated as verifiers check them before signing", () => {
         [ClaimKey.Catpor, [0.00005, 7, 1700000000]],
         [ClaimKey.Catalpn, [new TextEncoder().encode("h2")]],
         [ClaimKey.Catgeoalt, [-12.5, 30]],
-        [ClaimKey.Catifdata, ["https://content.example.net/some/content"]],
       ]),
     }),
   );
+
+  // catifdata only in a token issued in response to a catif claim
+  const ifdata = new Map([[ClaimKey.Catifdata, ["https://content.example.net/some/content"]]]);
+  throwsCat(() => sign({ claims: ifdata }), "InvalidClaimValue");
+  sign({ claims: ifdata, catifResponse: true });
+  throwsCat(() => sign({ claims: new Map([[ClaimKey.Catifdata, [1]]]), catifResponse: true }), "InvalidClaimValue");
+  assert.throws(() => sign({ claims: ifdata, catifResponse: 1 }), TypeError);
 
   // Valid claims still sign.
   const token = decodeToken(

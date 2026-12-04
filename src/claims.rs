@@ -976,6 +976,7 @@ impl Claims {
             allow_precise_catnip,
             allow_unencrypted_catgeocoord,
             in_catif_template,
+            catif_response,
         } = *options;
         use crate::cat_claims::{
             catalpn, catdpop, catgeoalt, catgeocoord, cath, catif, catifdata, catm, catnip, catpor,
@@ -1002,7 +1003,20 @@ impl Claims {
                 }
                 cat_keys::CATGEOALT => catgeoalt::validate(value)?,
                 cat_keys::CATTPK => cattpk::validate(value)?,
-                cat_keys::CATIFDATA => catifdata::validate(value, in_catif_template)?,
+                cat_keys::CATIFDATA => {
+                    // 4.7.3: issuers "MUST NOT" use catifdata "except in the
+                    // context of a catif claim": a catif template, or the
+                    // token a recipient issues in response to one.
+                    if !in_catif_template && !catif_response {
+                        return Err(Error::InvalidClaimValue(
+                            "catifdata: CTA-5007-B 4.7.3 allows it only in the context of a \
+                             catif claim; set TokenBuilder::catif_response for a token issued \
+                             in response to one"
+                                .to_string(),
+                        ));
+                    }
+                    catifdata::validate(value, in_catif_template)?
+                }
                 cat_keys::CATPOR => {
                     // 4.6.7: a referenced claim that's missing or isn't a
                     // byte string makes the token not well-formed.
@@ -1072,6 +1086,9 @@ pub(crate) struct ValidateOptions<'a> {
     /// The claims are a `catif` token template, whose `catifdata` can also
     /// hold replacers and claim sets
     pub in_catif_template: bool,
+    /// The token is one a recipient issues in response to a `catif` claim,
+    /// as `TokenBuilder::catif_response` says, so it may carry `catifdata`
+    pub catif_response: bool,
 }
 
 fn text_claim(map: &ClaimsMap, key: i32) -> Result<Option<String>, Error> {
