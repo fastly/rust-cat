@@ -151,7 +151,7 @@ pub mod utils;
 mod tests_clock;
 
 pub use cat_claims::{
-    catdpop, catgeoiso3166, catm, catnetprint, catnip, catr, catreplay, catu, catv,
+    catdpop, catgeoiso3166, cath, catm, catnetprint, catnip, catr, catreplay, catu, catv,
 };
 pub use catu_claim::{CatuClaim, UriComponent, UriMatch};
 pub use claims::{Audience, Claims, RegisteredClaims};
@@ -186,6 +186,8 @@ mod tests_audience;
 mod tests_builders;
 #[cfg(test)]
 mod tests_catdpop;
+#[cfg(test)]
+mod tests_cath;
 #[cfg(test)]
 mod tests_catm;
 #[cfg(test)]

@@ -315,7 +315,7 @@ token.verify_claims(&cat_options).expect("Failed to verify CAT-specific claims")
 
 #### Restrictive claims
 
-A token's `catu`, `catm`, `catnip` and `catnetprint` claims restrict the request
+A token's `catu`, `catm`, `cath`, `catnip` and `catnetprint` claims restrict the request
 it can be used for, and this library can't see the request. So `verify_claims`
 checks each one against the context you pass, and rejects a token carrying one
 whose context you didn't pass (`UnverifiedClaim`): CTA-5007-B §4.3.1.2 accepts a
@@ -325,6 +325,7 @@ claim only if what it asserts is "true or not relevant to the recipient".
 |---|---|
 | `catu` | `uri` |
 | `catm` | `http_method` |
+| `cath` | `request_header` (once per field line) or `request_headers` |
 | `catnip` | `client_ip` and/or `client_asn` |
 | `catnetprint` | `fingerprint_type` and `fingerprint_value` |
 
@@ -349,7 +350,7 @@ doesn't know the client's IP should still reject a token restricted to some
 networks, which is the default.
 
 Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
-those four claims can be listed, and not while their context is also passed
+those five claims can be listed, and not while their context is also passed
 (`InvalidOptions`). Under `verify_moqt`, `catm` is treated as not relevant,
 since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
 WebTransport, the session URL).
@@ -358,7 +359,7 @@ WebTransport, the session URL).
 `token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
 MAY; `token_seen_before` alone does nothing. Claims this library
 doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
-recipient doesn't understand: `catpor`, `catalpn`, `cath`, `catgeoiso3166`,
+recipient doesn't understand: `catpor`, `catalpn`, `catgeoiso3166`,
 `catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
 `catr` (which a renewal service, not a verifier, acts on).
 
@@ -505,7 +506,7 @@ let result = TokenBuilder::new()
 assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
-It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
+It checks `catreplay`, `catm`, `cath`, `catr`, `catdpop` and `catnip` (refusing
 precise entries, as this crate's tokens are unencrypted, unless
 `allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
 in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
@@ -513,13 +514,12 @@ A `moqt` claim under a label other than the default counts when written with
 `moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
 applies these checks.
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. This crate doesn't verify CATH yet: a token carrying it is accepted without its headers being checked.
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B.
 
 | Claim | Key | CTA-5007-B |
 |---|---|---|
 | CATPOR (probability of rejection) | 309 | §4.6.7 |
 | CATALPN (TLS ALPN) | 314 | §4.6.12 |
-| CATH (HTTP headers) | 315 | §4.6.13 |
 | CATGEOCOORD (coordinates) | 317 | §4.6.15 |
 | CATGEOALT (altitude) | 318 | §4.6.17 |
 | CATTPK (TLS public key) | 319 | §4.6.18 |
@@ -625,6 +625,61 @@ let allowed_methods = vec!["GET", "HEAD"];
 let token_builder = TokenBuilder::new()
     // ... other token configuration ...
     .custom_array(cat_keys::CATM, catm::create(allowed_methods).unwrap());
+```
+
+### CATH (Common Access Token Header)
+
+The CATH claim (CTA-5007-B §4.6.13) restricts the request headers: a map from
+header names to the same match conditions `catu` uses. Every member must be
+satisfied by a header of that name, compared case-insensitively. Pass the
+request's header field lines, once per line:
+
+```rust
+use common_access_token::VerificationOptions;
+
+let options = VerificationOptions::new()
+    .request_header("User-Agent", "Mozilla/5.0")
+    .request_header("Accept", "text/html")
+    .request_header("Accept", "*/*"); // combined as "text/html, */*"
+```
+
+Field lines with the same name are combined before matching (RFC 9110 §5.3),
+joined with `", "` in the order given. `Cookie` lines are joined with `"; "`, as
+HTTP/2 and HTTP/3 split cookies are (RFC 9113 §8.2.3, RFC 9114 §4.2.1). Each
+value is trimmed of surrounding spaces and tabs; empty lines aren't dropped
+(`a`, ``, `b` combine to `a, , b`). A member is never satisfied by a missing
+header, nor by one whose combined value is empty, even for an exact match on
+`""`. If any line of a header isn't valid UTF-8, leave out every line with
+that name rather than converting it lossily or dropping only that line, so a
+member for it fails instead of matching part of the value.
+
+A request with no headers is still context: pass `request_headers` with
+nothing in it. `not_relevant` is for a recipient with no HTTP request at all,
+such as MoQ over native QUIC.
+
+Values are matched exactly as `catu` matches URI components, including its
+regular-expression rules and limits. Messages name the header but quote
+neither its value nor the claim's values and patterns, since either can be a
+credential (`Authorization`, `Cookie`). A claim that isn't a map of text keys to
+match conditions, or that lists a header twice (compared case-insensitively),
+is rejected with `Error::InvalidHeaderClaim`, as are failed matches.
+
+`cath::create` builds the claim from header names and the `catu` match
+helpers. It refuses a claim the verifier would reject, and what CTA-5007-B
+§4.6.13 forbids issuing: no headers, names that aren't RFC 9110 tokens or that
+repeat ignoring case, and invalid regexes or hashes.
+
+```rust
+use common_access_token::{cat_keys, cath, catu, TokenBuilder};
+
+let claim = cath::create([
+    ("User-Agent", catu::contains_match("Mozilla")),
+    ("My-Example-Header", catu::exact_match("CustomValue")),
+])
+.unwrap();
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .custom_cbor(cat_keys::CATH, claim);
 ```
 
 ### CATNIP (Common Access Token Network IP)
@@ -844,6 +899,13 @@ Notes for validators:
   and `token_seen_before`. Set `token_seen_before(true)` only when the token's
   `cti` was already accepted on a *different* connection; reuse on the same
   connection is allowed.
+- **Other restrictive claims.** `catm` is treated as not relevant under
+  `verify_moqt`, since a MoQ action has no HTTP method. `cath` isn't: a
+  WebTransport session is opened by an HTTP request, whose headers (`Origin`,
+  for example) a `cath` claim can restrict, so pass them with
+  `request_header`. Over native QUIC there are no request headers, so list
+  `cath` in `not_relevant` there. Either way, a token with `cath` is rejected
+  (`UnverifiedClaim`) until you've said which.
 - **Forwarding upstream.** Forward the raw token bytes you received.
   `to_bytes()` re-encodes the outer COSE structure.
 

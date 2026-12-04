@@ -76,6 +76,7 @@ Options:
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
 | `uri` | request URI, checked against `catu`; if the token travels in the URI, remove it first (CTA-5007-B §4.6.10) |
 | `method` | HTTP method, checked against `catm` (exactly: `GET` isn't `get`) |
+| `headers` | request headers, checked against `cath`: a fetch `Headers` object, `[name, value]` pairs (one per field line), or an object of names to a value or array of values |
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
 | `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
 | `notRelevant` | restrictive claims that can't apply to this recipient (`ClaimKey.Catu`, `Catm`, `Catnip`, `Catnetprint`) |
@@ -94,14 +95,35 @@ version 1. A `catv` other than the unsigned integer 1 is rejected:
 another version with `UnsupportedVersion`, and any other value with
 `InvalidClaimValue`. `skipCatvCheck` opts out.
 
-A token that restricts the request (`catu`, `catm`, `catnip`, `catnetprint`)
-is checked against the context you pass: `uri`, `method`, `clientIp` and
-`clientAsn`, `fingerprint`. If you don't pass it, the token is rejected
+A token that restricts the request (`catu`, `catm`, `cath`, `catnip`,
+`catnetprint`) is checked against the context you pass: `uri`, `method`,
+`headers`, `clientIp` and `clientAsn`, `fingerprint`. If you don't pass it, the token is rejected
 (`UnverifiedClaim`), since CTA-5007-B accepts a claim only if what it asserts
 is true or not relevant to the recipient. Pass every piece of request context
 you have; list a claim that genuinely can't apply to you (such as `catm` for a
 recipient that serves no HTTP methods) in `notRelevant`, which otherwise isn't
 conformant. `catreplay` is checked when you pass `tokenSeenBefore`.
+
+`cath` (CTA-5007-B §4.6.13) maps header names to the match conditions `catu`
+uses, and every member must hold (`InvalidHeaderClaim` if not). Names compare
+case-insensitively. Repeated field lines are combined in order, joined with
+`", "`, and `Cookie` lines with `"; "`. A fetch `Headers` object has already
+joined repeated lines with `", "`, `Cookie` included, so a split cookie
+arrives as `a=1, b=2`; pass `[name, value]` pairs when you have the lines
+separately. `Headers` values are decoded as UTF-8, and a header that isn't
+valid UTF-8 is left out, so a member for it fails. A missing or empty header
+never satisfies a member. Error messages name the header but quote neither
+its value nor the claim's. Under
+`moqt`, `cath` still applies: pass the headers of the request that opened the
+WebTransport session, or list `cath` in `notRelevant` over native QUIC.
+
+```js
+verifyToken(bytes, "HS256", key, {
+  uri: request.url,
+  method: request.method,
+  headers: request.headers, // a fetch Headers object
+});
+```
 
 A token with a `cnf` claim is bound to a key, and this library doesn't verify
 proofs of possession: it's rejected unless you verify the proof (for `jkt`, a

@@ -91,6 +91,11 @@ pub enum Error {
     #[error("Invalid URI claim: {0}")]
     InvalidUriClaim(String),
 
+    /// The `cath` (request header) claim is malformed, or the request's
+    /// headers don't satisfy it (CTA-5007-B 4.6.13)
+    #[error("Invalid header claim: {0}")]
+    InvalidHeaderClaim(String),
+
     /// Invalid method claim
     #[error("Invalid method claim: {0}")]
     InvalidMethodClaim(String),

@@ -255,14 +255,19 @@ impl UriMatch {
         }
     }
 
-    /// Reads the match under `key` in the match conditions for `component`
+    /// Reads the match under `key` in the match conditions for `target`
     fn from_cbor<K: fmt::Display>(
         key: &K,
         code: Option<i32>,
         value: &CborValue,
-        component: UriComponent,
+        target: &MatchTarget<'_>,
     ) -> Result<Self, Error> {
-        let malformed = || invalid(format!("Malformed CATU match type {key} for {component}"));
+        let MatchTarget {
+            claim,
+            name,
+            invalid,
+        } = *target;
+        let malformed = || invalid(format!("Malformed {claim} match type {key} for {name}"));
         let text = || match value {
             CborValue::Text(text) => Ok(text.clone()),
             _ => Err(malformed()),
@@ -289,7 +294,7 @@ impl UriMatch {
                         CborValue::Null => Ok(None),
                         CborValue::Text(text) => Ok(Some(text.clone())),
                         bad => Err(invalid(format!(
-                            "Malformed CATU regex group value for {component}: expected text or null, got {bad:?}"
+                            "Malformed {claim} regex group value for {name}: expected text or null, got {bad:?}"
                         ))),
                     })
                     .collect::<Result<_, _>>()?;
@@ -302,7 +307,7 @@ impl UriMatch {
             Some(match_types::SHA512_256) => UriMatch::Sha512_256(bytes()?),
             _ => {
                 return Err(invalid(format!(
-                    "Unsupported CATU match type {key} for {component}"
+                    "Unsupported {claim} match type {key} for {name}"
                 )))
             }
         })
@@ -415,15 +420,42 @@ impl CatuClaim {
                     "Match conditions for {component} is not a map"
                 )));
             };
-            let mut matches = conditions
-                .iter()
-                .map(|(key, value)| UriMatch::from_cbor(key, int_key(key), value, component))
-                .collect::<Result<Vec<_>, _>>()?;
-            matches.sort_by_key(UriMatch::match_type);
-            components.insert(component, matches);
+            let name = component.to_string();
+            let target = MatchTarget {
+                claim: "CATU",
+                name: &name,
+                invalid,
+            };
+            components.insert(component, parse_matches(conditions, &target)?);
         }
         Ok(Self { components })
     }
+}
+
+/// Which claim's match conditions are being read, for error messages
+#[derive(Clone, Copy)]
+pub(crate) struct MatchTarget<'a> {
+    /// The claim, as messages name it: `"CATU"` or `"CATH"`
+    pub claim: &'static str,
+    /// What the matches apply to: a URI component (`"path"`) or a header
+    /// (`"header user-agent"`)
+    pub name: &'a str,
+    /// The error for a malformed claim
+    pub invalid: fn(String) -> Error,
+}
+
+/// Reads a map of match conditions (CTA-5007-B 4.6.10's `match`, used by
+/// both `catu` and `cath`), sorted by match type code
+pub(crate) fn parse_matches(
+    conditions: &BTreeMap<MapKey, CborValue>,
+    target: &MatchTarget<'_>,
+) -> Result<Vec<UriMatch>, Error> {
+    let mut matches = conditions
+        .iter()
+        .map(|(key, value)| UriMatch::from_cbor(key, int_key(key), value, target))
+        .collect::<Result<Vec<_>, _>>()?;
+    matches.sort_by_key(UriMatch::match_type);
+    Ok(matches)
 }
 
 /// The integer a CATU map key holds, if it holds one. This and [`int_map`]

@@ -961,6 +961,108 @@ test("catnip is checked against the client's IP and ASN", () => {
   assert.throws(() => precise([address], "yes"), TypeError);
 });
 
+test("cath is checked against the request headers", () => {
+  // CTA-5007-B 4.6.13.1's example: header names are text keys.
+  const token = signToken(
+    {
+      alg: "HS256",
+      claims: {
+        [ClaimKey.Cath]: {
+          "User-Agent": { [MatchType.Contains]: "Mozilla" },
+          "My-Example-Header": { [MatchType.Exact]: "CustomValue" },
+        },
+      },
+    },
+    HMAC_KEY,
+  );
+  const verify = (headers) => verifyToken(token, "HS256", HMAC_KEY, { headers });
+  // Every accepted form: a fetch Headers object, a Map, pairs, a record.
+  verify(new Headers({ "user-agent": "Mozilla/5.0", "my-example-header": "CustomValue" }));
+  verify(new Map([["USER-AGENT", "Mozilla/5.0"], ["My-Example-Header", "CustomValue"]]));
+  verify([["User-Agent", "Mozilla/5.0"], ["My-Example-Header", "CustomValue"]]);
+  verify({ "User-Agent": "Mozilla/5.0", "My-Example-Header": ["CustomValue"] });
+
+  throwsCat(() => verify({ "User-Agent": "curl/8", "My-Example-Header": "CustomValue" }), "InvalidHeaderClaim");
+  assert.throws(
+    () => verify({ "User-Agent": "Mozilla/5.0" }),
+    (e) => e.code === "InvalidHeaderClaim" && e.message.includes("header My-Example-Header is missing"),
+  );
+  // Missing or empty never matches; passing headers, even none, says so.
+  throwsCat(() => verify({ "User-Agent": "Mozilla/5.0", "My-Example-Header": "" }), "InvalidHeaderClaim");
+  throwsCat(() => verify([]), "InvalidHeaderClaim");
+  // Repeated field lines combine in order with ", ".
+  const accept = signToken(
+    { alg: "HS256", claims: { [ClaimKey.Cath]: { Accept: { [MatchType.Exact]: "a, b" } } } },
+    HMAC_KEY,
+  );
+  verifyToken(accept, "HS256", HMAC_KEY, { headers: [["Accept", "a"], ["accept", "b"]] });
+  verifyToken(accept, "HS256", HMAC_KEY, { headers: { Accept: ["a", "b"] } });
+  verifyToken(accept, "HS256", HMAC_KEY, { headers: new Headers([["Accept", "a"], ["Accept", "b"]]) });
+
+  // Without headers the token fails closed, unless cath is declared not relevant.
+  assert.throws(
+    () => verifyToken(token, "HS256", HMAC_KEY),
+    (e) => e.code === "UnverifiedClaim" && /no headers was given/.test(e.message) && /notRelevant/.test(e.message),
+  );
+  verifyToken(token, "HS256", HMAC_KEY, { notRelevant: [ClaimKey.Cath] });
+  assert.throws(
+    () => verifyToken(token, "HS256", HMAC_KEY, { notRelevant: [ClaimKey.Cath], headers: [] }),
+    (e) => e instanceof TypeError && /notRelevant lists cath, but its headers was given/.test(e.message),
+  );
+
+  // An object with Symbol.iterator is read as pairs, not as a record.
+  const iterable = {
+    *[Symbol.iterator]() {
+      yield ["User-Agent", "Mozilla/5.0"];
+      yield ["My-Example-Header", "CustomValue"];
+    },
+  };
+  verify(iterable);
+
+  // A fetch Headers object holds byte strings: values are decoded as UTF-8,
+  // and a header that isn't UTF-8 is left out, so its member fails.
+  const accented = signToken(
+    { alg: "HS256", claims: { [ClaimKey.Cath]: { "X-Name": { [MatchType.Exact]: "José" } } } },
+    HMAC_KEY,
+  );
+  const utf8 = (s) => String.fromCharCode(...new TextEncoder().encode(s));
+  verifyToken(accented, "HS256", HMAC_KEY, { headers: new Headers([["X-Name", utf8("José")]]) });
+  // As a plain pair, the string is taken as it is.
+  verifyToken(accented, "HS256", HMAC_KEY, { headers: [["X-Name", "José"]] });
+  assert.throws(
+    () => verifyToken(accented, "HS256", HMAC_KEY, { headers: new Headers([["X-Name", "\u00ff"]]) }),
+    (e) => e.code === "InvalidHeaderClaim" && /header X-Name is missing/.test(e.message),
+  );
+  // Messages quote neither the request's value nor the claim's.
+  assert.throws(
+    () => verifyToken(accented, "HS256", HMAC_KEY, { headers: [["X-Name", "secret-value"]] }),
+    (e) => e.code === "InvalidHeaderClaim" && !/secret-value|José/.test(e.message),
+  );
+
+  // signToken refuses a cath it shouldn't issue.
+  for (const cath of [
+    {},
+    { "User Agent": { [MatchType.Exact]: "x" } },
+    new Map([["X-A", { [MatchType.Exact]: "x" }], ["x-a", { [MatchType.Exact]: "y" }]]),
+    { "X-A": { [MatchType.Regex]: ["^\\d+$"] } },
+  ]) {
+    throwsCat(() => signToken({ alg: "HS256", claims: { [ClaimKey.Cath]: cath } }, HMAC_KEY), "InvalidHeaderClaim");
+  }
+
+  // Malformed headers are TypeErrors.
+  for (const [headers, message] of [
+    ["User-Agent: x", /must be a Headers object/],
+    [42, /must be a Headers object/],
+    [[["User-Agent"]], /options\.headers\[0\]: must be a \[name, value\] pair/],
+    [[["User-Agent", 1]], /options\.headers\[0\]\[1\]: must be a string/],
+    [{ "User-Agent": 1 }, /must be a string/],
+    [{ "User-Agent": ["a", null] }, /\[1\]: must be a string/],
+    [{ "User-Agent": "\ud800" }, /lone surrogate/],
+  ]) {
+    assert.throws(() => verify(headers), (e) => e instanceof TypeError && message.test(e.message), String(headers));
+  }
+});
+
 test("catm methods match exactly", () => {
   const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catm, ["GET"]]]) }, HMAC_KEY);
   verifyToken(token, "HS256", HMAC_KEY, { method: "GET" });
