@@ -315,9 +315,11 @@ This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR 
 token
     .verify_with_key(VerifyingKey::HmacSha256(key))
     .expect("Failed to verify signature");
+```
 
-// Only for an issuer known to MAC over the COSE_Sign1 structure instead
-// (not RFC 9052 or CTA-5007-B conformant):
+For an issuer known to MAC over the COSE_Sign1 structure instead, verify with this in place of `verify_with_key`. It accepts either form, but isn't RFC 9052 or CTA-5007-B conformant:
+
+```rust
 token
     .verify_hmac_allowing_legacy_sign1(key)
     .expect("Failed to verify signature");
