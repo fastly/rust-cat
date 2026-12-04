@@ -318,33 +318,30 @@ token
 
 ## CAT-specific Claims
 
-The Common Access Token (CAT) specification defines several CAT-specific claims that can be used to build tokens with specific access control features. This library provides helper functions for all IANA-registered CAT claims:
+The Common Access Token (CAT) specification defines several CAT-specific claims that can be used to build tokens with specific access control features. The `cat_claims` module has builders for these:
 
-### Core Access Control Claims
 - CATU (Common Access Token URI) - limits the URI to which the token can provide access
 - CATM (Common Access Token Methods) - restricts HTTP methods
 - CATREPLAY - controls token replay behavior
 - CATR (Common Access Token Renewal) - instructions for token renewal
-
-### Network and Protocol Claims
 - CATNIP (Common Access Token Network IP) - IP address restrictions
-- CATALPN (Common Access Token ALPN) - TLS ALPN protocol restrictions
-- CATH (Common Access Token Header) - HTTP header requirements
-- CATTPK (Common Access Token TLS Public Key) - TLS public key pinning
-
-### Geographic Claims
 - CATGEOISO3166 - geographic country/region restrictions (ISO 3166 codes)
-- CATGEOCOORD - geographic coordinate restrictions
-- CATGEOALT - altitude restrictions
-
-### Advanced Claims
 - CATV (Common Access Token Version) - CAT specification version
-- CATPOR (Common Access Token Probability of Rejection) - probabilistic rate limiting
-- CATDPOP (Common Access Token DPoP Settings) - DPoP configuration
-- CATIF (Common Access Token If) - conditional logic
-- CATIFDATA (Common Access Token If Data) - data for conditional evaluation
+- CATDPOP (Common Access Token DPoP Settings) - DPoP configuration (`catdpop::create`)
+- CATNETPRINT - network fingerprint restrictions (not part of CTA-5007-B; see below)
 
-The `cat_claims` module provides helper functions and structures for working with all these CAT-specific claims.
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Build them by hand with `custom_cbor`, following CTA-5007-B:
+
+| Claim | Key | CTA-5007-B |
+|---|---|---|
+| CATPOR (probability of rejection) | 309 | §4.6.7 |
+| CATALPN (TLS ALPN) | 314 | §4.6.12 |
+| CATH (HTTP headers) | 315 | §4.6.13 (needs text map keys, not yet supported) |
+| CATGEOCOORD (coordinates) | 317 | §4.6.15 |
+| CATGEOALT (altitude) | 318 | §4.6.17 |
+| CATTPK (TLS public key) | 319 | §4.6.18 |
+| CATIFDATA (if data) | 320 | §4.7.3 |
+| CATIF (if) | 322 | §4.9.1 |
 
 ### CATU (Common Access Token URI)
 

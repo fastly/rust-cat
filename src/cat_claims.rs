@@ -10,18 +10,15 @@
 //! - **CATM** (Common Access Token Methods) - limits HTTP methods
 //! - **CATREPLAY** - controls token replay behavior
 //! - **CATV** (Common Access Token Version) - CAT specification version
-//! - **CATPOR** (Common Access Token Probability of Rejection) - probabilistic rate limiting
 //! - **CATNIP** (Common Access Token Network IP) - IP address restrictions
-//! - **CATALPN** (Common Access Token ALPN) - TLS ALPN protocol restrictions
-//! - **CATH** (Common Access Token Header) - HTTP header requirements
 //! - **CATGEOISO3166** - geographic country/region restrictions
-//! - **CATGEOCOORD** - geographic coordinate restrictions
-//! - **CATGEOALT** - altitude restrictions
-//! - **CATTPK** (Common Access Token TLS Public Key) - TLS public key pinning
 //! - **CATDPOP** (Common Access Token DPoP Settings) - DPoP configuration
-//! - **CATIF** (Common Access Token If) - conditional logic
-//! - **CATIFDATA** (Common Access Token If Data) - data for conditional evaluation
 //! - **CATNETPRINT** (Common Access Token Network Fingerprint) - network fingerprint restrictions
+//!
+//! The other CAT claims (catpor, catalpn, cath, catgeocoord, catgeoalt,
+//! cattpk, catif and catifdata) have claim keys in [`keys`] and
+//! [`crate::cat_keys`], but no builder: build their values by hand with
+//! `custom_cbor`, following CTA-5007-B.
 //!
 //! ## CATU Claim (URI Validation)
 //!
@@ -438,39 +435,6 @@ pub mod catv {
     pub fn create() -> CborValue {
         CborValue::Integer(1)
     }
-
-    /// Creates a CATV claim with a specific version number
-    #[deprecated(
-        since = "0.6.0",
-        note = "recipients reject any catv but 1 (CTA-5007-B 4.6.8): use `catv::create()`, or omit catv"
-    )]
-    pub fn with_version(version: i64) -> CborValue {
-        CborValue::Integer(version)
-    }
-}
-
-/// Helper functions for creating CATPOR (Common Access Token Probability of Rejection) claims
-///
-/// CATPOR specifies the probability that a token might be rejected, used for probabilistic
-/// rate limiting or load shedding.
-pub mod catpor {
-    use super::*;
-
-    /// Creates a CATPOR claim with a probability value (0.0 to 1.0)
-    ///
-    /// The probability is encoded as an integer representing the percentage (0-100).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catpor;
-    ///
-    /// // 25% probability of rejection
-    /// let catpor_claim = catpor::create(25);
-    /// ```
-    pub fn create(probability_percent: i64) -> CborValue {
-        CborValue::Integer(probability_percent)
-    }
 }
 
 /// Helper functions for creating and reading CATNIP (Common Access Token
@@ -765,71 +729,6 @@ pub mod catnip {
     }
 }
 
-/// Helper functions for creating CATALPN (Common Access Token ALPN) claims
-///
-/// CATALPN restricts the TLS Application-Layer Protocol Negotiation values.
-pub mod catalpn {
-    use super::*;
-
-    /// Creates a CATALPN claim with a list of allowed ALPN protocols
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catalpn;
-    ///
-    /// // Allow HTTP/2 and HTTP/1.1
-    /// let catalpn_claim = catalpn::create(vec!["h2", "http/1.1"]);
-    /// ```
-    pub fn create(protocols: Vec<&str>) -> Vec<CborValue> {
-        protocols
-            .into_iter()
-            .map(|proto| CborValue::Text(proto.to_string()))
-            .collect()
-    }
-
-    /// Creates a CATALPN claim for HTTP/2 only
-    pub fn http2_only() -> Vec<CborValue> {
-        vec![CborValue::Text("h2".to_string())]
-    }
-
-    /// Creates a CATALPN claim for HTTP/1.1 only
-    pub fn http1_only() -> Vec<CborValue> {
-        vec![CborValue::Text("http/1.1".to_string())]
-    }
-}
-
-/// Helper functions for creating CATH (Common Access Token Header) claims
-///
-/// CATH specifies HTTP header requirements or restrictions.
-pub mod cath {
-    use super::*;
-
-    /// Creates a CATH claim with header name-value pairs
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::cath;
-    /// use std::collections::BTreeMap;
-    ///
-    /// let mut headers = BTreeMap::new();
-    /// headers.insert("X-Custom-Header", "required-value");
-    /// headers.insert("User-Agent", "MyApp/1.0");
-    /// let cath_claim = cath::create(headers);
-    /// ```
-    pub fn create(headers: BTreeMap<&str, &str>) -> CborValue {
-        let mut map = BTreeMap::new();
-        for (i, (key, value)) in headers.iter().enumerate() {
-            let mut header_map = BTreeMap::new();
-            header_map.insert(0, CborValue::Text(key.to_string()));
-            header_map.insert(1, CborValue::Text(value.to_string()));
-            map.insert(i as i32, CborValue::Map(header_map));
-        }
-        CborValue::Map(map)
-    }
-}
-
 /// Helper functions for creating CATGEOISO3166 (Common Access Token Geographic ISO3166) claims
 ///
 /// CATGEOISO3166 restricts token usage to specific countries or regions.
@@ -850,99 +749,6 @@ pub mod catgeoiso3166 {
         country_codes
             .into_iter()
             .map(|code| CborValue::Text(code.to_string()))
-            .collect()
-    }
-}
-
-/// Helper functions for creating CATGEOCOORD (Common Access Token Geographic Coordinate) claims
-///
-/// CATGEOCOORD restricts token usage based on geographic coordinates.
-pub mod catgeocoord {
-    use super::*;
-
-    /// Creates a CATGEOCOORD claim with latitude and longitude
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catgeocoord;
-    ///
-    /// // Center of New York City
-    /// let catgeocoord_claim = catgeocoord::create(40.7128, -74.0060);
-    /// ```
-    pub fn create(latitude: f64, longitude: f64) -> CborValue {
-        let mut map = BTreeMap::new();
-        // Using i64 representation of coordinates (multiply by 1e7 for precision)
-        map.insert(0, CborValue::Integer((latitude * 10_000_000.0) as i64));
-        map.insert(1, CborValue::Integer((longitude * 10_000_000.0) as i64));
-        CborValue::Map(map)
-    }
-
-    /// Creates a CATGEOCOORD claim with latitude, longitude, and radius in meters
-    pub fn with_radius(latitude: f64, longitude: f64, radius_meters: i64) -> CborValue {
-        let mut map = BTreeMap::new();
-        map.insert(0, CborValue::Integer((latitude * 10_000_000.0) as i64));
-        map.insert(1, CborValue::Integer((longitude * 10_000_000.0) as i64));
-        map.insert(2, CborValue::Integer(radius_meters));
-        CborValue::Map(map)
-    }
-}
-
-/// Helper functions for creating CATGEOALT (Common Access Token Geographic Altitude) claims
-///
-/// CATGEOALT restricts token usage based on altitude.
-pub mod catgeoalt {
-    use super::*;
-
-    /// Creates a CATGEOALT claim with altitude in meters
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catgeoalt;
-    ///
-    /// // Sea level
-    /// let catgeoalt_claim = catgeoalt::create(0);
-    /// ```
-    pub fn create(altitude_meters: i64) -> CborValue {
-        CborValue::Integer(altitude_meters)
-    }
-
-    /// Creates a CATGEOALT claim with altitude range (min and max in meters)
-    pub fn range(min_meters: i64, max_meters: i64) -> CborValue {
-        let mut map = BTreeMap::new();
-        map.insert(0, CborValue::Integer(min_meters));
-        map.insert(1, CborValue::Integer(max_meters));
-        CborValue::Map(map)
-    }
-}
-
-/// Helper functions for creating CATTPK (Common Access Token TLS Public Key) claims
-///
-/// CATTPK pins the token to a specific TLS public key or certificate.
-pub mod cattpk {
-    use super::*;
-
-    /// Creates a CATTPK claim with a public key hash
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::cattpk;
-    ///
-    /// // SHA-256 hash of the public key
-    /// let key_hash = vec![0x01, 0x02, 0x03]; // truncated for example
-    /// let cattpk_claim = cattpk::create(key_hash);
-    /// ```
-    pub fn create(public_key_hash: Vec<u8>) -> CborValue {
-        CborValue::Bytes(public_key_hash)
-    }
-
-    /// Creates a CATTPK claim with multiple public key hashes
-    pub fn multiple(public_key_hashes: Vec<Vec<u8>>) -> Vec<CborValue> {
-        public_key_hashes
-            .into_iter()
-            .map(CborValue::Bytes)
             .collect()
     }
 }
@@ -968,61 +774,5 @@ pub mod catdpop {
     /// ```
     pub fn create(config: BTreeMap<i32, CborValue>) -> CborValue {
         CborValue::Map(config)
-    }
-
-    /// Creates a basic CATDPOP claim requiring DPoP
-    pub fn required() -> CborValue {
-        let mut map = BTreeMap::new();
-        map.insert(0, CborValue::Integer(1)); // required
-        CborValue::Map(map)
-    }
-}
-
-/// Helper functions for creating CATIF (Common Access Token If) claims
-///
-/// CATIF provides conditional logic for token handling.
-pub mod catif {
-    use super::*;
-
-    /// Creates a CATIF claim with conditional expressions
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catif;
-    /// use std::collections::BTreeMap;
-    ///
-    /// let mut condition = BTreeMap::new();
-    /// condition.insert(0, common_access_token::CborValue::Text("status".to_string()));
-    /// condition.insert(1, common_access_token::CborValue::Text("eq".to_string()));
-    /// condition.insert(2, common_access_token::CborValue::Integer(200));
-    /// let catif_claim = catif::create(condition);
-    /// ```
-    pub fn create(condition: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(condition)
-    }
-}
-
-/// Helper functions for creating CATIFDATA (Common Access Token If Data) claims
-///
-/// CATIFDATA provides data for conditional evaluation in CATIF.
-pub mod catifdata {
-    use super::*;
-
-    /// Creates a CATIFDATA claim with data values
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catifdata;
-    /// use std::collections::BTreeMap;
-    ///
-    /// let mut data = BTreeMap::new();
-    /// data.insert(0, common_access_token::CborValue::Text("user_role".to_string()));
-    /// data.insert(1, common_access_token::CborValue::Text("admin".to_string()));
-    /// let catifdata_claim = catifdata::create(data);
-    /// ```
-    pub fn create(data: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(data)
     }
 }

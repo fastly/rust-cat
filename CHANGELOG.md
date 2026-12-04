@@ -48,8 +48,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other value (text `"1"`, a float, a negative number, a tagged value) with
   `Error::InvalidClaimValue`. A token without `catv` is version 1, and is
   accepted as before.
-- `catv::with_version` is deprecated: recipients reject any version but 1.
-  Use `catv::create()`, or leave `catv` out.
+- **Breaking:** builders that produced claim values of the wrong shape are
+  removed, since every token they built was non-conformant. The claim keys
+  stay in `cat_keys`, so the claims can still be built by hand with
+  `custom_cbor`, following CTA-5007-B:
+  - `catpor::*` wrote an integer; the claim is `[probability, id, ?exp]`
+    (4.6.7).
+  - `catalpn::*` wrote text strings; the claim is an array of byte strings
+    (4.6.12).
+  - `cath::*`: the claim is a text-keyed map of header names to match maps
+    (4.6.13), which needs text map keys, not yet supported.
+  - `catgeocoord::*` wrote a map with values scaled by 10^7; the claim is an
+    array of `[latitude, longitude, radius]` in decimal degrees (4.6.15).
+  - `catgeoalt::*`: the claim is `[altitude, deviation]` (4.6.17).
+  - `cattpk::*` wrote a hash; the claim is a byte string holding the DER
+    SubjectPublicKeyInfo (4.6.18).
+  - `catifdata::*`: the claim is a text string or an array of them (4.7.3).
+  - `catif::*`: its keys are labels or arrays of labels, and its header maps
+    are text-keyed (4.9.1).
+  - `catdpop::required` set the `window` setting to 1 second; CTA-5007-B
+    4.8.2 has no "required" setting. `catdpop::create` remains.
+  - `catv::with_version`: recipients reject any version but 1. Use
+    `catv::create()`, or leave `catv` out.
+
+  Correct builders for these claims may return in a 0.6.x release, which
+  would be non-breaking. `catu`, `catm`, `catreplay`, `catr`, `catv::create`,
+  `catnip`, `catgeoiso3166`, `catnetprint` and `catdpop::create` remain.
 - **Breaking:** the TLS fingerprint claim `cattprint` is now `catnetprint`
   (Network Fingerprint), since its fingerprint types include HTTP, TCP, DHCP
   and SSH fingerprints, not only TLS. Its claim key moves from 324 to -66000.
@@ -91,6 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- Code using a removed builder (`catpor`, `catalpn`, `cath`, `catgeocoord`,
+  `catgeoalt`, `cattpk`, `catif`, `catifdata`, `catdpop::required`,
+  `catv::with_version`) must build the claim with
+  `custom_cbor(cat_keys::..., value)` in the shape the CTA-5007-B section
+  above defines. Tokens those builders made are rejected or misread by
+  conformant recipients, so reissue them.
 
 ### Added
 
