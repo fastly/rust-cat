@@ -446,3 +446,27 @@ fn the_typed_builder_matches_the_raw_one() {
         Err(Error::UnverifiedClaim(_))
     ));
 }
+
+#[test]
+fn an_unrestricted_component_re_encodes_as_an_empty_map() {
+    // {3: {}, 1: {0: "a"}}
+    let claim = CatuClaim::new()
+        .with_unrestricted(UriComponent::Path)
+        .with(UriComponent::Host, UriMatch::Exact("a".into()));
+    let cbor = claim.to_cbor();
+    assert_eq!(
+        cbor,
+        CborValue::Map(BTreeMap::from([
+            (
+                1,
+                CborValue::Map(BTreeMap::from([(0, CborValue::Text("a".into()))]))
+            ),
+            (3, CborValue::Map(BTreeMap::new())),
+        ]))
+    );
+    assert_eq!(CatuClaim::from_cbor(&cbor).unwrap(), claim);
+    assert!(claim.matches(UriComponent::Path).is_empty());
+    // Matches added to it still apply.
+    let both = claim.with(UriComponent::Path, UriMatch::Prefix("/a".into()));
+    assert_eq!(both.matches(UriComponent::Path).len(), 1);
+}

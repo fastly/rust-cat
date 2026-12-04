@@ -184,7 +184,8 @@ token.catuClaim();
 
 `catuClaim()` returns `undefined` without the claim, and throws a `CatError`
 (`InvalidUriClaim`) if it's malformed. It lists every component's matches in
-an array, so its result can be passed back as `catu`. The text matches take
+an array, so its result can be passed back as `catu` and signs to the same
+bytes; a component listed with no match (`path: []`) restricts nothing. The text matches take
 strings, and `sha256` and `sha512_256` take a `Uint8Array` digest. A `regex`
 is a POSIX extended regular expression; each `groups` entry stands for a
 capture group, and `null` matches anything. Verifiers reject a string group

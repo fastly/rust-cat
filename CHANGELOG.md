@@ -18,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rules with its messages, and `to_cbor` encodes as the `catu::*` builders
   do, which still work. A component holds at most one match of each type, so
   `with` replaces a match of a type the component already has.
+  `with_unrestricted` lists a component with no match, as a decoded claim
+  can, so it re-encodes as signed.
 
 ### Changed
 
 - `verify_claims` parses the `catu` claim with `CatuClaim::from_cbor` before
   evaluating any match, so a malformed claim is reported as malformed even
-  when an earlier component also fails to match. Before, verification stopped
+  when an earlier match also fails. Before, verification stopped
   at the first failure in claim order. Which tokens are accepted is
   unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
 

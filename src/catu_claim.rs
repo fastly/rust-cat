@@ -341,6 +341,18 @@ impl CatuClaim {
         self
     }
 
+    /// Lists `component` with no match of its own: an empty match map, which
+    /// restricts nothing (CTA-5007-B §4.6.10 makes every match type
+    /// optional)
+    ///
+    /// Matches added with [`CatuClaim::with`] still apply. This is for
+    /// re-encoding a claim read with [`CatuClaim::from_cbor`] as it was
+    /// signed.
+    pub fn with_unrestricted(mut self, component: UriComponent) -> Self {
+        self.components.entry(component).or_default();
+        self
+    }
+
     /// The restricted components and their matches, in code order
     ///
     /// Each component's matches are in match type code order. A claim read

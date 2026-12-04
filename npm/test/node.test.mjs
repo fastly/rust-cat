@@ -447,9 +447,9 @@ test("catu specs are checked when signing", () => {
     [{ [UriComponent.Host]: { exact: "a" } }, /unknown option "1"/],
     [{ host: { equals: "a" } }, /unknown option "equals"/],
     [{ host: {} }, /exactly one of/],
+    [{ host: { prefix: undefined } }, /exactly one of/],
     [{ host: { exact: "a", prefix: "b" } }, /exactly one of/],
     [{ host: [{ exact: "a" }, { exact: "b" }] }, /more than one exact match/],
-    [{ host: [] }, /empty array/],
     [{ host: { exact: 1 } }, /spec\.catu\.host\.exact: must be a string/],
     [{ host: { sha256: "00" } }, /must be a Uint8Array/],
     [{ host: { exact: "a", groups: [] } }, /only a regex match has groups/],
@@ -460,6 +460,39 @@ test("catu specs are checked when signing", () => {
   ]) {
     assert.throws(sign(catu), (e) => e instanceof TypeError && message.test(e.message), JSON.stringify(catu));
   }
+
+  // Each match is read once: a getter can't pass the check with one value
+  // and be converted with another (here undefined, which once became "",
+  // a prefix matching every path).
+  let reads = 0;
+  const flaky = {
+    get prefix() {
+      reads += 1;
+      return reads === 1 ? "/private/" : undefined;
+    },
+  };
+  const token = decodeToken(signToken({ alg: "HS256", catu: { path: flaky } }, HMAC_KEY));
+  assert.equal(reads, 1);
+  assert.deepEqual(token.catuClaim(), { path: [{ prefix: "/private/" }] });
+  // A getter that throws isn't treated as unset.
+  const throwing = {
+    get prefix() {
+      throw new Error("getter failed");
+    },
+  };
+  assert.throws(sign({ path: throwing }), /getter failed/);
+});
+
+test("an empty component round-trips through catuClaim and signToken", () => {
+  // {312: {3: {}}}: a component with no match restricts nothing, and is
+  // kept, so the claim signs back to the same bytes.
+  const raw = decodeToken(signToken({ alg: "HS256", claims: { [ClaimKey.Catu]: { [UriComponent.Path]: {} } } }, HMAC_KEY));
+  assert.deepEqual(raw.catuClaim(), { path: [] });
+  const again = decodeToken(signToken({ alg: "HS256", catu: raw.catuClaim() }, HMAC_KEY));
+  assert.deepEqual(again.payload(), raw.payload());
+  const typed = decodeToken(signToken({ alg: "HS256", catu: { host: { exact: "a.example" }, path: [] } }, HMAC_KEY));
+  assert.deepEqual(typed.catuClaim(), { host: [{ exact: "a.example" }], path: [] });
+  verifyToken(signToken({ alg: "HS256", catu: { path: [] } }, HMAC_KEY), "HS256", HMAC_KEY, { uri: "https://a.example/x" });
 });
 
 test("catnetprint uses a provisional key that verifiers can override", () => {

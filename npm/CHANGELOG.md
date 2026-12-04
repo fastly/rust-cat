@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A typed `catu` (URI) claim: `TokenSpec.catu`, keyed by URI component name
   (`{ host: { suffix: ".example.com" }, path: [{ prefix: "/a" }] }`), and
-  `Token.catuClaim()`, which reads it back in the same shape. Unknown
+  `Token.catuClaim()`, which reads it back in the same shape. An empty
+  array lists a component with no match, which restricts nothing, so a
+  decoded claim signs back to the same bytes. Each match's value is read
+  once. Unknown
   components and match kinds, a repeated kind on a component, and `catu`
   together with `claims[ClaimKey.Catu]` throw a `TypeError`. New types:
   `CatuSpec`, `CatuClaim`, `UriComponentName`, `UriMatchSpec` and `UriMatch`.

@@ -612,6 +612,7 @@ fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
         let mut claims = token.claims.to_map();
         claims.insert(cat_keys::CATU, claim.to_cbor());
         if let Some(CborValue::Array(alternatives)) = claims.get_mut(&0) {
+            assert_eq!(alternatives.len(), 2, "{name}: two alternatives");
             for (alternative, ext) in alternatives.iter_mut().zip([".mpd", ".mp4"]) {
                 let CborValue::Map(alternative) = alternative else {
                     panic!("{name}: an alternative is a map");

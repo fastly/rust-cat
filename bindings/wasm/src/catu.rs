@@ -2,7 +2,9 @@
 //!
 //! A claim is an object from component names (`scheme`, `host`, `port`,
 //! `path`, `query`, `parent_path`, `filename`, `stem`, `extension`) to one
-//! match or an array of them, all of which must hold. A match is exactly one
+//! match or an array of them, all of which must hold; an empty array lists
+//! the component with no match (an empty match map, which restricts
+//! nothing), as a decoded claim can. A match is exactly one
 //! of `{ exact | prefix | suffix | contains: string }`,
 //! `{ regex: string, groups?: (string | null)[] }` or
 //! `{ sha256 | sha512_256: Uint8Array }`. Decoded claims always list a
@@ -41,9 +43,10 @@ pub fn parse_claim(value: &JsValue, path: &str) -> Result<CatuClaim> {
         let specs = if Array::is_array(&spec) {
             let array: Array = spec.unchecked_into();
             if array.length() == 0 {
-                return Err(type_error(&format!(
-                    "{component_path}: an empty array lists no match; leave the component out instead"
-                )));
+                // An empty match map, kept so catuClaim() output signs back
+                // to the same bytes
+                claim = claim.with_unrestricted(component);
+                continue;
             }
             array
                 .iter()
@@ -76,11 +79,17 @@ fn parse_match(value: &JsValue, path: &str) -> Result<UriMatch> {
     let mut allowed = KINDS.to_vec();
     allowed.push("groups");
     let fields = Fields::required(value, path, &allowed)?;
-    let kinds: Vec<_> = KINDS
-        .into_iter()
-        .filter(|k| fields.get(k).is_ok_and(|v| !v.is_undefined()))
-        .collect();
-    let [kind] = kinds[..] else {
+    // Read each kind once, and use the value read: a getter can't make the
+    // check and the conversion see different values, and its errors
+    // propagate rather than counting as "not set".
+    let mut kinds = Vec::new();
+    for kind in KINDS {
+        let value = fields.get(kind)?;
+        if !value.is_undefined() {
+            kinds.push((kind, value));
+        }
+    }
+    let Some((kind, value)) = kinds.pop().filter(|_| kinds.is_empty()) else {
         return Err(type_error(&format!(
             "{path}: a match is exactly one of {{ exact }}, {{ prefix }}, {{ suffix }}, \
              {{ contains }}, {{ regex }}, {{ sha256 }} or {{ sha512_256 }}"
@@ -93,9 +102,18 @@ fn parse_match(value: &JsValue, path: &str) -> Result<UriMatch> {
             fields.path("groups")
         )));
     }
-    // The kind's value isn't undefined, so these give Some or a TypeError.
-    let text = || Ok::<_, JsValue>(fields.string(kind)?.unwrap_or_default());
-    let bytes = || Ok::<_, JsValue>(fields.bytes(kind)?.unwrap_or_default());
+    let kind_path = fields.path(kind);
+    let text = || {
+        value
+            .as_string()
+            .ok_or_else(|| type_error(&format!("{kind_path}: must be a string")))
+    };
+    let bytes = || {
+        value
+            .dyn_ref::<Uint8Array>()
+            .map(Uint8Array::to_vec)
+            .ok_or_else(|| type_error(&format!("{kind_path}: must be a Uint8Array")))
+    };
     Ok(match kind {
         "exact" => UriMatch::Exact(text()?),
         "prefix" => UriMatch::Prefix(text()?),
