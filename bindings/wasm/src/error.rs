@@ -36,6 +36,8 @@ pub fn code(error: &Error) -> &'static str {
         Error::InvalidRegisteredClaim(_) => "InvalidRegisteredClaim",
         Error::InvalidUriClaim(_) => "InvalidUriClaim",
         Error::InvalidHeaderClaim(_) => "InvalidHeaderClaim",
+        Error::InvalidAlpnClaim(_) => "InvalidAlpnClaim",
+        Error::InvalidGeoClaim(_) => "InvalidGeoClaim",
         Error::InvalidMethodClaim(_) => "InvalidMethodClaim",
         Error::InvalidRenewalClaim(_) => "InvalidRenewalClaim",
         Error::ReplayViolation(_) => "ReplayViolation",
@@ -68,7 +70,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 12] = [
+    const NAMES: [(&str, &str); 15] = [
         // Longest first, so the combined forms win.
         ("fingerprint_type and fingerprint_value", "fingerprint"),
         ("client_ip or client_asn", "clientIp or clientAsn"),
@@ -86,6 +88,9 @@ fn js_names(message: &str) -> String {
         ("dpop_verified", "dpopVerified"),
         ("http_method", "method"),
         ("request_headers", "headers"),
+        ("client_country", "clientCountry"),
+        ("client_region", "clientRegion"),
+        ("client_geohash", "clientGeohash"),
         ("client_ip", "clientIp"),
         ("client_asn", "clientAsn"),
     ];

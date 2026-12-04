@@ -52,6 +52,7 @@ WebAssembly module before its exports are used.
 | `catu` | object | the URI restriction, by component name (see [URI restrictions](#uri-restrictions-catu)) |
 | `catifResponse` | `boolean` | this token is one issued in response to a `catif` claim, so it may carry `catifdata`, which is otherwise refused (CTA-5007-B §4.7.3) |
 | `allowUnencryptedCatgeocoord` | `boolean` | sign a `catgeocoord` claim — **not CTA-5007-B conformant**, as it must be encrypted (§4.6.15) |
+| `allowUnencryptedPreciseGeohash` | `boolean` | sign `geohash` claims with geohashes longer than 4 characters — **not CTA-5007-B conformant**, as they must be encrypted (§4.6.16) |
 | `allowUnencryptedPreciseCatnip` | `boolean` | sign `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token; only verifiers with the same option accept it |
 
 ### Verifying
@@ -79,6 +80,10 @@ Options:
 | `uri` | request URI, checked against `catu`; if the token travels in the URI, remove it first (CTA-5007-B §4.6.10) |
 | `method` | HTTP method, checked against `catm` (exactly: `GET` isn't `get`) |
 | `headers` | request headers, checked against `cath`: a fetch `Headers` object, `[name, value]` pairs (one per field line), or an object of names to a value or array of values |
+| `alpn` | the TLS ALPN, checked against `catalpn` (which is ignored without it): a string or `Uint8Array`, `null` if over TLS but unknown, `false` if not over TLS. Unknown and no-TLS reject a `catalpn` token (`InvalidAlpnClaim`) |
+| `clientCountry`, `clientRegion` | the client's ISO 3166 country (`"US"`) and region (`"CA"`), checked against `catgeoiso3166` (ignored without them). A country code matches any of its regions; a region code needs that region (`InvalidGeoClaim`) |
+| `clientGeohash` | the client's geohash, checked against `geohash` (ignored without it) by prefix. Claim geohashes longer than 4 characters, or CRS-wrapped, are rejected (`InvalidGeoClaim`) |
+| `allowUnencryptedPreciseGeohash` | accept `geohash` claims longer than 4 characters — **not CTA-5007-B conformant** |
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
 | `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
 | `notRelevant` | restrictive claims that can't apply to this recipient (`ClaimKey.Catu`, `Catm`, `Catnip`, `Catnetprint`) |

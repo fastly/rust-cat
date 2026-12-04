@@ -186,6 +186,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     it elsewhere, so `validate_claims` refuses it in a token unless
     `TokenBuilder::catif_response(true)` marks it as one issued in response
     to a `catif` claim.
+- Opt-in verification of three claims recipients MAY support, each checked
+  only when its context is given and ignored otherwise:
+  - `catalpn` (§4.6.12): `VerificationOptions::tls_alpn`, `tls_alpn_unknown`
+    and `not_over_tls`. The ALPN must be listed, byte for byte; an unknown
+    ALPN or a request not over TLS is rejected. New `Error::InvalidAlpnClaim`.
+  - `catgeoiso3166` (§4.6.14): `client_country` and `client_region`. A
+    country code matches any of its regions; a region code needs that region.
+    A claim with an invalid code is rejected. New `Error::InvalidGeoClaim`.
+  - `geohash` (§4.6.16): `client_geohash`, matched by prefix. A geohash
+    longer than 4 characters (which must be encrypted) or wrapped in a CRS
+    tag (only WGS84 is supported) makes the token invalid;
+    `allow_unencrypted_precise_geohash` is the non-conformant opt-out.
+- `geohash::create`, and the non-conformant `create_allowing_precise` with
+  `TokenBuilder::allow_unencrypted_precise_geohash`. `validate_claims` also
+  checks `geohash` and `catgeoiso3166`.
 
 ### Fixed
 

@@ -359,9 +359,26 @@ WebTransport, the session URL).
 `token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
 MAY; `token_seen_before` alone does nothing. Claims this library
 doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
-recipient doesn't understand: `catpor`, `catalpn`, `catgeoiso3166`,
-`catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
-`catr` (which a renewal service, not a verifier, acts on).
+recipient doesn't understand: `catpor`, `catgeocoord`, `catgeoalt`, `cattpk`,
+`catif`, `catifdata` and `catr` (which a renewal service, not a verifier, acts
+on).
+
+`catalpn`, `catgeoiso3166` and `geohash`, which recipients MAY support, are
+checked when you pass their context and ignored otherwise. They aren't
+restrictive claims in the sense above: without the context, a token carrying
+one isn't rejected.
+
+| Claim | Context to pass | Rejected (error) when |
+|---|---|---|
+| `catalpn` (§4.6.12) | `tls_alpn(id)`, `tls_alpn_unknown()` or `not_over_tls()` | the ALPN isn't listed (compared byte for byte), isn't known, or the request isn't over TLS (`InvalidAlpnClaim`) |
+| `catgeoiso3166` (§4.6.14) | `client_country("US")`, and `client_region("CA")` if known | no listed code matches: a country code matches any of its regions, a region code needs that region (`InvalidGeoClaim`) |
+| `geohash` (§4.6.16) | `client_geohash("9q8yyk")` | the client's geohash doesn't start with a listed one (`InvalidGeoClaim`) |
+
+Once checked, a malformed claim is rejected too, including a `catgeoiso3166`
+code that isn't an ISO 3166 code, and a `geohash` longer than 4 characters
+(it must be encrypted, §4.6.16) or wrapped in a CRS tag (279), as only WGS84
+is supported. Codes and geohashes compare case-insensitively. How the
+recipient locates the client is up to it.
 
 #### Audience
 
@@ -453,6 +470,7 @@ recipients have agreed the exception:
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
 | `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_catnip(true)` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
 | `TokenBuilder::allow_unencrypted_catgeocoord(true)` | an issuer signs a `catgeocoord` claim, which CTA-5007-B §4.6.15 requires to be encrypted |
+| `allow_unencrypted_precise_geohash(true)`, `geohash::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_geohash(true)` | tokens carry geohashes longer than 4 characters, which §4.6.16 requires to be encrypted |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 
 `not_relevant([...])` isn't one of these: declaring a restrictive claim that
@@ -527,6 +545,7 @@ shape.
 | `catgeoalt::create` | altitude (318) | §4.6.17 | a finite altitude and a non-negative deviation |
 | `cattpk::create` | TLS public key (319) | §4.6.18 | a DER SubjectPublicKeyInfo |
 | `catifdata::text`, `list`, `template` | if data (320) | §4.7.3 | text or text arrays; in a `catif` token template, also replacers. §4.7.3 forbids it outside the context of a `catif` claim, so `validate_claims` refuses it except in a template or a token marked `catif_response(true)`, the one a recipient issues in response to a `catif` claim |
+| `geohash::create` | geohash (282) | §4.6.16 | at least one geohash, each in the geohash alphabet and at most 4 characters (`create_allowing_precise` and `allow_unencrypted_precise_geohash(true)` for longer, which isn't conformant) |
 
 The geo builders emit WGS84 coordinates without a CRS wrapper (tag 279), as
 CTA-5007-B requires for WGS84.

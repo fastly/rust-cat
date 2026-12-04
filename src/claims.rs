@@ -975,12 +975,13 @@ impl Claims {
             moqt_labels,
             allow_precise_catnip,
             allow_unencrypted_catgeocoord,
+            allow_precise_geohash,
             in_catif_template,
             catif_response,
         } = *options;
         use crate::cat_claims::{
-            catalpn, catdpop, catgeoalt, catgeocoord, cath, catif, catifdata, catm, catnip, catpor,
-            catr, catreplay, cattpk,
+            catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
+            catnip, catpor, catr, catreplay, cattpk, geohash,
         };
         use crate::constants::cat_keys;
         for (key, value) in &self.custom {
@@ -999,8 +1000,10 @@ impl Claims {
                 cat_keys::CATIF => catif::validate(value)?,
                 cat_keys::CATALPN => catalpn::validate(value)?,
                 cat_keys::CATGEOCOORD => {
-                    catgeocoord::validate(value, allow_unencrypted_catgeocoord)?
+                    catgeocoord::validate(value, allow_unencrypted_catgeocoord, in_catif_template)?
                 }
+                cat_keys::CATGEOISO3166 => catgeoiso3166::validate(value)?,
+                cat_keys::GEOHASH => geohash::validate(value, allow_precise_geohash)?,
                 cat_keys::CATGEOALT => catgeoalt::validate(value)?,
                 cat_keys::CATTPK => cattpk::validate(value)?,
                 cat_keys::CATIFDATA => {
@@ -1083,6 +1086,9 @@ pub(crate) struct ValidateOptions<'a> {
     /// Accept `catgeocoord` in an unencrypted token, as
     /// `TokenBuilder::allow_unencrypted_catgeocoord` does
     pub allow_unencrypted_catgeocoord: bool,
+    /// Accept `geohash` members longer than 4 characters, as
+    /// `TokenBuilder::allow_unencrypted_precise_geohash` does
+    pub allow_precise_geohash: bool,
     /// The claims are a `catif` token template, whose `catifdata` can also
     /// hold replacers and claim sets
     pub in_catif_template: bool,

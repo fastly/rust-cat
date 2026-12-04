@@ -86,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catgeocoord`, which CTA-5007-B requires to be encrypted
   (`InvalidClaimValue`), unless `allowUnencryptedCatgeocoord` is set, which
   isn't conformant.
+- Opt-in checks of `catalpn` (`alpn`), `catgeoiso3166` (`clientCountry`,
+  `clientRegion`) and `geohash` (`clientGeohash`), each ignored without its
+  option. New codes `InvalidAlpnClaim` and `InvalidGeoClaim`.
+  `allowUnencryptedPreciseGeohash` (sign and verify) is the non-conformant
+  opt-out for geohashes longer than 4 characters.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

@@ -155,6 +155,13 @@ export interface TokenSpec {
    */
   allowUnencryptedCatgeocoord?: boolean;
   /**
+   * Sign a `geohash` claim with geohashes longer than 4 characters, which is
+   * otherwise refused. **Not CTA-5007-B conformant**: 4.6.16 requires such a
+   * claim to be encrypted, so only verifiers that set
+   * `allowUnencryptedPreciseGeohash` accept it.
+   */
+  allowUnencryptedPreciseGeohash?: boolean;
+  /**
    * This token is one issued in response to a `catif` claim (such as the
    * token in a catif redirect), so it may carry `catifdata`. CTA-5007-B 4.7.3
    * forbids `catifdata` in any other token, so `signToken` otherwise refuses
@@ -346,6 +353,37 @@ export interface VerifyOptions {
    */
   allowUnencryptedPreciseCatnip?: boolean;
   /**
+   * The request's TLS ALPN, to check the catalpn claim against: the protocol
+   * ID (a string is UTF-8 encoded), `null` if the request is over TLS but
+   * the ALPN isn't known, or `false` if it isn't over TLS. Without it,
+   * catalpn is ignored, as recipients MAY support it; with it, a token whose
+   * catalpn doesn't list the ALPN is rejected (`InvalidAlpnClaim`), as is
+   * any catalpn token when the ALPN is unknown or there's no TLS.
+   */
+  alpn?: string | Uint8Array | null | false;
+  /**
+   * The client's ISO 3166-1 alpha-2 country (`"US"`), to check the
+   * catgeoiso3166 claim against; ignored without it. A code in the claim
+   * matches any region of its country; one with a region (`"US-CA"`) needs
+   * `clientRegion`. Mismatches throw `InvalidGeoClaim`.
+   */
+  clientCountry?: string;
+  /** The client's ISO 3166-2 region within `clientCountry`, without the country (`"CA"`). */
+  clientRegion?: string;
+  /**
+   * The client's geohash, to check the geohash claim against; ignored
+   * without it. The client matches a geohash in the claim that its own
+   * starts with. A claim geohash longer than 4 characters, or in a
+   * coordinate system other than WGS84, makes the token invalid
+   * (`InvalidGeoClaim`).
+   */
+  clientGeohash?: string;
+  /**
+   * Accept geohash claims with geohashes longer than 4 characters. **Not
+   * CTA-5007-B conformant**: 4.6.16 requires them to be encrypted.
+   */
+  allowUnencryptedPreciseGeohash?: boolean;
+  /**
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
    * rejected for want of context. Listing one that does apply is **not
@@ -408,6 +446,8 @@ export type CatErrorCode =
   | "InvalidRegisteredClaim"
   | "InvalidUriClaim"
   | "InvalidHeaderClaim"
+  | "InvalidAlpnClaim"
+  | "InvalidGeoClaim"
   | "InvalidMethodClaim"
   | "InvalidRenewalClaim"
   | "ReplayViolation"
@@ -467,6 +507,7 @@ pub fn sign_token(
             "moqtLabels",
             "allowUnencryptedPreciseCatnip",
             "allowUnencryptedCatgeocoord",
+            "allowUnencryptedPreciseGeohash",
             "catifResponse",
         ],
     )?;
@@ -580,6 +621,9 @@ pub fn sign_token(
     }
     if let Some(allow) = spec.boolean("allowUnencryptedCatgeocoord")? {
         builder = builder.allow_unencrypted_catgeocoord(allow);
+    }
+    if let Some(allow) = spec.boolean("allowUnencryptedPreciseGeohash")? {
+        builder = builder.allow_unencrypted_precise_geohash(allow);
     }
     if let Some(is_response) = spec.boolean("catifResponse")? {
         builder = builder.catif_response(is_response);
@@ -1049,6 +1093,11 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "clientIp",
             "clientAsn",
             "allowUnencryptedPreciseCatnip",
+            "alpn",
+            "clientCountry",
+            "clientRegion",
+            "clientGeohash",
+            "allowUnencryptedPreciseGeohash",
             "notRelevant",
             "dpopVerified",
             "moqt",
@@ -1165,6 +1214,33 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(v) = fields.boolean("allowUnencryptedPreciseCatnip")? {
         options = options.allow_unencrypted_precise_catnip(v);
+    }
+    let alpn = fields.get("alpn")?;
+    if alpn.is_null() {
+        options = options.tls_alpn_unknown();
+    } else if alpn.as_bool() == Some(false) {
+        options = options.not_over_tls();
+    } else if let Some(bytes) = alpn.dyn_ref::<Uint8Array>() {
+        options = options.tls_alpn(bytes.to_vec());
+    } else if let Some(id) = cbor::js_string(&alpn, "options.alpn")? {
+        options = options.tls_alpn(id.into_bytes());
+    } else if !alpn.is_undefined() {
+        return Err(type_error(
+            "options.alpn: must be a string, a Uint8Array, null (ALPN unknown) or false (not \
+             over TLS)",
+        ));
+    }
+    if let Some(country) = fields.string("clientCountry")? {
+        options = options.client_country(country);
+    }
+    if let Some(region) = fields.string("clientRegion")? {
+        options = options.client_region(region);
+    }
+    if let Some(geohash) = fields.string("clientGeohash")? {
+        options = options.client_geohash(geohash);
+    }
+    if let Some(v) = fields.boolean("allowUnencryptedPreciseGeohash")? {
+        options = options.allow_unencrypted_precise_geohash(v);
     }
     let not_relevant = fields.get("notRelevant")?;
     if !not_relevant.is_undefined() {

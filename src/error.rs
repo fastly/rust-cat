@@ -96,6 +96,16 @@ pub enum Error {
     #[error("Invalid header claim: {0}")]
     InvalidHeaderClaim(String),
 
+    /// The `catalpn` claim is malformed, or the request's TLS ALPN doesn't
+    /// satisfy it (CTA-5007-B 4.6.12)
+    #[error("Invalid ALPN claim: {0}")]
+    InvalidAlpnClaim(String),
+
+    /// A geographic claim (`catgeoiso3166`, `geohash`) is malformed, or the
+    /// client's location doesn't satisfy it (CTA-5007-B 4.6.14, 4.6.16)
+    #[error("Invalid geographic claim: {0}")]
+    InvalidGeoClaim(String),
+
     /// Invalid method claim
     #[error("Invalid method claim: {0}")]
     InvalidMethodClaim(String),
