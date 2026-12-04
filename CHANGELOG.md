@@ -136,8 +136,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `catif::URI`, or a claim set for the recipient to sign, with null
   `iss` / `iat` for it to fill in). `catif::create` refuses a status outside
   100-599, invalid or repeated header names, control characters in header
-  text, empty part arrays, more than `MAX_HEADER_VALUE_ELEMENTS` (49) parts in
-  one action's headers, and nulls other than `iss` and `iat`. It reproduces
+  text or the kid, empty part arrays, more than `MAX_HEADER_VALUE_ELEMENTS`
+  (49) array elements in one action's headers (arrays inside token claim sets
+  included), nulls other than `iss` and `iat`, and token claim sets that
+  `validate_claims` would refuse. It reproduces
   CTA-5007-B's A.2 claim. `TokenBuilder::validate_claims`, and so the JS
   `signToken`, checks a hand-built `catif` the same way.
 

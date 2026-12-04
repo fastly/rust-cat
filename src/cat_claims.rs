@@ -1507,7 +1507,8 @@ pub mod catif {
     pub const REJECTED_LABELS: i64 = 2;
 
     /// The most array elements a claim action's headers can hold, added
-    /// together across all its header values
+    /// together across every array in them: the part arrays, and any arrays
+    /// inside [`Part::Token`] claim sets
     ///
     /// CTA-5007-B 4.9.1 requires recipients to process actions with "fewer
     /// than 50 elements in all Arrays within the header map, added together",
@@ -1642,17 +1643,23 @@ pub mod catif {
     /// Fails with `Error::InvalidClaimValue` for what CTA-5007-B 4.9.1
     /// doesn't allow, or recipients needn't process:
     ///
-    /// - a key that's an empty array, or a key given twice;
+    /// - a key that's an empty array or holds another array, or a key given
+    ///   twice;
     /// - a status code outside 100-599 (RFC 9110 15);
     /// - a header name that isn't an RFC 9110 token, or two that are equal
     ///   ignoring case (a recipient could send only one);
     /// - text with a control character other than tab, which a header field
     ///   value can't hold;
     /// - a header value with no parts;
-    /// - more than [`MAX_HEADER_VALUE_ELEMENTS`] parts in one action's
-    ///   headers, added together;
+    /// - more than [`MAX_HEADER_VALUE_ELEMENTS`] array elements in one
+    ///   action's headers, added together, counting arrays inside token
+    ///   claim sets;
     /// - a [`Part::Token`] with a null claim other than `iss` or `iat`, the
-    ///   only ones a recipient fills in.
+    ///   only ones a recipient fills in (`CborValue::Simple(22)` is a null
+    ///   too), or with claims that
+    ///   [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
+    ///   would refuse;
+    /// - a kid with a control character.
     pub fn create<K: Into<MapKey>>(
         actions: impl IntoIterator<Item = (K, Action)>,
     ) -> Result<CborValue, Error> {
@@ -1689,8 +1696,16 @@ pub mod catif {
         };
         for (key, action) in actions {
             // label-or-labelset: a claim key, or an array of them
-            if matches!(key, MapKey::Array(labels) if labels.is_empty()) {
-                return Err(invalid("a key is an empty array of claim keys".to_string()));
+            if let MapKey::Array(labels) = key {
+                if labels.is_empty() {
+                    return Err(invalid("a key is an empty array of claim keys".to_string()));
+                }
+                // Not a claim key, and the encoder refuses it
+                if labels.iter().any(|l| matches!(l, MapKey::Array(_))) {
+                    return Err(invalid(format!(
+                        "key {key} nests an array; a key array holds only claim keys"
+                    )));
+                }
             }
             let at = |why: String| invalid(format!("the action for {key}: {why}"));
             let CborValue::Array(action) = action else {
@@ -1718,8 +1733,13 @@ pub mod catif {
                 }
             }
             if let Some(kid) = kid {
-                if !matches!(kid, CborValue::Text(_)) {
+                let CborValue::Text(kid) = kid else {
                     return Err(at(format!("the kid must be text, got {kid:?}")));
+                };
+                // An identifier the recipient looks up; a control character
+                // in one is never legitimate.
+                if kid.chars().any(char::is_control) {
+                    return Err(at("the kid has a control character".to_string()));
                 }
             }
             if let Some(headers) = headers {
@@ -1734,7 +1754,6 @@ pub mod catif {
             return Err(format!("the headers must be a map, got {headers:?}"));
         };
         let mut names: Vec<&str> = Vec::with_capacity(headers.len());
-        let mut elements = 0;
         for (name, value) in headers {
             let MapKey::Text(name) = name else {
                 return Err(format!("header names must be text, got {name}"));
@@ -1754,7 +1773,6 @@ pub mod catif {
                     if parts.is_empty() {
                         return Err(format!("header {name} has an empty array of parts"));
                     }
-                    elements += parts.len();
                     for part in parts {
                         match part {
                             CborValue::Text(text) => check_field_text(name, text)?,
@@ -1776,10 +1794,13 @@ pub mod catif {
                 }
             }
         }
+        // 4.9.1: "fewer than 50 elements in all Arrays within the header
+        // map, added together", including arrays inside embedded claim sets
+        let elements = array_elements(headers.values());
         if elements > MAX_HEADER_VALUE_ELEMENTS {
             return Err(format!(
-                "the headers have {elements} parts in all; recipients must process only \
-                 fewer than 50"
+                "the headers have {elements} array elements in all; recipients must process \
+                 only fewer than 50"
             ));
         }
         Ok(())
@@ -1795,19 +1816,50 @@ pub mod catif {
         Ok(())
     }
 
+    /// The elements of every array in `values`, however deeply nested,
+    /// added together. Walks with a stack rather than recursing, as a value
+    /// built in memory can nest arbitrarily deep.
+    fn array_elements<'a>(values: impl IntoIterator<Item = &'a CborValue>) -> usize {
+        let mut stack: Vec<&CborValue> = values.into_iter().collect();
+        let mut elements = 0;
+        while let Some(value) = stack.pop() {
+            match value {
+                CborValue::Array(items) => {
+                    elements += items.len();
+                    stack.extend(items);
+                }
+                CborValue::Map(map) => stack.extend(map.values()),
+                CborValue::Tag(_, inner) => stack.push(inner),
+                _ => {}
+            }
+        }
+        elements
+    }
+
     /// Only `iss` and `iat` are filled in for a null, so any other null
-    /// would be signed as is, an invalid claim value
+    /// would be signed as is, an invalid claim value. `Simple(22)` encodes
+    /// as null too.
     fn check_token_claims(name: &str, claims: &BTreeMap<MapKey, CborValue>) -> Result<(), String> {
+        let fillable = |label: &MapKey| matches!(label.as_int(), Some(l) if l == i64::from(cwt_keys::ISS) || l == i64::from(cwt_keys::IAT));
+        let is_null = |value: &CborValue| matches!(value, CborValue::Null | CborValue::Simple(22));
         for (label, value) in claims {
-            let fillable = matches!(label.as_int(), Some(l) if l == i64::from(cwt_keys::ISS) || l == i64::from(cwt_keys::IAT));
-            if matches!(value, CborValue::Null) && !fillable {
+            if is_null(value) && !fillable(label) {
                 return Err(format!(
                     "the token in header {name} has a null {label}; only iss and iat are \
                      filled in by the recipient"
                 ));
             }
         }
-        Ok(())
+        // The recipient signs the rest as given, so check them as a token's
+        // claims are checked at sign time, with the placeholders left out.
+        let filled: BTreeMap<MapKey, CborValue> = claims
+            .iter()
+            .filter(|(label, value)| !(fillable(label) && is_null(value)))
+            .map(|(label, value)| (label.clone(), value.clone()))
+            .collect();
+        crate::claims::Claims::try_from_map(&filled)
+            .and_then(|claims| claims.validate(&[crate::constants::moqt_keys::MOQT], false))
+            .map_err(|e| format!("the token in header {name} has an invalid claim: {e}"))
     }
 
     fn invalid(why: String) -> Error {

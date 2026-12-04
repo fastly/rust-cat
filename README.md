@@ -648,9 +648,11 @@ A header value is text, or parts the recipient processes and concatenates:
 claim sets, which it signs into tokens. `create` refuses a status outside
 100-599, a header name that isn't an RFC 9110 token or that repeats ignoring
 case, a control character other than tab in a header value (which could
-inject a header line), an empty array of parts, more than 49 parts in one
-action's headers (recipients need only process fewer than 50), and a null in a
-token's claims other than `iss` or `iat`. `REJECTED_LABELS` tells the client
+inject a header line), an empty array of parts, more than 49 array elements in
+one action's headers, counting arrays inside token claim sets (recipients need
+only process fewer than 50), a key ID with a control character, a null in a
+token's claims other than `iss` or `iat`, and a token claim set whose claims
+sign-time validation would refuse. `REJECTED_LABELS` tells the client
 which claims failed; CTA-5007-B §4.9.1 warns that this can disclose
 information.
 

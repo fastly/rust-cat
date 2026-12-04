@@ -68,8 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.7.0, including the `js` feature.
 - `signToken` checks a `catif` claim in `spec.claims` as the crate's
   `catif::create` does (a status from 100 to 599, valid header names, no
-  control characters in header text, fewer than 50 header parts, nulls only
-  for `iss` and `iat`), and throws `InvalidClaimValue` otherwise.
+  control characters in header text or the kid, fewer than 50 array elements
+  in one action's headers, nulls only for `iss` and `iat`, and valid claims in
+  embedded token claim sets), and throws `InvalidClaimValue` otherwise.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

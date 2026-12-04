@@ -206,7 +206,7 @@ fn header_parts_are_limited_to_49_in_all() {
     )]));
     assert!(
         msg.ends_with(
-            "the headers have 50 parts in all; recipients must process only fewer than 50"
+            "the headers have 50 array elements in all; recipients must process only fewer than 50"
         ),
         "{msg}"
     );
@@ -300,4 +300,105 @@ fn validate_claims_checks_a_hand_built_catif() {
         .validate_claims()
         .sign(KEY)
         .unwrap();
+}
+
+#[test]
+fn arrays_inside_embedded_tokens_count_toward_the_limit() {
+    // "fewer than 50 elements in all Arrays within the header map": a token
+    // part with an aud array of 48 adds 48 to the part array's 1.
+    let aud = |n: usize| CborValue::Array(vec![text("a"); n]);
+    let action = |n: usize| {
+        Action::new(307).header("Location", vec![Part::token([(cwt_keys::AUD, aud(n))])])
+    };
+    catif::create([(cwt_keys::EXP, action(48))]).unwrap();
+    let msg = message(catif::create([(cwt_keys::EXP, action(49))]));
+    assert!(
+        msg.contains("the headers have 50 array elements in all"),
+        "{msg}"
+    );
+    // Nested arrays count too: 1 part + 2 outer + 48 inner
+    let nested = Action::new(307).header(
+        "X",
+        vec![Part::token([(
+            100,
+            CborValue::Array(vec![aud(24), aud(24)]),
+        )])],
+    );
+    let msg = message(catif::create([(cwt_keys::EXP, nested)]));
+    assert!(msg.contains("51 array elements"), "{msg}");
+}
+
+#[test]
+fn a_key_array_holds_only_claim_keys() {
+    let nested = MapKey::Array(vec![MapKey::Array(vec![cwt_keys::EXP.into()])]);
+    assert_eq!(
+        message(catif::create([(nested, Action::new(401))])),
+        "catif: key [[4]] nests an array; a key array holds only claim keys"
+    );
+}
+
+#[test]
+fn simple_22_counts_as_a_null() {
+    // Simple(22) encodes as CBOR null, so it's refused where null is.
+    let with = |label: i32| {
+        catif::create([(
+            cwt_keys::EXP,
+            Action::new(307).header(
+                "Location",
+                vec![Part::token([(label, CborValue::Simple(22))])],
+            ),
+        )])
+    };
+    let msg = message(with(cat_keys::CATU));
+    assert!(msg.contains("has a null 312"), "{msg}");
+    with(cwt_keys::ISS).unwrap();
+}
+
+#[test]
+fn a_kid_can_t_hold_control_characters() {
+    assert_eq!(
+        message(catif::create([(
+            cwt_keys::EXP,
+            Action::new(401).kid("k\r\n1")
+        )])),
+        "catif: the action for 4: the kid has a control character"
+    );
+}
+
+#[test]
+fn an_embedded_token_s_claims_are_checked_as_claims() {
+    let token = |claims: Vec<(i32, CborValue)>| {
+        catif::create([(
+            cwt_keys::EXP,
+            Action::new(307).header("Location", vec![Part::token(claims)]),
+        )])
+    };
+    // The iss / iat placeholders are fine; a malformed CAT claim isn't.
+    token(vec![
+        (cwt_keys::ISS, CborValue::Null),
+        (cwt_keys::IAT, CborValue::Null),
+        (cat_keys::CATREPLAY, CborValue::Integer(1)),
+    ])
+    .unwrap();
+    for (claims, expected) in [
+        (
+            vec![(cat_keys::CATREPLAY, CborValue::Integer(7))],
+            "catreplay 7 isn't defined",
+        ),
+        (
+            vec![(cat_keys::CATM, CborValue::Array(vec![]))],
+            "CATM claim lists no methods",
+        ),
+        (vec![(cwt_keys::EXP, text("soon"))], "exp"),
+        (vec![(cwt_keys::ISS, CborValue::Integer(1))], "iss"),
+    ] {
+        let msg = message(token(claims.clone()));
+        assert!(
+            msg.starts_with(
+                "catif: the action for 4: the token in header Location has an invalid claim: "
+            ),
+            "{msg}"
+        );
+        assert!(msg.contains(expected), "{claims:?}: {msg}");
+    }
 }
