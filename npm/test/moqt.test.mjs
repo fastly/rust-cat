@@ -344,6 +344,16 @@ test("single-connection tokens need cti and exp", () => {
   );
   const withBoth = signToken({ alg: "HS256", moqt, claims: replay, cti: Uint8Array.of(9), expiresIn: 60 }, KEY);
   verifyToken(withBoth, "HS256", KEY, request);
+
+  // A moqt claim given in spec.claims under moqtLabels.moqt is checked too.
+  const moqtLabels = { moqt: -70000 };
+  const raw = { ...replay, [-70000]: { 0: [[[MoqtAction.Setup]]] } };
+  throwsCat(() => signToken({ alg: "HS256", claims: raw, moqtLabels, moqtReval: 0 }, KEY), "InvalidClaimValue");
+  const labelled = signToken(
+    { alg: "HS256", claims: raw, moqtLabels, moqtReval: 0, cti: Uint8Array.of(9), expiresIn: 60 },
+    KEY,
+  );
+  verifyToken(labelled, "HS256", KEY, { ...request, moqtLabels });
 });
 
 test("moqtReval can be a fraction of a second", () => {

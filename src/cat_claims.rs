@@ -637,17 +637,15 @@ pub mod catm {
     ///
     /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
     pub fn create(methods: Vec<&str>) -> Result<Vec<CborValue>, crate::error::Error> {
-        let claim = CborValue::Array(
-            methods
-                .into_iter()
-                .map(|s| CborValue::Text(s.to_string()))
-                .collect(),
-        );
-        validate(&claim)?;
-        match claim {
-            CborValue::Array(methods) => Ok(methods),
-            _ => unreachable!(),
-        }
+        // Check the count before converting, so an oversized list fails
+        // without a string allocated for each method.
+        check_count(methods.len())?;
+        let methods: Vec<CborValue> = methods
+            .into_iter()
+            .map(|s| CborValue::Text(s.to_string()))
+            .collect();
+        validate_methods(&methods)?;
+        Ok(methods)
     }
 
     /// Checks a CATM claim's shape as verifiers do (CTA-5007-B 4.6.11,
@@ -659,29 +657,44 @@ pub mod catm {
     ///
     /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
     pub(crate) fn validate(value: &CborValue) -> Result<&[CborValue], crate::error::Error> {
-        use crate::{error::Error, token::MAX_CATM_METHODS};
         let CborValue::Array(methods) = value else {
-            return Err(Error::InvalidMethodClaim(
+            return Err(crate::error::Error::InvalidMethodClaim(
                 "CATM claim is not an array".to_string(),
             ));
         };
-        if methods.is_empty() {
-            return Err(Error::InvalidMethodClaim(
-                "CATM claim lists no methods".to_string(),
-            ));
-        }
-        if methods.len() > MAX_CATM_METHODS {
-            return Err(Error::InvalidMethodClaim(format!(
-                "CATM claim lists {} methods; at most {MAX_CATM_METHODS} are processed",
-                methods.len()
-            )));
-        }
+        validate_methods(methods)?;
+        Ok(methods)
+    }
+
+    /// The checks of [`validate`] on the claim's members
+    fn validate_methods(methods: &[CborValue]) -> Result<(), crate::error::Error> {
+        use crate::error::Error;
+        check_count(methods.len())?;
         if let Some(bad) = methods.iter().find(|m| !matches!(m, CborValue::Text(_))) {
             return Err(Error::InvalidMethodClaim(format!(
                 "CATM members must be text, got {bad:?}"
             )));
         }
-        Ok(methods)
+        Ok(())
+    }
+
+    /// Fails unless a CATM claim with `count` members lists one to
+    /// [`MAX_CATM_METHODS`]
+    ///
+    /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
+    fn check_count(count: usize) -> Result<(), crate::error::Error> {
+        use crate::{error::Error, token::MAX_CATM_METHODS};
+        if count == 0 {
+            return Err(Error::InvalidMethodClaim(
+                "CATM claim lists no methods".to_string(),
+            ));
+        }
+        if count > MAX_CATM_METHODS {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM claim lists {count} methods; at most {MAX_CATM_METHODS} are processed"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -1119,11 +1132,12 @@ pub mod catnip {
         parse_cta(value, false)
     }
 
-    /// Checks a CATNIP claim with [`parse_strict`], as verifiers do by
-    /// default: full addresses and over-long prefixes are refused, since
-    /// this crate's tokens are unencrypted
-    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
-        parse_strict(value).map(|_| ())
+    /// Checks a CATNIP claim as verifiers do: with [`parse_strict`] by
+    /// default, so full addresses and over-long prefixes are refused, since
+    /// this crate's tokens are unencrypted, or with
+    /// [`parse_allowing_precise`] when `allow_precise` is set
+    pub(crate) fn validate(value: &CborValue, allow_precise: bool) -> Result<(), Error> {
+        parse_cta(value, allow_precise).map(|_| ())
     }
 
     /// Parses a CATNIP claim like [`parse_strict`], but also accepts full IP

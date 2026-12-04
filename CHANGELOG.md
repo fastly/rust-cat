@@ -21,7 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests and test vectors build malformed tokens.
 - `TokenBuilder::moqt_at`, which writes the `moqt` claim under another label,
   as `VerificationOptions::moqt_claim_labels` reads it, so `validate_claims`
-  knows the token is for MoQ.
+  knows the token is for MoQ. `TokenBuilder::moqt_label` names such a label
+  for a `moqt` claim written another way, such as with `custom_cbor`.
+- `TokenBuilder::allow_unencrypted_precise_catnip`, the issuing side of
+  `VerificationOptions::allow_unencrypted_precise_catnip`: with
+  `validate_claims`, `catnip` is checked with `catnip::parse_allowing_precise`,
+  so a claim built with `catnip::create_allowing_precise` can be signed. **Not
+  CTA-5007-B conformant**, as for the verifier option. ASN ranges and ASN 0
+  are still refused.
 
 ### Changed
 

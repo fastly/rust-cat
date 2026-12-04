@@ -553,3 +553,93 @@ fn validate_claims_applies_the_moqt_single_connection_rule() {
             .unwrap();
     }
 }
+
+#[test]
+fn validate_claims_applies_moqt_rules_under_a_label_given_to_moqt_label() {
+    use crate::constants::cat_keys;
+    use crate::{MoqtAction, MoqtClaim, MoqtScope};
+    let claim = MoqtClaim::new(vec![MoqtScope::new([MoqtAction::Setup])]).to_cbor();
+    let single = || {
+        builder()
+            .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
+            .custom_cbor(-70000, claim.clone())
+    };
+    // Written with custom_cbor under another label, it's unknown to
+    // validate_claims until the label is named.
+    single().validate_claims().sign(SIGNING_KEY).unwrap();
+    assert!(matches!(
+        single().moqt_label(-70000).validate_claims().sign(SIGNING_KEY),
+        Err(Error::InvalidClaimValue(m)) if m.contains("requires both cti and exp")
+    ));
+    single()
+        .moqt_label(-70000)
+        .registered_claims(
+            crate::RegisteredClaims::new()
+                .with_cti(vec![1])
+                .with_lifetime_secs(60),
+        )
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
+}
+
+#[test]
+fn precise_catnip_signs_only_when_allowed() {
+    use crate::cat_claims::catnip::NetworkIdentifier;
+    use crate::constants::cat_keys;
+    use crate::VerificationOptions;
+    let precise =
+        |entry: &str| CborValue::Array(catnip::create_allowing_precise(vec![entry]).unwrap());
+    let sign = |claim: CborValue, allow: Option<bool>| {
+        let mut b = builder()
+            .custom_cbor(cat_keys::CATNIP, claim)
+            .validate_claims();
+        if let Some(allow) = allow {
+            b = b.allow_unencrypted_precise_catnip(allow);
+        }
+        b.sign(SIGNING_KEY)
+    };
+    for entry in ["192.0.2.1", "192.0.2.0/25", "2001:db8::1", "2001:db8::/57"] {
+        for allow in [None, Some(false)] {
+            assert!(
+                matches!(
+                    sign(precise(entry), allow),
+                    Err(Error::InvalidNetworkClaim(_))
+                ),
+                "{entry} {allow:?}"
+            );
+        }
+        let token = sign(precise(entry), Some(true)).unwrap_or_else(|e| panic!("{entry}: {e}"));
+        // Verifiers accept it only with the matching option.
+        let options = VerificationOptions::new()
+            .verify_exp(false)
+            .client_ip("192.0.2.1".parse().unwrap());
+        let ip_matches = entry.starts_with("192");
+        assert!(matches!(
+            token.verify_claims(&options),
+            Err(Error::InvalidNetworkClaim(_))
+        ));
+        assert_eq!(
+            token
+                .verify_claims(&options.allow_unencrypted_precise_catnip(true))
+                .is_ok(),
+            ip_matches,
+            "{entry}"
+        );
+    }
+    // ASN ranges and ASN 0 are refused either way.
+    for id in [
+        NetworkIdentifier::AsnRange(64512, 64768),
+        NetworkIdentifier::Asn(0),
+    ] {
+        for allow in [None, Some(true)] {
+            assert!(
+                matches!(
+                    sign(CborValue::Array(vec![id.to_cbor().unwrap()]), allow),
+                    Err(Error::InvalidNetworkClaim(_))
+                ),
+                "{id:?} {allow:?}"
+            );
+        }
+    }
+}

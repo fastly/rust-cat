@@ -92,8 +92,10 @@ export interface TokenSpec {
    * catdpop must list no critical setting and have unsigned `window` and `jti`
    * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
    * prefixes up to /56 or positive ASNs, not full addresses
-   * (`InvalidNetworkClaim`). With a `moqt` claim, catreplay 1 also needs `cti`
-   * and `exp` (`InvalidClaimValue`). Other claims are signed as given.
+   * (`InvalidNetworkClaim`), unless `allowUnencryptedPreciseCatnip` is set.
+   * With a `moqt` claim, under its default label or `moqtLabels.moqt`,
+   * catreplay 1 also needs `cti` and `exp` (`InvalidClaimValue`). Other
+   * claims are signed as given.
    */
   claims?: CborMap;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
@@ -103,8 +105,20 @@ export interface TokenSpec {
    * Any non-negative number; 0 means no revalidation.
    */
   moqtReval?: number;
-  /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
+  /**
+   * Labels to write `moqt` and `moqt-reval` under, instead of the draft's
+   * defaults. A `moqt` claim given in `claims` under `moqtLabels.moqt` is
+   * checked as one.
+   */
   moqtLabels?: MoqtClaimLabels;
+  /**
+   * Allow full IP addresses and prefixes longer than /24 (IPv4) or /56
+   * (IPv6) in a `catnip` claim. **Not CTA-5007-B conformant**, as these
+   * tokens are unencrypted (4.6.9): only verifiers that set
+   * `allowUnencryptedPreciseCatnip` accept the token. ASN ranges and ASN 0
+   * are still refused.
+   */
+  allowUnencryptedPreciseCatnip?: boolean;
 }
 
 /** A namespace field or track name. Strings are encoded as UTF-8. */
@@ -340,6 +354,7 @@ pub fn sign_token(
             "moqt",
             "moqtReval",
             "moqtLabels",
+            "allowUnencryptedPreciseCatnip",
         ],
     )?;
 
@@ -397,6 +412,9 @@ pub fn sign_token(
         return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
     }
     let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
+    // A moqt claim can also be given in spec.claims, under the moqt label;
+    // tell validate_claims, so the MoQ rules apply to it there too.
+    builder = builder.moqt_label(labels.moqt);
     let mut claim_label = |field: &str, label: i32| {
         if custom_labels.contains(&label) {
             return Err(type_error(&format!(
@@ -423,6 +441,9 @@ pub fn sign_token(
     }
     // Check the claims as verifiers would: unlike the Rust builder, which
     // can sign malformed claims for negative tests, signToken never does.
+    if let Some(allow) = spec.boolean("allowUnencryptedPreciseCatnip")? {
+        builder = builder.allow_unencrypted_precise_catnip(allow);
+    }
     builder
         .validate_claims()
         .sign(key)

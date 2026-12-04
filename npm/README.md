@@ -49,6 +49,7 @@ WebAssembly module before its exports are used.
 | `expiresIn` | `number` | seconds from now; instead of `exp` |
 | `cti` | `Uint8Array` | |
 | `claims` | `Map` or object | other claims by integer label, such as the CAT claims; checked as verifiers check them (see below) |
+| `allowUnencryptedPreciseCatnip` | `boolean` | sign `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token; only verifiers with the same option accept it |
 
 ### Verifying
 
@@ -154,9 +155,10 @@ signToken(
 than 0, 1 or 2 (`InvalidClaimValue`), or a malformed `catm`
 (`InvalidMethodClaim`), `catr` (`InvalidRenewalClaim`), `catdpop`
 (`InvalidClaimValue`) or `catnip` (`InvalidNetworkClaim`; full addresses and
-prefixes longer than /24 or /56 included). With a `moqt` claim, `catreplay`
-1 (single connection) also needs `cti` and `exp`. Other claims are signed as
-given.
+prefixes longer than /24 or /56 included, unless
+`allowUnencryptedPreciseCatnip` is set). With a `moqt` claim, given as
+`moqt` or in `claims` under `moqtLabels.moqt`, `catreplay` 1 (single
+connection) also needs `cti` and `exp`. Other claims are signed as given.
 
 ### Media over QUIC
 

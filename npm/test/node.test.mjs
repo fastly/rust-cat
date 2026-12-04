@@ -724,6 +724,27 @@ test("catnip is checked against the client's IP and ASN", () => {
   throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
   verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
   assert.throws(() => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "not-an-ip" }), TypeError);
+
+  // signToken signs precise entries only with the matching opt-in, and only
+  // verifiers that also opt in accept the token.
+  const precise = (entries, allow) =>
+    signToken(
+      { alg: "HS256", claims: new Map([[ClaimKey.Catnip, entries]]), allowUnencryptedPreciseCatnip: allow },
+      HMAC_KEY,
+    );
+  const address = { tag: 52, value: new Uint8Array([203, 0, 113, 50]) };
+  const prefix25 = { tag: 52, value: [25, new Uint8Array([203, 0, 113, 0])] };
+  for (const entry of [address, prefix25]) {
+    throwsCat(() => precise([entry], false), "InvalidNetworkClaim");
+    const signed = precise([entry], true);
+    throwsCat(() => verifyToken(signed, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
+    verifyToken(signed, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
+  }
+  assert.deepEqual(decodeToken(precise([address], true)).payload(), decodeToken(full).payload());
+  // ASN 0 and ASN ranges are refused even then.
+  throwsCat(() => precise([0], true), "InvalidNetworkClaim");
+  throwsCat(() => precise([[64512, 64768]], true), "InvalidNetworkClaim");
+  assert.throws(() => precise([address], "yes"), TypeError);
 });
 
 test("catm methods match exactly", () => {

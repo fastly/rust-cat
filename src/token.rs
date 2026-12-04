@@ -2062,8 +2062,11 @@ pub struct TokenBuilder {
     claims: Claims,
     /// Set by `validate_claims`
     validate_claims: bool,
-    /// Labels `moqt_at` wrote a moqt claim under, besides the default
+    /// Labels `moqt_at` and `moqt_label` named for a moqt claim, besides
+    /// the default
     moqt_labels: Vec<i32>,
+    /// Set by `allow_unencrypted_precise_catnip`
+    allow_precise_catnip: bool,
 }
 
 impl TokenBuilder {
@@ -2153,9 +2156,41 @@ impl TokenBuilder {
     /// [`TokenBuilder::validate_claims`] then knows the token is for MoQ.
     pub fn moqt_at(mut self, label: i32, claim: MoqtClaim) -> Self {
         self.claims.custom.insert(label, claim.to_cbor());
+        self.moqt_label(label)
+    }
+
+    /// Tell [`TokenBuilder::validate_claims`] that a claim under `label` is
+    /// a `moqt` claim, so the token is for MoQ if it holds one
+    ///
+    /// For a `moqt` claim written some other way than with
+    /// [`TokenBuilder::moqt_at`], such as with [`TokenBuilder::custom_cbor`],
+    /// under a label other than the default
+    /// ([`moqt_keys::MOQT`](crate::constants::moqt_keys::MOQT), which is
+    /// always checked). Pass the label verifiers read the claim under (see
+    /// [`MoqtClaimLabels`]).
+    pub fn moqt_label(mut self, label: i32) -> Self {
         if label != crate::constants::moqt_keys::MOQT && !self.moqt_labels.contains(&label) {
             self.moqt_labels.push(label);
         }
+        self
+    }
+
+    /// With [`TokenBuilder::validate_claims`], accept full IP addresses and
+    /// prefixes longer than /24 (IPv4) or /56 (IPv6) in `catnip`, as
+    /// [`catnip::parse_allowing_precise`] does
+    ///
+    /// **Not CTA-5007-B conformant**, as this crate's tokens are
+    /// unencrypted: 4.6.9 makes a request with such a token invalid. This is
+    /// the issuing side of
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`], for claims
+    /// built with [`catnip::create_allowing_precise`], and only verifiers
+    /// that set that option accept the token. ASN ranges and ASN 0 are still
+    /// refused. Off by default.
+    ///
+    /// [`catnip::parse_allowing_precise`]: crate::cat_claims::catnip::parse_allowing_precise
+    /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_precise_catnip = allow;
         self
     }
 
@@ -2181,9 +2216,11 @@ impl TokenBuilder {
     /// - `catnip` fails [`catnip::parse_strict`], the verifier's default
     ///   check (`Error::InvalidNetworkClaim`). This crate's tokens aren't
     ///   encrypted, so a full address or a prefix longer than /24 or /56 is
-    ///   refused, even one built with [`catnip::create_allowing_precise`];
+    ///   refused, even one built with [`catnip::create_allowing_precise`],
+    ///   unless [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
     /// - the token carries a `moqt` claim, under the default label or one
-    ///   given to [`TokenBuilder::moqt_at`], and `catreplay` is 1 without both
+    ///   given to [`TokenBuilder::moqt_at`] or [`TokenBuilder::moqt_label`],
+    ///   and `catreplay` is 1 without both
     ///   `cti` and `exp` (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02
     ///   §3 makes such a token single-connection, and MoQ verifiers reject it.
     ///
@@ -2377,7 +2414,7 @@ impl TokenBuilder {
         if self.validate_claims {
             let mut moqt_labels = self.moqt_labels;
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
-            claims.validate(&moqt_labels)?;
+            claims.validate(&moqt_labels, self.allow_precise_catnip)?;
         }
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();

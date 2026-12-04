@@ -942,17 +942,24 @@ impl Claims {
     /// Checks the CAT claims that [`TokenBuilder::validate_claims`] covers,
     /// with the checks their builders and verifiers apply, and, when a label
     /// in `moqt_labels` holds a claim (so the token is for MoQ), the MoQ
-    /// single-connection rule
+    /// single-connection rule. `allow_precise_catnip` accepts full addresses
+    /// and longer prefixes in `catnip`, as
+    /// [`TokenBuilder::allow_unencrypted_precise_catnip`] does.
     ///
     /// [`TokenBuilder::validate_claims`]: crate::TokenBuilder::validate_claims
-    pub(crate) fn validate(&self, moqt_labels: &[i32]) -> Result<(), Error> {
+    /// [`TokenBuilder::allow_unencrypted_precise_catnip`]: crate::TokenBuilder::allow_unencrypted_precise_catnip
+    pub(crate) fn validate(
+        &self,
+        moqt_labels: &[i32],
+        allow_precise_catnip: bool,
+    ) -> Result<(), Error> {
         use crate::cat_claims::{catdpop, catm, catnip, catr, catreplay};
         use crate::constants::cat_keys;
         for (&label, value) in &self.custom {
             match label {
                 cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
                 cat_keys::CATM => catm::validate(value).map(drop)?,
-                cat_keys::CATNIP => catnip::validate(value)?,
+                cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
                 cat_keys::CATDPOP => catdpop::validate(value)?,
                 cat_keys::CATR => catr::validate(value)?,
                 _ => {}

@@ -435,7 +435,7 @@ its issuers:
 |---|---|
 | `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
-| `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
+| `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_catnip(true)` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 
 `not_relevant([...])` isn't one of these: declaring a restrictive claim that
@@ -491,9 +491,12 @@ assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
 It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
-precise entries, as this crate's tokens are unencrypted) and, in a token with
-a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`. The
-JavaScript `signToken` always applies these checks.
+precise entries, as this crate's tokens are unencrypted, unless
+`allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
+in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
+A `moqt` claim under a label other than the default counts when written with
+`moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
+applies these checks.
 
 The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Most can be built by hand with `custom_cbor`, following CTA-5007-B; CATH and CATIF can't be yet, since they need text map keys (and CATIF array map keys), which `CborValue` doesn't support:
 
