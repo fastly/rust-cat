@@ -308,8 +308,9 @@ export interface CatError extends Error {
 #[wasm_bindgen(js_name = signToken)]
 pub fn sign_token(
     #[wasm_bindgen(unchecked_param_type = "TokenSpec")] spec: JsValue,
-    key: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
 ) -> Result<Vec<u8>> {
+    let key = &byte_array(&key, "key")?;
     let spec = Fields::required(
         &spec,
         "spec",
@@ -420,7 +421,13 @@ pub fn sign_token(
 /// result until `verifySignature` and `verifyClaims` have passed, or use
 /// `verifyToken`.
 #[wasm_bindgen(js_name = decodeToken)]
-pub fn decode_token(bytes: &[u8]) -> Result<Token> {
+pub fn decode_token(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+) -> Result<Token> {
+    decode(&byte_array(&bytes, "bytes")?)
+}
+
+fn decode(bytes: &[u8]) -> Result<Token> {
     cat::Token::from_bytes(bytes)
         .map(|inner| Token { inner })
         .map_err(cat_error)
@@ -433,18 +440,20 @@ pub fn decode_token(bytes: &[u8]) -> Result<Token> {
 /// and PS256 (see `pemToDer`). The token's own `alg` header must match `alg`.
 #[wasm_bindgen(js_name = verifyToken)]
 pub fn verify_token(
-    bytes: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
-    key: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
 ) -> Result<Token> {
     // Parse the arguments first so a bad option fails before any crypto.
     let alg = parse_algorithm(&alg, "alg")?;
     let options = parse_verify_options(&options)?;
-    let token = decode_token(bytes)?;
+    let bytes = byte_array(&bytes, "bytes")?;
+    let key = byte_array(&key, "key")?;
+    let token = decode(&bytes)?;
     token
         .inner
-        .verify_with_key(alg.verifying_key(key)?)
+        .verify_with_key(alg.verifying_key(&key)?)
         .map_err(cat_error)?;
     token.inner.verify_claims(&options).map_err(cat_error)?;
     Ok(token)
@@ -459,8 +468,11 @@ pub fn current_timestamp() -> f64 {
 /// Encodes bytes as unpadded base64url, the usual form for tokens in URLs and
 /// headers.
 #[wasm_bindgen(js_name = base64UrlEncode)]
-pub fn base64_url_encode(bytes: &[u8]) -> Result<String> {
+pub fn base64_url_encode(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+) -> Result<String> {
     use ct_codecs::{Base64UrlSafeNoPadding, Encoder};
+    let bytes = byte_array(&bytes, "bytes")?;
     Base64UrlSafeNoPadding::encode_to_string(bytes).map_err(|e| type_error(&e.to_string()))
 }
 
@@ -689,11 +701,12 @@ impl Token {
     pub fn verify_signature(
         &self,
         #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
-        key: &[u8],
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
     ) -> Result<()> {
         let alg = parse_algorithm(&alg, "alg")?;
+        let key = byte_array(&key, "key")?;
         self.inner
-            .verify_with_key(alg.verifying_key(key)?)
+            .verify_with_key(alg.verifying_key(&key)?)
             .map_err(cat_error)
     }
 
@@ -806,6 +819,11 @@ fn parse_expected_audiences(value: &JsValue) -> Result<Vec<String>> {
     }
     match parse_audience(value) {
         Ok(Some(Audience::One(aud))) => Ok(vec![aud]),
+        // An empty list would be the same as no audience, silently turning
+        // off the check the caller asked for.
+        Ok(Some(Audience::Many(auds))) if auds.is_empty() => Err(type_error(
+            "options.audience: an empty array names no audience; pass at least one",
+        )),
         Ok(Some(Audience::Many(auds))) => Ok(auds),
         _ => Err(type_error(
             "options.audience: must be a string or an array of strings",
@@ -854,6 +872,13 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(v) = fields.boolean("requireExp")? {
         options.require_exp = v;
+    }
+    // The core checks requireExp only while checking exp, so this pair would
+    // silently ignore the requirement.
+    if options.require_exp && !options.verify_exp {
+        return Err(type_error(
+            "options: requireExp needs verifyExp, which checks exp",
+        ));
     }
     if let Some(v) = fields.boolean("verifyNbf")? {
         options.verify_nbf = v;
@@ -985,6 +1010,17 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
     }
     Ok(options)
+}
+
+/// Reads a byte argument, which must be a `Uint8Array` (a Node.js `Buffer`
+/// is one). wasm-bindgen's own slice conversion copies any array-like value,
+/// so a string would silently become zero bytes: for a key, an all-zero HMAC
+/// secret that anyone could MAC with.
+fn byte_array(value: &JsValue, name: &str) -> Result<Vec<u8>> {
+    value
+        .dyn_ref::<Uint8Array>()
+        .map(Uint8Array::to_vec)
+        .ok_or_else(|| type_error(&format!("{name}: must be a Uint8Array")))
 }
 
 /// The algorithms a caller can name. Parsing into this, rather than straight

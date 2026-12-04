@@ -32,7 +32,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-common-access-token = "0.5"
+common-access-token = "0.6"
 ```
 
 ### WebAssembly
@@ -40,11 +40,11 @@ common-access-token = "0.5"
 `wasm32-wasip1` (for example Fastly Compute) works with no extra setup.
 
 For browsers and Node.js (`wasm32-unknown-unknown` with wasm-bindgen), enable
-the `js` feature:
+the `js` feature (new in 0.6):
 
 ```toml
 [dependencies]
-common-access-token = { version = "0.5", features = ["js"] }
+common-access-token = { version = "0.6", features = ["js"] }
 ```
 
 It takes randomness (for the PS256 salt) from `crypto.getRandomValues` and the

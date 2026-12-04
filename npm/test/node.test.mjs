@@ -720,3 +720,33 @@ test("error messages use the JavaScript option names", () => {
     (e) => e.code === "UnverifiedClaim" && /dpopVerified/.test(e.message),
   );
 });
+
+test("byte arguments must be Uint8Arrays", () => {
+  // wasm-bindgen would copy a string as zero bytes: as an HMAC key, a secret
+  // anyone could MAC with.
+  const zeroKey = new Uint8Array(32);
+  const forged = signToken({ alg: "HS256" }, zeroKey);
+  const stringKey = "abcdefghijklmnopqrstuvwxyzabcdef";
+  for (const call of [
+    () => verifyToken(forged, "HS256", stringKey),
+    () => decodeToken(forged).verifySignature("HS256", stringKey),
+    () => signToken({ alg: "HS256" }, stringKey),
+    () => verifyToken(base64UrlEncode(forged), "HS256", zeroKey),
+    () => decodeToken(Array.from(forged)),
+    () => base64UrlEncode("abc"),
+  ]) {
+    assert.throws(call, (e) => e instanceof TypeError && /must be a Uint8Array/.test(e.message));
+  }
+  // A Node.js Buffer is a Uint8Array.
+  verifyToken(Buffer.from(forged), "HS256", Buffer.from(zeroKey));
+});
+
+test("options that would silently disable a check are rejected", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: [] }), TypeError);
+  assert.throws(
+    () => verifyToken(bare, "HS256", HMAC_KEY, { verifyExp: false, requireExp: true }),
+    TypeError,
+  );
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireExp: true }), "MissingClaim");
+});
