@@ -1118,6 +1118,47 @@ test("cath is checked against the request headers", () => {
   }
 });
 
+test("catalpn, catgeoiso3166 and geohash are checked only when their context is given", () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const sign = (claims, extra = {}) => signToken({ alg: "HS256", claims: new Map(claims), ...extra }, HMAC_KEY);
+  const verify = (token, options) => verifyToken(token, "HS256", HMAC_KEY, options);
+
+  // catalpn: membership, and unknown or no TLS fail closed
+  const alpn = sign([[ClaimKey.Catalpn, [enc("h2"), enc("h3")]]]);
+  verify(alpn);
+  verify(alpn, { alpn: "h2" });
+  verify(alpn, { alpn: enc("h3") });
+  throwsCat(() => verify(alpn, { alpn: "http/1.1" }), "InvalidAlpnClaim");
+  throwsCat(() => verify(alpn, { alpn: null }), "InvalidAlpnClaim");
+  throwsCat(() => verify(alpn, { alpn: false }), "InvalidAlpnClaim");
+  assert.throws(() => verify(alpn, { alpn: true }), TypeError);
+  assert.throws(() => verify(alpn, { alpn: 2 }), TypeError);
+
+  // catgeoiso3166: a country matches any region; a region needs that region
+  const geo = sign([[ClaimKey.Catgeoiso3166, ["fr", "US-CA"]]]);
+  verify(geo);
+  verify(geo, { clientCountry: "FR" });
+  verify(geo, { clientCountry: "us", clientRegion: "ca" });
+  throwsCat(() => verify(geo, { clientCountry: "US", clientRegion: "NY" }), "InvalidGeoClaim");
+  throwsCat(() => verify(geo, { clientCountry: "US" }), "InvalidGeoClaim");
+  assert.throws(
+    () => verify(geo, { clientRegion: "CA" }),
+    (e) => e instanceof TypeError && /clientRegion needs clientCountry/.test(e.message),
+  );
+  assert.throws(() => verify(geo, { clientCountry: "ZZ" }), (e) => e instanceof TypeError && /clientCountry/.test(e.message));
+
+  // geohash: prefix match; longer than 4 characters needs opt-ins on both sides
+  const hash = sign([[ClaimKey.Geohash, ["9q8y", "dr5r"]]]);
+  verify(hash);
+  verify(hash, { clientGeohash: "9q8yyk8yt" });
+  throwsCat(() => verify(hash, { clientGeohash: "9q8z" }), "InvalidGeoClaim");
+  assert.throws(() => verify(hash, { clientGeohash: "9qa" }), TypeError);
+  throwsCat(() => sign([[ClaimKey.Geohash, ["9q8yy"]]]), "InvalidClaimValue");
+  const precise = sign([[ClaimKey.Geohash, ["9q8yy"]]], { allowUnencryptedPreciseGeohash: true });
+  throwsCat(() => verify(precise, { clientGeohash: "9q8yyk" }), "InvalidGeoClaim");
+  verify(precise, { clientGeohash: "9q8yyk", allowUnencryptedPreciseGeohash: true });
+});
+
 test("catm methods match exactly", () => {
   const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catm, ["GET"]]]) }, HMAC_KEY);
   verifyToken(token, "HS256", HMAC_KEY, { method: "GET" });

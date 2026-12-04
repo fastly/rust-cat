@@ -463,6 +463,37 @@ impl Token {
             }
         }
 
+        // Claims recipients MAY support: checked when their context is
+        // given, otherwise ignored, as CTA-5007-B 4.3.1.5 allows.
+        if let (Some(alpn), Some(claim)) = (
+            &options.alpn,
+            self.claims.custom.get(&MapKey::from(cat_keys::CATALPN)),
+        ) {
+            crate::cat_claims::catalpn::verify(claim, alpn)?;
+        }
+        if let (Some(country), Some(claim)) = (
+            &options.client_country,
+            self.claims
+                .custom
+                .get(&MapKey::from(cat_keys::CATGEOISO3166)),
+        ) {
+            crate::cat_claims::catgeoiso3166::verify(
+                claim,
+                country,
+                options.client_region.as_deref(),
+            )?;
+        }
+        if let (Some(geohash), Some(claim)) = (
+            &options.client_geohash,
+            self.claims.custom.get(&MapKey::from(cat_keys::GEOHASH)),
+        ) {
+            crate::cat_claims::geohash::verify(
+                claim,
+                geohash,
+                options.allow_unencrypted_precise_geohash,
+            )?;
+        }
+
         if options.verify_catreplay {
             self.verify_catreplay_claim(options)?;
         }
@@ -1443,6 +1474,22 @@ pub struct VerificationOptions {
     /// CATH check; `None` if none were given (see
     /// [`VerificationOptions::request_header`])
     pub request_headers: Option<Vec<(String, String)>>,
+    /// The request's TLS connection, for the CATALPN check; `None` skips it
+    /// (see [`VerificationOptions::tls_alpn`])
+    pub alpn: Option<crate::cat_claims::catalpn::Alpn>,
+    /// The client's ISO 3166-1 alpha-2 country, for the CATGEOISO3166 check;
+    /// `None` skips it (see [`VerificationOptions::client_country`])
+    pub client_country: Option<String>,
+    /// The client's ISO 3166-2 region code within `client_country`, if
+    /// known
+    pub client_region: Option<String>,
+    /// The client's geohash, for the `geohash` check; `None` skips it (see
+    /// [`VerificationOptions::client_geohash`])
+    pub client_geohash: Option<String>,
+    /// Accept `geohash` members longer than 4 characters. **Not CTA-5007-B
+    /// conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_precise_geohash`].
+    pub allow_unencrypted_precise_geohash: bool,
     /// Verify CAT-specific HTTP methods claim (CATM) against provided method
     pub verify_catm: bool,
     /// HTTP method to verify against CATM claim
@@ -1548,6 +1595,26 @@ impl VerificationOptions {
                 )));
             }
         }
+        match (&self.client_country, &self.client_region) {
+            (None, Some(_)) => {
+                return Err(Error::InvalidOptions(
+                    "client_region needs client_country".to_string(),
+                ))
+            }
+            (Some(country), region) => {
+                let code = match region {
+                    Some(region) => format!("{country}-{region}"),
+                    None => country.clone(),
+                };
+                crate::cat_claims::catgeoiso3166::parse_code(&code)
+                    .map_err(|why| Error::InvalidOptions(format!("client_country: {why}")))?;
+            }
+            (None, None) => {}
+        }
+        if let Some(geohash) = &self.client_geohash {
+            crate::cat_claims::geohash::check_hash(geohash)
+                .map_err(|why| Error::InvalidOptions(format!("client_geohash: {why}")))?;
+        }
         Ok(())
     }
 
@@ -1634,6 +1701,11 @@ impl VerificationOptions {
             allow_unencrypted_precise_catnip: false,
             uri: None,
             request_headers: None,
+            alpn: None,
+            client_country: None,
+            client_region: None,
+            client_geohash: None,
+            allow_unencrypted_precise_geohash: false,
             verify_catm: false,
             http_method: None,
             verify_catreplay: false,
@@ -1918,6 +1990,85 @@ impl VerificationOptions {
         self
     }
 
+    /// Check the CATALPN claim (CTA-5007-B 4.6.12) against the request's
+    /// TLS ALPN protocol ID, compared byte for byte
+    ///
+    /// Recipients MAY support `catalpn`, so it's checked only when this, or
+    /// [`VerificationOptions::tls_alpn_unknown`] or
+    /// [`VerificationOptions::not_over_tls`], is given; otherwise it's
+    /// ignored. Once given, a token whose claim doesn't list the ALPN is
+    /// rejected with `Error::InvalidAlpnClaim`.
+    pub fn tls_alpn(mut self, protocol_id: impl Into<Vec<u8>>) -> Self {
+        self.alpn = Some(crate::cat_claims::catalpn::Alpn::Protocol(
+            protocol_id.into(),
+        ));
+        self
+    }
+
+    /// The request is over TLS, but its ALPN isn't known: a token with a
+    /// `catalpn` claim is rejected, as 4.6.12 requires
+    pub fn tls_alpn_unknown(mut self) -> Self {
+        self.alpn = Some(crate::cat_claims::catalpn::Alpn::Unknown);
+        self
+    }
+
+    /// The request isn't over TLS: a token with a `catalpn` claim is
+    /// rejected, as 4.6.12 requires
+    pub fn not_over_tls(mut self) -> Self {
+        self.alpn = Some(crate::cat_claims::catalpn::Alpn::NotTls);
+        self
+    }
+
+    /// Check the CATGEOISO3166 claim (CTA-5007-B 4.6.14) against the
+    /// client's ISO 3166-1 alpha-2 country, such as `US`
+    ///
+    /// Recipients MAY support `catgeoiso3166`, so it's checked only when
+    /// this is given; otherwise it's ignored. A code in the claim without a
+    /// region matches any client in that country; one with a region (`US-CA`)
+    /// needs [`VerificationOptions::client_region`] to name that region.
+    /// Codes compare case-insensitively, and a claim with an invalid code
+    /// makes the token invalid. Fails with `Error::InvalidGeoClaim`. How the
+    /// client's location is determined is up to the recipient.
+    pub fn client_country(mut self, country: impl Into<String>) -> Self {
+        self.client_country = Some(country.into());
+        self
+    }
+
+    /// The client's ISO 3166-2 region within
+    /// [`VerificationOptions::client_country`], without the country prefix
+    /// (`CA` for California)
+    pub fn client_region(mut self, region: impl Into<String>) -> Self {
+        self.client_region = Some(region.into());
+        self
+    }
+
+    /// Check the `geohash` claim (CTA-5007-B 4.6.16, CTA-5009-A 14) against
+    /// the client's geohash
+    ///
+    /// Recipients MAY support `geohash`, so it's checked only when this is
+    /// given; otherwise it's ignored. The client matches a geohash in the
+    /// claim that its own starts with, ignoring case, so pass one at least
+    /// as precise as the claim's. A claim with a geohash longer than 4
+    /// characters is rejected, as these tokens are unencrypted, and so is
+    /// one in a coordinate system other than WGS84 (a CRS wrapper, tag 279).
+    /// Fails with `Error::InvalidGeoClaim`.
+    pub fn client_geohash(mut self, geohash: impl Into<String>) -> Self {
+        self.client_geohash = Some(geohash.into());
+        self
+    }
+
+    /// Accept `geohash` claims with geohashes longer than 4 characters
+    ///
+    /// **Not CTA-5007-B conformant.** 4.6.16 requires a recipient to reject
+    /// such a claim unless it's encrypted, as a longer geohash can identify
+    /// a person or a place, and this crate's tokens aren't encrypted. The
+    /// verifying side of
+    /// [`TokenBuilder::allow_unencrypted_precise_geohash`].
+    pub fn allow_unencrypted_precise_geohash(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_precise_geohash = allow;
+        self
+    }
+
     /// Set whether to verify CAT-specific HTTP methods claim (CATM)
     pub fn verify_catm(mut self, verify: bool) -> Self {
         self.verify_catm = verify;
@@ -2090,6 +2241,8 @@ pub struct TokenBuilder {
     allow_precise_catnip: bool,
     /// Set by `allow_unencrypted_catgeocoord`
     allow_unencrypted_catgeocoord: bool,
+    /// Set by `allow_unencrypted_precise_geohash`
+    allow_precise_geohash: bool,
 }
 
 impl TokenBuilder {
@@ -2243,6 +2396,20 @@ impl TokenBuilder {
     /// template is still refused: the recipient signs that token.
     pub fn allow_unencrypted_catgeocoord(mut self, allow: bool) -> Self {
         self.allow_unencrypted_catgeocoord = allow;
+        self
+    }
+
+    /// With [`TokenBuilder::validate_claims`], accept `geohash` members
+    /// longer than 4 characters, as
+    /// [`geohash::create_allowing_precise`](crate::cat_claims::geohash::create_allowing_precise)
+    /// builds them
+    ///
+    /// **Not CTA-5007-B conformant**: 4.6.16 requires such a claim to be
+    /// encrypted, and this crate's tokens aren't, so only recipients that
+    /// set [`VerificationOptions::allow_unencrypted_precise_geohash`] accept
+    /// the token. Off by default.
+    pub fn allow_unencrypted_precise_geohash(mut self, allow: bool) -> Self {
+        self.allow_precise_geohash = allow;
         self
     }
 
@@ -2480,6 +2647,7 @@ impl TokenBuilder {
                 moqt_labels: &moqt_labels,
                 allow_precise_catnip: self.allow_precise_catnip,
                 allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
+                allow_precise_geohash: self.allow_precise_geohash,
                 in_catif_template: false,
             })?;
         }

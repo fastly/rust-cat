@@ -1270,43 +1270,120 @@ pub mod catgeoiso3166 {
     /// existence: the ISO 3166-2 list changes often. A token with an invalid
     /// code "MUST be considered invalid".
     pub fn create(country_codes: Vec<&str>) -> Result<Vec<CborValue>, crate::error::Error> {
-        let invalid =
-            |why: String| crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}"));
-        if country_codes.is_empty() {
-            return Err(invalid("the claim must list at least one code".to_string()));
-        }
-        for code in &country_codes {
-            let (country, region) = match code.split_once('-') {
-                Some((country, region)) => (country, Some(region)),
-                None => (*code, None),
-            };
-            if ISO_3166_1_ALPHA_2
-                .binary_search(&country.to_ascii_uppercase().as_str())
-                .is_err()
-            {
-                return Err(invalid(format!(
-                    "{code:?}: {country:?} isn't an assigned ISO 3166-1 alpha-2 country code"
-                )));
-            }
-            if let Some(region) = region {
-                let valid = (1..=3).contains(&region.len())
-                    && region.bytes().all(|b| b.is_ascii_alphanumeric());
-                if !valid {
-                    return Err(invalid(format!(
-                        "{code:?}: the region must be 1 to 3 letters or digits"
-                    )));
-                }
-            }
-        }
-        Ok(country_codes
+        let claim: Vec<CborValue> = country_codes
             .into_iter()
             .map(|code| CborValue::Text(code.to_string()))
-            .collect())
+            .collect();
+        parse(&CborValue::Array(claim.clone())).map_err(|why| {
+            crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}"))
+        })?;
+        Ok(claim)
+    }
+
+    /// A parsed code: the country, uppercase, and the region, if any,
+    /// uppercase
+    pub(crate) struct Code {
+        pub country: String,
+        pub region: Option<String>,
+    }
+
+    /// Parses one code, `CC` or `CC-RRR`, with [`create`]'s rules
+    pub(crate) fn parse_code(code: &str) -> Result<Code, String> {
+        let (country, region) = match code.split_once('-') {
+            Some((country, region)) => (country, Some(region)),
+            None => (code, None),
+        };
+        let country = country.to_ascii_uppercase();
+        if ISO_3166_1_ALPHA_2.binary_search(&country.as_str()).is_err() {
+            return Err(format!(
+                "{code:?}: {:?} isn't an assigned ISO 3166-1 alpha-2 country code",
+                code.split('-').next().unwrap_or_default()
+            ));
+        }
+        let region = match region {
+            Some(region) => {
+                if !(1..=3).contains(&region.len())
+                    || !region.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    return Err(format!(
+                        "{code:?}: the region must be 1 to 3 letters or digits"
+                    ));
+                }
+                Some(region.to_ascii_uppercase())
+            }
+            None => None,
+        };
+        Ok(Code { country, region })
+    }
+
+    /// Parses a CATGEOISO3166 claim, `[ + tstr ]`, with [`create`]'s rules
+    pub(crate) fn parse(value: &CborValue) -> Result<Vec<Code>, String> {
+        let CborValue::Array(codes) = value else {
+            return Err(format!("expected an array of codes, got {value:?}"));
+        };
+        if codes.is_empty() {
+            return Err("the claim must list at least one code".to_string());
+        }
+        codes
+            .iter()
+            .map(|code| match code {
+                CborValue::Text(code) => parse_code(code),
+                other => Err(format!("codes are text, got {other:?}")),
+            })
+            .collect()
+    }
+
+    /// Checks a CATGEOISO3166 claim at sign time, as [`create`] does
+    pub(crate) fn validate(value: &CborValue) -> Result<(), crate::error::Error> {
+        parse(value)
+            .map(drop)
+            .map_err(|why| crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}")))
+    }
+
+    /// Checks a CATGEOISO3166 claim (CTA-5007-B 4.6.14) against the
+    /// client's country and, if known, region
+    ///
+    /// A country code matches a client in that country, whatever its
+    /// region; a code with a region needs the client to be known to be in
+    /// that region. Codes compare case-insensitively. A claim with an
+    /// invalid code makes the token invalid. Fails with
+    /// `Error::InvalidGeoClaim`.
+    pub(crate) fn verify(
+        value: &CborValue,
+        country: &str,
+        region: Option<&str>,
+    ) -> Result<(), crate::error::Error> {
+        let invalid =
+            |why: String| crate::error::Error::InvalidGeoClaim(format!("catgeoiso3166: {why}"));
+        let codes = parse(value).map_err(invalid)?;
+        let matches = codes.iter().any(|code| {
+            code.country.eq_ignore_ascii_case(country)
+                && match (&code.region, region) {
+                    (None, _) => true,
+                    (Some(wanted), Some(region)) => wanted.eq_ignore_ascii_case(region),
+                    (Some(_), None) => false,
+                }
+        });
+        if matches {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "the client's location ({}) isn't one the token lists",
+                match region {
+                    Some(region) => format!("{country}-{region}"),
+                    None => format!("{country}, region unknown"),
+                }
+            )))
+        }
     }
 
     /// The officially assigned ISO 3166-1 alpha-2 country codes (249), plus
     /// the user-assigned `XK` (Kosovo); uppercase and sorted. Other
     /// user-assigned and reserved codes aren't included.
+    ///
+    /// The reference for the assigned codes is the IANA time zone
+    /// database's `iso3166.tab`, which tracks ISO 3166-1; update this when it
+    /// changes. `XK` is added here on its own account.
     pub const ISO_3166_1_ALPHA_2: [&str; 250] = [
         "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX",
         "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ",
@@ -2233,6 +2310,52 @@ pub mod catalpn {
         Ok(claim)
     }
 
+    /// What the recipient knows of a request's TLS connection, for the
+    /// CATALPN check
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum Alpn {
+        /// Made over TLS with this ALPN protocol ID
+        Protocol(Vec<u8>),
+        /// Made over TLS, but the recipient doesn't know the ALPN
+        Unknown,
+        /// Not made over TLS
+        NotTls,
+    }
+
+    /// Checks a CATALPN claim (CTA-5007-B 4.6.12) against the request's TLS
+    /// connection, failing with `Error::InvalidAlpnClaim`
+    ///
+    /// The claim is checked as [`create`] checks it. The ALPN must be one it
+    /// lists, compared byte for byte; a request whose ALPN the recipient
+    /// doesn't know, or that isn't over TLS, "MUST be rejected".
+    pub(crate) fn verify(value: &CborValue, alpn: &Alpn) -> Result<(), Error> {
+        let invalid = |why: &str| Error::InvalidAlpnClaim(format!("catalpn: {why}"));
+        validate(value).map_err(|e| match e {
+            Error::InvalidClaimValue(m) => Error::InvalidAlpnClaim(m),
+            other => other,
+        })?;
+        let CborValue::Array(alpns) = value else {
+            unreachable!("validate checked the shape")
+        };
+        match alpn {
+            Alpn::Protocol(id)
+                if alpns
+                    .iter()
+                    .any(|a| matches!(a, CborValue::Bytes(b) if b == id)) =>
+            {
+                Ok(())
+            }
+            Alpn::Protocol(_) => Err(invalid("the request's ALPN isn't one the token lists")),
+            Alpn::Unknown => Err(invalid(
+                "the token restricts the ALPN, and the request's isn't known",
+            )),
+            Alpn::NotTls => Err(invalid(
+                "the token restricts the ALPN, and the request isn't over TLS",
+            )),
+        }
+    }
+
     /// Checks a CATALPN claim as [`create`] does
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
         let invalid = |why: String| Error::InvalidClaimValue(format!("catalpn: {why}"));
@@ -2388,17 +2511,26 @@ pub mod catgeocoord {
     /// The sign-time check: CTA-5007-B 4.6.15 makes an unencrypted
     /// catgeocoord invalid, and this crate's tokens aren't encrypted, so it's
     /// refused unless `allow_unencrypted` (not conformant)
-    pub(crate) fn validate(value: &CborValue, allow_unencrypted: bool) -> Result<(), Error> {
+    pub(crate) fn validate(
+        value: &CborValue,
+        allow_unencrypted: bool,
+        in_catif_template: bool,
+    ) -> Result<(), Error> {
         validate_shape(value)?;
-        if allow_unencrypted {
+        if allow_unencrypted && !in_catif_template {
             return Ok(());
         }
-        Err(Error::InvalidClaimValue(
-            "catgeocoord must be conveyed in an encrypted claim (CTA-5007-B 4.6.15), and this \
-             crate's tokens aren't encrypted; TokenBuilder::allow_unencrypted_catgeocoord is \
-             the non-conformant opt-out"
-                .to_string(),
-        ))
+        let mut message = "catgeocoord must be conveyed in an encrypted claim (CTA-5007-B \
+                           4.6.15), and this crate's tokens aren't encrypted"
+            .to_string();
+        // The opt-out doesn't apply in a catif template, whose token the
+        // recipient signs.
+        if !in_catif_template {
+            message.push_str(
+                "; TokenBuilder::allow_unencrypted_catgeocoord is the non-conformant opt-out",
+            );
+        }
+        Err(Error::InvalidClaimValue(message))
     }
 }
 
@@ -2588,6 +2720,174 @@ pub mod catifdata {
             other => Err(invalid(format!(
                 "expected text or an array of text, got {other:?}"
             ))),
+        }
+    }
+}
+
+/// Helpers for creating `geohash` claims
+///
+/// A `geohash` claim (CTA-5009-A 14, CTA-5007-B 4.6.16) limits the client
+/// to the regions some Geohashes describe: the client's own geohash must
+/// start with one of them.
+///
+/// A geohash longer than [`MAX_UNENCRYPTED_LEN`](geohash::MAX_UNENCRYPTED_LEN) characters "MUST be
+/// conveyed in an encrypted claim", and this crate's tokens aren't
+/// encrypted, so [`create`](geohash::create) refuses one;
+/// [`create_allowing_precise`](geohash::create_allowing_precise) is the
+/// non-conformant way to build it.
+///
+/// ```
+/// use common_access_token::{cat_keys, geohash, TokenBuilder};
+///
+/// // Around San Francisco and around New York
+/// let claim = geohash::create(["9q8y", "dr5r"]).unwrap();
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::GEOHASH, claim);
+/// ```
+pub mod geohash {
+    use super::*;
+    use crate::error::Error;
+
+    /// The longest geohash an unencrypted claim may hold (CTA-5007-B 4.6.16)
+    pub const MAX_UNENCRYPTED_LEN: usize = 4;
+
+    /// The geohash alphabet: base 32 without `a`, `i`, `l` and `o`
+    const ALPHABET: &[u8] = b"0123456789bcdefghjkmnpqrstuvwxyz";
+
+    /// Creates a `geohash` claim listing geohashes of up to
+    /// [`MAX_UNENCRYPTED_LEN`] characters
+    ///
+    /// Fails with `Error::InvalidClaimValue` for no geohashes (which would
+    /// match no client), an empty one, a character outside the geohash
+    /// alphabet, or one longer than [`MAX_UNENCRYPTED_LEN`].
+    pub fn create<S: AsRef<str>>(hashes: impl IntoIterator<Item = S>) -> Result<CborValue, Error> {
+        build(hashes, false)
+    }
+
+    /// Like [`create`], but allows geohashes longer than
+    /// [`MAX_UNENCRYPTED_LEN`]
+    ///
+    /// **Not CTA-5007-B conformant** in an unencrypted token, which all of
+    /// this crate's are: 4.6.16 requires such a claim to be encrypted, and
+    /// recipients to reject it otherwise, as a longer geohash can identify a
+    /// person or a place. Sign it with
+    /// [`TokenBuilder::allow_unencrypted_precise_geohash`](crate::TokenBuilder::allow_unencrypted_precise_geohash),
+    /// for recipients that set
+    /// [`VerificationOptions::allow_unencrypted_precise_geohash`](crate::VerificationOptions::allow_unencrypted_precise_geohash).
+    pub fn create_allowing_precise<S: AsRef<str>>(
+        hashes: impl IntoIterator<Item = S>,
+    ) -> Result<CborValue, Error> {
+        build(hashes, true)
+    }
+
+    fn build<S: AsRef<str>>(
+        hashes: impl IntoIterator<Item = S>,
+        allow_precise: bool,
+    ) -> Result<CborValue, Error> {
+        let claim = CborValue::Array(
+            hashes
+                .into_iter()
+                .map(|h| CborValue::Text(h.as_ref().to_string()))
+                .collect(),
+        );
+        validate(&claim, allow_precise)?;
+        Ok(claim)
+    }
+
+    /// The claim's geohashes, `tstr / [ * tstr ]`, each checked. A CRS
+    /// wrapper (tag 279) is unwrapped when `crs_ok`, refused otherwise.
+    fn members(value: &CborValue, crs_ok: bool, allow_precise: bool) -> Result<Vec<&str>, String> {
+        let unwrap = |v| {
+            if crs_ok {
+                unwrap_crs(v)
+            } else if matches!(v, CborValue::Tag(279, _)) {
+                Err(
+                    "a CRS wrapper (tag 279) names a coordinate system other than WGS84, \
+                     which this crate doesn't support"
+                        .to_string(),
+                )
+            } else {
+                Ok(v)
+            }
+        };
+        let items: Vec<&CborValue> = match unwrap(value)? {
+            CborValue::Array(items) => items.iter().collect(),
+            text @ CborValue::Text(_) => vec![text],
+            other => {
+                return Err(format!(
+                    "expected a geohash or an array of them, got {other:?}"
+                ))
+            }
+        };
+        if items.is_empty() {
+            return Err("the claim lists no geohashes, so it matches no client".to_string());
+        }
+        items
+            .into_iter()
+            .map(|item| {
+                let CborValue::Text(hash) = unwrap(item)? else {
+                    return Err(format!("geohashes are text, got {item:?}"));
+                };
+                check_hash(hash)?;
+                if hash.len() > MAX_UNENCRYPTED_LEN && !allow_precise {
+                    return Err(format!(
+                        "geohash {hash:?} is longer than {MAX_UNENCRYPTED_LEN} characters, \
+                         which an unencrypted token may not carry (CTA-5007-B 4.6.16)"
+                    ));
+                }
+                Ok(hash.as_str())
+            })
+            .collect()
+    }
+
+    /// A non-empty geohash in the geohash alphabet, either case
+    pub(crate) fn check_hash(hash: &str) -> Result<(), String> {
+        if hash.is_empty() {
+            return Err("a geohash can't be empty".to_string());
+        }
+        if !hash
+            .bytes()
+            .all(|b| ALPHABET.contains(&b.to_ascii_lowercase()))
+        {
+            return Err(format!(
+                "{hash:?} isn't a geohash: its characters are 0-9 and b-z without i, l and o"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks a `geohash` claim at sign time, as [`create`] does (or
+    /// [`create_allowing_precise`] with `allow_precise`). A CRS wrapper
+    /// (tag 279) is accepted around a well-formed value.
+    pub(crate) fn validate(value: &CborValue, allow_precise: bool) -> Result<(), Error> {
+        members(value, true, allow_precise)
+            .map(drop)
+            .map_err(|why| Error::InvalidClaimValue(format!("geohash: {why}")))
+    }
+
+    /// Checks a `geohash` claim (CTA-5009-A 14, CTA-5007-B 4.6.16) against
+    /// the client's geohash, failing with `Error::InvalidGeoClaim`
+    ///
+    /// The client matches a member its geohash starts with, ignoring case.
+    /// A member longer than [`MAX_UNENCRYPTED_LEN`] characters makes the
+    /// token invalid unless `allow_precise`, and a CRS wrapper (tag 279)
+    /// does too, as this crate supports only WGS84.
+    pub(crate) fn verify(
+        value: &CborValue,
+        client: &str,
+        allow_precise: bool,
+    ) -> Result<(), Error> {
+        let invalid = |why: String| Error::InvalidGeoClaim(format!("geohash: {why}"));
+        let members = members(value, false, allow_precise).map_err(invalid)?;
+        let client = client.to_ascii_lowercase();
+        if members
+            .iter()
+            .any(|m| client.starts_with(&m.to_ascii_lowercase()))
+        {
+            Ok(())
+        } else {
+            Err(invalid(
+                "the client's geohash isn't within one the token lists".to_string(),
+            ))
         }
     }
 }
