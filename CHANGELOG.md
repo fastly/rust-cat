@@ -116,6 +116,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes, whichever the variant: `KeyId::string("k1") ==
   KeyId::binary(b"k1".to_vec())`. A text `kid` from an older token still
   decodes, as `KeyId::String`.
+- `verify_with_key(VerifyingKey::HmacSha256(..))` verifies the MAC over the
+  COSE_Mac0 structure (context `"MAC0"`, RFC 9052 6.3) only. Before, it also
+  accepted a MAC computed over the COSE_Sign1 structure (context
+  `"Signature1"`), which RFC 9052 doesn't define for COSE_Mac0. The
+  deprecated `verify` follows, since it calls `verify_with_key`. Tokens this
+  crate signs use MAC0, as do the CTA-5007-B and draft-ietf-moq-c4m HMAC
+  examples.
 
 #### Migrating from 0.5
 
@@ -169,6 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `header.key_id_text()` or `KeyId::as_text()`, or compare `KeyId` values,
   which match across variants. Verifiers that pick keys by key ID keep
   accepting tokens from older issuers, whose text `kid` still decodes.
+- A verifier whose HMAC issuer MACs over the `"Signature1"` structure gets
+  `Error::SignatureVerification`. Move the issuer to COSE_Mac0, or verify with
+  `token.verify_hmac_allowing_legacy_sign1(key)` meanwhile, which isn't
+  conformant.
 
 ### Added
 
@@ -223,6 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   setting keys `catdpop::CRIT`, `WINDOW` and `JTI`.
 - `KeyId::as_text` and `Header::key_id_text`, the key ID as text when it's
   valid UTF-8, and a `Hash` implementation for `KeyId`.
+- `Token::verify_hmac_allowing_legacy_sign1`, an explicit, non-conformant
+  opt-in for HMAC tokens MACed over the COSE_Sign1 structure.
 
 ### Fixed
 

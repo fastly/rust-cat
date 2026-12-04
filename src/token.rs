@@ -269,9 +269,10 @@ impl Token {
     ///
     /// The COSE structure used depends on the algorithm:
     ///
-    /// - **HmacSha256** uses the COSE_Mac0 structure. For backward compatibility
-    ///   with tokens produced by other implementations, both the COSE_Sign1 and
-    ///   COSE_Mac0 inputs are tried.
+    /// - **HmacSha256** uses the COSE_Mac0 structure (`MAC_structure` with
+    ///   the `"MAC0"` context, RFC 9052 6.3), and only that. For tokens MACed
+    ///   over the COSE_Sign1 structure instead, see
+    ///   [`Token::verify_hmac_allowing_legacy_sign1`].
     /// - **Es256** and **Ps256** are asymmetric signature algorithms and use the
     ///   COSE_Sign1 structure. The key must be the SPKI DER-encoded public key.
     pub fn verify_with_key(&self, key: VerifyingKey<'_>) -> Result<(), Error> {
@@ -288,15 +289,6 @@ impl Token {
 
         match key {
             VerifyingKey::HmacSha256(key) => {
-                // Try with COSE_Sign1 structure first
-                let sign1_input = self.sign1_input()?;
-                let sign1_result = verify_hmac_sha256(key, &sign1_input, &self.signature);
-
-                if sign1_result.is_ok() {
-                    return Ok(());
-                }
-
-                // If COSE_Sign1 verification fails, try COSE_Mac0 structure
                 let mac0_input = self.mac0_input()?;
                 verify_hmac_sha256(key, &mac0_input, &self.signature)
             }
@@ -308,6 +300,26 @@ impl Token {
                 let sign1_input = self.sign1_input()?;
                 verify_ps256(key, &sign1_input, &self.signature)
             }
+        }
+    }
+
+    /// Verify an HMAC-SHA256 token, also accepting a MAC computed over the
+    /// COSE_Sign1 structure (the `"Signature1"` context) instead of
+    /// COSE_Mac0.
+    ///
+    /// **This is not RFC 9052 or CTA-5007-B conformant.** RFC 9052 6.3
+    /// defines only the `"MAC0"` context for COSE_Mac0, which is what
+    /// [`Token::verify_with_key`] checks. Use this only for tokens from an
+    /// issuer known to MAC over the `"Signature1"` structure, and prefer
+    /// moving that issuer to COSE_Mac0. The MAC0 form is tried first; the
+    /// token's `alg` must be HMAC 256/256, as with `verify_with_key`.
+    pub fn verify_hmac_allowing_legacy_sign1(&self, key: &[u8]) -> Result<(), Error> {
+        match self.verify_with_key(VerifyingKey::HmacSha256(key)) {
+            Err(Error::SignatureVerification) => {
+                let sign1_input = self.sign1_input()?;
+                verify_hmac_sha256(key, &sign1_input, &self.signature)
+            }
+            other => other,
         }
     }
 

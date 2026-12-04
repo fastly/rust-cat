@@ -818,9 +818,21 @@ fn push_text(buf: &mut Vec<u8>, s: &str) {
 /// Hand-build a tagged COSE_Mac0 (CWT) token from raw protected/payload bstr
 /// contents, MACed with HMAC-SHA256 over the `MAC_structure` using `key`.
 pub(crate) fn build_mac0_token_bytes(protected: &[u8], payload: &[u8], key: &[u8]) -> Vec<u8> {
-    // MAC_structure = ["MAC0", protected : bstr, external_aad : bstr(empty), payload : bstr]
+    build_hmac_token_bytes("MAC0", protected, payload, key)
+}
+
+/// A tagged COSE_Mac0 token whose HMAC is computed over the structure with
+/// the given context string: "MAC0" (RFC 9052 6.3), or "Signature1" for the
+/// legacy form.
+pub(crate) fn build_hmac_token_bytes(
+    context: &str,
+    protected: &[u8],
+    payload: &[u8],
+    key: &[u8],
+) -> Vec<u8> {
+    // [context, protected : bstr, external_aad : bstr(empty), payload : bstr]
     let mut mac_structure = vec![0x84]; // array(4)
-    push_text(&mut mac_structure, "MAC0");
+    push_text(&mut mac_structure, context);
     push_bstr(&mut mac_structure, protected);
     push_bstr(&mut mac_structure, &[]); // external_aad
     push_bstr(&mut mac_structure, payload);
