@@ -49,6 +49,7 @@ WebAssembly module before its exports are used.
 | `expiresIn` | `number` | seconds from now; instead of `exp` |
 | `cti` | `Uint8Array` | |
 | `claims` | `Map` or object | other claims by integer label, such as the CAT claims |
+| `catu` | object | the URI restriction, by component name (see [URI restrictions](#uri-restrictions-catu)) |
 
 ### Verifying
 
@@ -148,6 +149,51 @@ signToken(
   key,
 );
 ```
+
+### URI restrictions (catu)
+
+`catu` (CTA-5007-B §4.6.10) has a typed field, keyed by URI component name:
+`scheme`, `host`, `port`, `path`, `query`, `parent_path`, `filename`, `stem`
+or `extension`. Each component takes one match, or an array of matches of
+different kinds, and every match on every component must hold.
+
+```js
+import { signToken, verifyToken } from "@fastly/common-access-token";
+
+const bytes = signToken(
+  {
+    alg: "HS256",
+    expiresIn: 300,
+    catu: {
+      scheme: { exact: "https" },
+      host: { suffix: ".example.com" },
+      path: [{ prefix: "/videos/" }, { suffix: ".m3u8" }],
+      // also { contains }, { regex, groups }, { sha256 } and { sha512_256 }
+    },
+  },
+  key,
+);
+
+const token = verifyToken(bytes, "HS256", key, {
+  uri: "https://cdn.example.com/videos/master.m3u8",
+});
+token.catuClaim();
+// { scheme: [{ exact: "https" }], host: [{ suffix: ".example.com" }],
+//   path: [{ prefix: "/videos/" }, { suffix: ".m3u8" }] }
+```
+
+`catuClaim()` returns `undefined` without the claim, and throws a `CatError`
+(`InvalidUriClaim`) if it's malformed. It lists every component's matches in
+an array, so its result can be passed back as `catu`. The text matches take
+strings, and `sha256` and `sha512_256` take a `Uint8Array` digest. A `regex`
+is a POSIX extended regular expression; each `groups` entry stands for a
+capture group, and `null` matches anything. Verifiers reject a string group
+value, since POSIX capture semantics aren't implemented.
+
+Unknown component names and match kinds, more than one match of a kind on a
+component, and `catu` together with `claims[ClaimKey.Catu]` throw a
+`TypeError`. The raw form above, by `UriComponent` and `MatchType` codes,
+still works.
 
 ### Media over QUIC
 

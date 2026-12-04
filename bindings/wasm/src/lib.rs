@@ -8,6 +8,7 @@
 //! (see [`cbor`]). Every options object rejects unknown keys, so a misspelled
 //! check (`expectedIssur`) fails loudly instead of being skipped.
 
+mod catu;
 mod cbor;
 mod constants;
 mod error;
@@ -86,6 +87,12 @@ export interface TokenSpec {
    * go in the fields above instead.
    */
   claims?: CborMap;
+  /**
+   * The `catu` claim (CTA-5007-B 4.6.10), keyed by URI component name: the
+   * URI the token may be used for. Every match on every component must hold.
+   * Can't be combined with `claims[ClaimKey.Catu]`.
+   */
+  catu?: CatuSpec;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
   moqt?: MoqtScopeSpec[];
   /**
@@ -96,6 +103,56 @@ export interface TokenSpec {
   /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
   moqtLabels?: MoqtClaimLabels;
 }
+
+/** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
+export type UriComponentName =
+  | "scheme"
+  | "host"
+  | "port"
+  | "path"
+  | "query"
+  | "parent_path"
+  | "filename"
+  | "stem"
+  | "extension";
+
+/**
+ * A `catu` match, exactly one kind. Text matches compare the normalized
+ * component; the hash matches compare its SHA-256 or SHA-512/256 digest.
+ *
+ * `regex` is a POSIX extended regular expression, unanchored. Each `groups`
+ * entry stands for a capture group: `null` matches anything. Verifiers reject
+ * a claim whose pattern uses non-POSIX syntax, that lists more groups than the
+ * pattern has, or that gives a string for any group (POSIX capture semantics
+ * aren't implemented).
+ */
+export type UriMatchSpec =
+  | { exact: string }
+  | { prefix: string }
+  | { suffix: string }
+  | { contains: string }
+  | { regex: string; groups?: (string | null)[] }
+  | { sha256: Uint8Array }
+  | { sha512_256: Uint8Array };
+
+/** A decoded `catu` match. A regex always has `groups`. */
+export type UriMatch =
+  | { exact: string }
+  | { prefix: string }
+  | { suffix: string }
+  | { contains: string }
+  | { regex: string; groups: (string | null)[] }
+  | { sha256: Uint8Array }
+  | { sha512_256: Uint8Array };
+
+/**
+ * A `catu` claim to sign: one match, or several of different kinds (all must
+ * hold), per component.
+ */
+export type CatuSpec = { [C in UriComponentName]?: UriMatchSpec | UriMatchSpec[] };
+
+/** A decoded `catu` claim. Each component's matches are in an array. */
+export type CatuClaim = { [C in UriComponentName]?: UriMatch[] };
 
 /** A namespace field or track name. Strings are encoded as UTF-8. */
 export type MoqtName = string | Uint8Array;
@@ -327,6 +384,7 @@ pub fn sign_token(
             "iat",
             "cti",
             "claims",
+            "catu",
             "moqt",
             "moqtReval",
             "moqtLabels",
@@ -378,6 +436,19 @@ pub fn sign_token(
             custom_labels.push(label);
             builder = builder.custom_cbor(label, value);
         }
+    }
+
+    let catu = spec.get("catu")?;
+    if !catu.is_undefined() {
+        let label = cat::cat_keys::CATU;
+        if custom_labels.contains(&label) {
+            return Err(type_error(&format!(
+                "spec.catu: label {label} is also set in spec.claims"
+            )));
+        }
+        let claim = catu::parse_claim(&catu, "spec.catu")?;
+        custom_labels.push(label);
+        builder = builder.catu(claim);
     }
 
     let moqt = spec.get("moqt")?;
@@ -718,6 +789,16 @@ impl Token {
     ) -> Result<()> {
         let options = parse_verify_options(&options)?;
         self.inner.verify_claims(&options).map_err(cat_error)
+    }
+
+    /// The `catu` (URI) claim, keyed by component name, or `undefined`
+    /// without one. Throws a `CatError` (`InvalidUriClaim`) if it's malformed.
+    #[wasm_bindgen(js_name = catuClaim, unchecked_return_type = "CatuClaim | undefined")]
+    pub fn catu_claim(&self) -> Result<JsValue> {
+        match self.inner.catu_claim().map_err(cat_error)? {
+            Some(claim) => catu::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     /// The `moqt` claim's scopes, read from `label` (default `ClaimKey.Moqt`).

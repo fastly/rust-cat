@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A typed `catu` (URI) claim: `TokenSpec.catu`, keyed by URI component name
+  (`{ host: { suffix: ".example.com" }, path: [{ prefix: "/a" }] }`), and
+  `Token.catuClaim()`, which reads it back in the same shape. Unknown
+  components and match kinds, a repeated kind on a component, and `catu`
+  together with `claims[ClaimKey.Catu]` throw a `TypeError`. New types:
+  `CatuSpec`, `CatuClaim`, `UriComponentName`, `UriMatchSpec` and `UriMatch`.
 - The first version: `signToken`, `verifyToken`, `decodeToken` and the `Token`
   class for HS256, ES256 and PS256 tokens; `CatError` codes; claim-label and
   claim-value enums; `base64UrlEncode`, `base64UrlDecode`, `pemToDer` and
