@@ -105,11 +105,8 @@ let options = VerificationOptions::new()
 token.verify_claims(&options).expect("Failed to verify claims");
 
 // Access token data
-if let Some(kid) = token.header.key_id() {
-    match kid {
-        KeyId::Binary(data) => println!("Binary key ID: {:?}", data),
-        KeyId::String(data) => println!("String key ID: {}", data),
-    }
+if let Some(kid) = token.header.key_id_text() {
+    println!("Key ID: {}", kid);
 }
 
 if let Some(iss) = &token.claims.registered.iss {
@@ -142,6 +139,13 @@ let string_kid = KeyId::string("my-key-id");
 // Binary key ID
 let binary_kid = KeyId::binary(vec![0x01, 0x02, 0x03, 0x04, 0x05]);
 ```
+
+A `kid` is always a byte string in the token (RFC 9052 §3.1), so a string key
+ID is written as its UTF-8 bytes and decodes as `KeyId::Binary`. Key IDs with
+the same bytes are equal whichever variant they are, so
+`token.header.key_id() == Some(KeyId::string("my-key-id"))` still holds, and
+`token.header.key_id_text()` reads it back as a string. A text `kid` from an
+older token still decodes, as `KeyId::String`.
 
 ## Advanced Usage
 

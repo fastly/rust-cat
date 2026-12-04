@@ -107,6 +107,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(?:..)`), or `{,n}`. Before, these compiled with Rust's meaning and could
   match URIs the issuer didn't intend. Escaped punctuation (`\.`, `\/`)
   and POSIX classes (`[[:digit:]]`) are unaffected.
+- **Breaking:** `KeyId::String` is written as the byte string of its UTF-8
+  bytes. RFC 9052 3.1 makes `kid` a byte string, and the crate wrote a text
+  string, so its tokens differed from other COSE implementations (and from
+  the JavaScript bindings) for the same key ID. A decoded byte-string `kid`
+  is `KeyId::Binary`, so a key ID set with `KeyId::string` now reads back as
+  `Binary`. To keep lookups working, `KeyId` equality and hashing compare the
+  bytes, whichever the variant: `KeyId::string("k1") ==
+  KeyId::binary(b"k1".to_vec())`. A text `kid` from an older token still
+  decodes, as `KeyId::String`.
 
 #### Migrating from 0.5
 
@@ -155,6 +164,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(..)` for `(?:..)` (check how any group values line up). POSIX ERE has no
   case-insensitive flag, so drop `(?i)` and give each letter both cases:
   `(?i)^/api$` becomes `^/[Aa][Pp][Ii]$`.
+- Code that matches on `KeyId::String(..)` to read a decoded key ID gets
+  `KeyId::Binary` for tokens this version signs. Read it with
+  `header.key_id_text()` or `KeyId::as_text()`, or compare `KeyId` values,
+  which match across variants. Verifiers that pick keys by key ID keep
+  accepting tokens from older issuers, whose text `kid` still decodes.
 
 ### Added
 
@@ -207,6 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catdpop` claim's `window` and `jti` mode (`catdpop::DpopSettings`,
   `catdpop::JtiMode`) for the caller that verifies the DPoP proof, and the
   setting keys `catdpop::CRIT`, `WINDOW` and `JTI`.
+- `KeyId::as_text` and `Header::key_id_text`, the key ID as text when it's
+  valid UTF-8, and a `Hash` implementation for `KeyId`.
 
 ### Fixed
 

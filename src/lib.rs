@@ -193,4 +193,6 @@ mod tests_claims_map;
 #[cfg(test)]
 mod tests_cnf;
 #[cfg(test)]
+mod tests_kid;
+#[cfg(test)]
 mod tests_moqt;
