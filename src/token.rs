@@ -392,6 +392,10 @@ impl Token {
             self.verify_catm_claim(options)?;
         }
 
+        if options.verify_catnip {
+            self.verify_catnip_claim(options)?;
+        }
+
         if options.verify_catreplay {
             self.verify_catreplay_claim(options)?;
         }
@@ -659,6 +663,61 @@ impl Token {
         }
 
         Ok(())
+    }
+
+    /// Verify the CATNIP claim (CTA-5007-B 4.6.9) against the client's IP
+    /// address and ASN
+    fn verify_catnip_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::cat_claims::catnip::{self, NetworkIdentifier};
+        use crate::constants::cat_keys;
+
+        if options.client_ip.is_none() && options.client_asn.is_none() {
+            return Err(Error::InvalidClaimValue(
+                "No client IP or ASN provided for CATNIP verification".to_string(),
+            ));
+        }
+        let Some(claim) = self.claims.custom.get(&cat_keys::CATNIP) else {
+            return Ok(());
+        };
+        let networks = if options.allow_unencrypted_precise_catnip {
+            catnip::parse_allowing_precise(claim)?
+        } else {
+            catnip::parse_strict(claim)?
+        };
+        if networks
+            .iter()
+            .any(|n| n.contains(options.client_ip, options.client_asn))
+        {
+            return Ok(());
+        }
+        // Entries that couldn't be evaluated for lack of context mean the
+        // client might be allowed; that's unverified, not a mismatch.
+        let lists_asns = networks
+            .iter()
+            .any(|n| matches!(n, NetworkIdentifier::Asn(_)));
+        // Addresses only parse with allow_unencrypted_precise_catnip, and
+        // need the client's IP just as prefixes do.
+        let lists_prefixes = networks.iter().any(|n| {
+            matches!(
+                n,
+                NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+            )
+        });
+        if (lists_asns && options.client_asn.is_none())
+            || (lists_prefixes && options.client_ip.is_none())
+        {
+            return Err(Error::UnverifiedClaim(format!(
+                "catnip: the client matches none of the networks checked, and {} wasn't given",
+                if lists_asns && options.client_asn.is_none() {
+                    "client_asn"
+                } else {
+                    "client_ip"
+                }
+            )));
+        }
+        Err(Error::InvalidNetworkClaim(
+            "the client isn't in any network the catnip claim lists".to_string(),
+        ))
     }
 
     /// Verify the CATM (HTTP method) claim against the provided method
@@ -1396,6 +1455,17 @@ pub struct VerificationOptions {
     pub skip_catv_check: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
+    /// Verify the CATNIP claim against `client_ip` and `client_asn`
+    pub verify_catnip: bool,
+    /// The client's IP address, for the CATNIP check
+    pub client_ip: Option<std::net::IpAddr>,
+    /// The client's autonomous system number, for the CATNIP check. This
+    /// crate can't look it up.
+    pub client_asn: Option<u32>,
+    /// Accept CATNIP full addresses and over-long prefixes. **Not
+    /// CTA-5007-B conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`].
+    pub allow_unencrypted_precise_catnip: bool,
     /// URI to verify against CATU claim
     ///
     /// Remove the token itself from the URI first, if it's carried there
@@ -1488,6 +1558,10 @@ impl VerificationOptions {
             skip_audience_check: false,
             skip_catv_check: false,
             verify_catu: false,
+            verify_catnip: false,
+            client_ip: None,
+            client_asn: None,
+            allow_unencrypted_precise_catnip: false,
             uri: None,
             verify_catm: false,
             http_method: None,
@@ -1612,6 +1686,51 @@ impl VerificationOptions {
     /// otherwise follow version 1.
     pub fn skip_catv_check(mut self, skip: bool) -> Self {
         self.skip_catv_check = skip;
+        self
+    }
+
+    /// Set whether to verify the CATNIP claim (CTA-5007-B 4.6.9)
+    ///
+    /// The token is accepted if `client_ip` is in one of its IP prefixes or
+    /// `client_asn` is one of its ASNs, and rejected with
+    /// `Error::InvalidNetworkClaim` otherwise. Pass at least one of them. If
+    /// the client matches nothing checked, but the claim lists ASNs and no
+    /// `client_asn` was given (or prefixes and no `client_ip`), it's rejected
+    /// with `Error::UnverifiedClaim`. The claim must follow CTA-5007-B: full
+    /// addresses, IPv4 prefixes longer than /24 and IPv6 prefixes longer than
+    /// /56 make the token invalid, as do ASN ranges and ASN 0 (see
+    /// [`catnip::parse_strict`](crate::cat_claims::catnip::parse_strict)).
+    pub fn verify_catnip(mut self, verify: bool) -> Self {
+        self.verify_catnip = verify;
+        self
+    }
+
+    /// Set the client's IP address for the CATNIP check
+    pub fn client_ip(mut self, ip: std::net::IpAddr) -> Self {
+        self.client_ip = Some(ip);
+        self
+    }
+
+    /// Set the client's autonomous system number for the CATNIP check
+    pub fn client_asn(mut self, asn: u32) -> Self {
+        self.client_asn = Some(asn);
+        self
+    }
+
+    /// Accept CATNIP entries that are a full IP address, or a prefix longer
+    /// than /24 (IPv4) or /56 (IPv6), and match them normally.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.9 says such entries make
+    /// the request invalid in an unencrypted token, which keeps precise
+    /// client addresses out of tokens that often travel in URLs and logs;
+    /// this crate has no encrypted CWTs, so by default they're rejected with
+    /// `Error::InvalidNetworkClaim`. They only narrow which clients the token
+    /// allows, so accepting them doesn't widen access. Use this for
+    /// deployments that bind tokens to an exact client address, or for
+    /// draft-ietf-moq-c4m-02's example tokens, which list a full address.
+    /// ASN ranges and ASN 0 are still rejected.
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_precise_catnip = allow;
         self
     }
 
