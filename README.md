@@ -532,7 +532,7 @@ The CATU module provides several match types:
 - `prefix_match` - prefix match
 - `suffix_match` - suffix match
 - `contains_match` - contains match
-- `regex_match` - regular expression match (claims requiring capture-group values are rejected; see the CHANGELOG). Patterns are POSIX extended regular expressions, as CTA-5007-B §4.6.10 specifies. Syntax that POSIX and the Rust regex engine read differently is rejected rather than reinterpreted: a backslash inside `[...]`, escapes such as `\d`, `\w` and `\b`, `(?` groups and flags, `{,n}`, and non-POSIX bracket syntax. Escaped punctuation (`\.`, `\/`) and POSIX classes (`[[:digit:]]`) are accepted.
+- `regex_match` - regular expression match (claims requiring capture-group values are rejected; see the CHANGELOG). Patterns are POSIX extended regular expressions, as CTA-5007-B §4.6.10 specifies. Syntax that POSIX and the Rust regex engine read differently is rejected rather than reinterpreted: a backslash inside `[...]`, escapes such as `\d`, `\w` and `\b`, `(?` groups and flags, `{,n}`, and non-POSIX bracket syntax. Escaped punctuation (`\.`, `\/`) and POSIX classes (`[[:digit:]]`) are accepted. Patterns are compiled within resource limits (`MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE`, `MAX_CATU_REGEX_NEST`), and one over them is rejected.
 - `sha256_match` - SHA-256 match
 - `sha512_256_match` - SHA-512/256 match
 

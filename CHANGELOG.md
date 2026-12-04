@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** map keys can be text, or arrays of integers and text, as well
-  as integers, as CTA-5007-B §4.3.1 allows. Maps are keyed by the new
+  as integers. CWT and COSE labels are integers or text (RFC 8392, RFC 9052),
+  `cath` keys are header names (CTA-5007-B §4.6.13), and `catif` keys can be
+  text or arrays (§4.9.1). Maps are keyed by the new
   `MapKey` type: `CborValue::Map`, `ClaimsMap` (so `Claims::custom`) and
   `HeaderMap` (so `Header::protected` and `unprotected`) are now
   `BTreeMap<MapKey, CborValue>`. Before, a token with any non-integer map key
@@ -27,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `MAX_NESTING_DEPTH`.
   - Maps encode with integer keys first (numerically), then text keys
     (bytewise), then array keys, so integer-keyed maps encode as before.
+- **Breaking:** CATU regular expressions are compiled within resource limits,
+  as CTA-5007-B 4.6.10 requires of recipients: a pattern longer than
+  `MAX_CATU_REGEX_LEN` (1024 bytes), whose compiled form exceeds
+  `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
+  `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
+  Before, patterns compiled with the regex engine's much larger defaults.
 
 #### Migrating from 0.6
 
@@ -51,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `match key.as_int() { Some(1) => .. }`, or match on `MapKey::Int(1)`.
 - The `catu`, `catr`, `catdpop` and `catnetprint` builders still take
   integer-keyed maps.
+- An issuer whose CATU regexes exceed these limits must simplify them.
+  Ordinary path, host and extension patterns are far below them.
 
 ### Added
 
@@ -62,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unknown claim holding one no longer makes the token undecodable. The
   reserved values 24-31 are still rejected. `Simple(20)` to `Simple(23)`
   encode as `false`, `true`, `null` and `undefined`.
+- `MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE` and `MAX_CATU_REGEX_NEST`.
 
 ### Fixed
 
