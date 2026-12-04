@@ -450,7 +450,7 @@ its issuers:
 |---|---|
 | `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
-| `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
+| `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_catnip(true)` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 
 `not_relevant([...])` isn't one of these: declaring a restrictive claim that
@@ -488,6 +488,30 @@ The Common Access Token (CAT) specification defines several CAT-specific claims 
 - CATV (Common Access Token Version) - CAT specification version
 - CATDPOP (Common Access Token DPoP Settings) - DPoP configuration (`catdpop::create`)
 - CATNETPRINT - network fingerprint restrictions (not part of CTA-5007-B; see below)
+
+The builders refuse values verifiers would reject. Claims written by hand
+with `custom_cbor`, `custom_int` or `custom_array` are signed as given, so
+tests can build malformed tokens; call `TokenBuilder::validate_claims` to
+apply the same checks to them at `sign`:
+
+```rust
+use common_access_token::{cat_keys, Algorithm, CborValue, Error, TokenBuilder};
+
+let result = TokenBuilder::new()
+    .algorithm(Algorithm::HmacSha256)
+    .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7)) // not 0, 1 or 2
+    .validate_claims()
+    .sign(b"my-secret-key-of-at-least-32-bytes");
+assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
+```
+
+It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
+precise entries, as this crate's tokens are unencrypted, unless
+`allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
+in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
+A `moqt` claim under a label other than the default counts when written with
+`moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
+applies these checks.
 
 The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. This crate doesn't verify CATH yet: a token carrying it is accepted without its headers being checked.
 
@@ -728,7 +752,9 @@ defaults to -65537 and -65538, the Private Use placeholders from the draft's
 test vectors. They're exposed as `moqt_keys::MOQT` and `moqt_keys::MOQT_REVAL`.
 To interoperate with an issuer that uses other labels before IANA assignment,
 set `VerificationOptions::moqt_claim_labels`, or read a claim with
-`Token::moqt_claim_at` / `moqt_reval_at`.
+`Token::moqt_claim_at` / `moqt_reval_at`. Issuers write one under another
+label with `TokenBuilder::moqt_at`. A scope's actions are encoded sorted and
+without duplicates.
 
 ```rust
 use common_access_token::{

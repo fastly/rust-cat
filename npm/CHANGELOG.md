@@ -66,6 +66,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.7.0, including the `js` feature.
+- `signToken` checks the claims in `spec.claims` the way verifiers check
+  them, and throws a `CatError` rather than sign a token they'd reject:
+  `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or
+  `catnip` (including full addresses and prefixes longer than /24 or /56,
+  unless `allowUnencryptedPreciseCatnip` is set), and, with a `moqt` claim
+  (given as `spec.moqt`, or in `spec.claims` under `moqtLabels.moqt`),
+  `catreplay` 1 without both `cti` and `exp`. There's no other opt-out.
+- `TokenSpec.allowUnencryptedPreciseCatnip`, the signing side of the verify
+  option of the same name: `signToken` then signs `catnip` full addresses and
+  prefixes longer than /24 or /56. **Not CTA-5007-B conformant** in an
+  unencrypted token; only verifiers that opt in accept it.
+- `moqt` scopes are encoded with their actions sorted and deduplicated.
 - Name lookups: `claimName(label)` and `claimLabel(name)` for every
   `ClaimKey` (`claimName(ClaimKey.MoqtReval)` is `"moqt-reval"`),
   `headerParamName` / `headerParamLabel` for the COSE header parameters

@@ -333,10 +333,27 @@ test("single-connection tokens need cti and exp", () => {
   const moqt = [{ actions: [MoqtAction.Setup] }];
   const replay = { [ClaimKey.Catreplay]: ReplayValue.Prohibited };
   const request = { moqt: { action: MoqtAction.Setup }, tokenSeenBefore: false };
-  const without = signToken({ alg: "HS256", moqt, claims: replay }, KEY);
-  throwsCat(() => verifyToken(without, "HS256", KEY, request), "InvalidClaimValue");
+  // signToken won't sign it with a moqt claim, since MoQ verifiers reject it.
+  throwsCat(() => signToken({ alg: "HS256", moqt, claims: replay }, KEY), "InvalidClaimValue");
+  // Without one it signs (outside MoQ the rule doesn't apply), and the
+  // verifier checks the rule before looking for the moqt claim.
+  const without = signToken({ alg: "HS256", claims: replay }, KEY);
+  assert.throws(
+    () => verifyToken(without, "HS256", KEY, request),
+    (e) => e.code === "InvalidClaimValue" && /requires both cti and exp/.test(e.message),
+  );
   const withBoth = signToken({ alg: "HS256", moqt, claims: replay, cti: Uint8Array.of(9), expiresIn: 60 }, KEY);
   verifyToken(withBoth, "HS256", KEY, request);
+
+  // A moqt claim given in spec.claims under moqtLabels.moqt is checked too.
+  const moqtLabels = { moqt: -70000 };
+  const raw = { ...replay, [-70000]: { 0: [[[MoqtAction.Setup]]] } };
+  throwsCat(() => signToken({ alg: "HS256", claims: raw, moqtLabels, moqtReval: 0 }, KEY), "InvalidClaimValue");
+  const labelled = signToken(
+    { alg: "HS256", claims: raw, moqtLabels, moqtReval: 0, cti: Uint8Array.of(9), expiresIn: 60 },
+    KEY,
+  );
+  verifyToken(labelled, "HS256", KEY, { ...request, moqtLabels });
 });
 
 test("moqtReval can be a fraction of a second", () => {

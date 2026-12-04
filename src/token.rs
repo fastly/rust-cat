@@ -487,15 +487,7 @@ impl Token {
 
         // draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
         // single-connection use, and such a token must carry cti and exp.
-        if matches!(
-            self.claims.custom.get(&MapKey::from(cat_keys::CATREPLAY)),
-            Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
-        ) && (self.claims.registered.cti.is_none() || self.claims.registered.exp.is_none())
-        {
-            return Err(Error::InvalidClaimValue(
-                "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
-            ));
-        }
+        self.claims.check_moqt_single_connection()?;
         // §3 also says the relay "MUST reject the token on any other
         // connection", so single-connection use can't be left unchecked: the
         // caller must say whether the token was seen on another connection.
@@ -676,37 +668,9 @@ impl Token {
             None => return Ok(()), // No CATM claim, so nothing to verify
         };
 
-        // CATM claim should be an array of allowed methods
-        let allowed_methods = match catm_claim {
-            CborValue::Array(methods) => methods,
-            _ => {
-                return Err(Error::InvalidMethodClaim(
-                    "CATM claim is not an array".to_string(),
-                ))
-            }
-        };
-
         // CTA-5007-B 4.6.11: `[ + tstr ]`, compared case-sensitively, and a
         // token with more members than the recipient processes is invalid.
-        if allowed_methods.is_empty() {
-            return Err(Error::InvalidMethodClaim(
-                "CATM claim lists no methods".to_string(),
-            ));
-        }
-        if allowed_methods.len() > MAX_CATM_METHODS {
-            return Err(Error::InvalidMethodClaim(format!(
-                "CATM claim lists {} methods; at most {MAX_CATM_METHODS} are processed",
-                allowed_methods.len()
-            )));
-        }
-        if let Some(bad) = allowed_methods
-            .iter()
-            .find(|m| !matches!(m, CborValue::Text(_)))
-        {
-            return Err(Error::InvalidMethodClaim(format!(
-                "CATM members must be text, got {bad:?}"
-            )));
-        }
+        let allowed_methods = crate::cat_claims::catm::validate(catm_claim)?;
         let method_allowed = allowed_methods
             .iter()
             .any(|m| matches!(m, CborValue::Text(allowed) if allowed == method));
@@ -739,17 +703,8 @@ impl Token {
             None => return Ok(()), // No CATREPLAY claim, so nothing to verify
         };
 
-        // Get the replay protection value
-        let replay_value = match catreplay_claim {
-            CborValue::Integer(value) => i32::try_from(*value).map_err(|_| {
-                Error::InvalidClaimValue(format!("Invalid CATREPLAY value: {value}"))
-            })?,
-            _ => {
-                return Err(Error::InvalidClaimValue(
-                    "CATREPLAY claim is not an integer".to_string(),
-                ))
-            }
-        };
+        // Get the replay protection value: one CTA-5007-B 4.6.6 defines
+        let replay_value = crate::cat_claims::catreplay::validate(catreplay_claim)?;
 
         match replay_value {
             replay_values::PERMITTED => {
@@ -2019,6 +1974,13 @@ struct RestrictiveClaim {
 pub struct TokenBuilder {
     header: Header,
     claims: Claims,
+    /// Set by `validate_claims`
+    validate_claims: bool,
+    /// Labels `moqt_at` and `moqt_label` named for a moqt claim, besides
+    /// the default
+    moqt_labels: Vec<i32>,
+    /// Set by `allow_unencrypted_precise_catnip`
+    allow_precise_catnip: bool,
 }
 
 impl TokenBuilder {
@@ -2080,12 +2042,19 @@ impl TokenBuilder {
     }
 
     /// Add a custom claim with a CborValue directly
+    ///
+    /// The value is signed as given, even for a CAT claim it doesn't follow
+    /// the format of, unless [`TokenBuilder::validate_claims`] is set. That
+    /// makes this, [`TokenBuilder::custom_int`] and
+    /// [`TokenBuilder::custom_array`] the way to build deliberately
+    /// malformed tokens, for negative tests and test vectors.
     pub fn custom_cbor(mut self, key: impl Into<MapKey>, value: CborValue) -> Self {
         self.claims.custom.insert(key.into(), value);
         self
     }
 
-    /// Add a custom claim with an array value
+    /// Add a custom claim with an array value, signed as given unless
+    /// [`TokenBuilder::validate_claims`] is set
     pub fn custom_array(mut self, key: impl Into<MapKey>, value: Vec<CborValue>) -> Self {
         self.claims
             .custom
@@ -2098,11 +2067,122 @@ impl TokenBuilder {
         self.custom_cbor(crate::constants::cat_keys::CATU, claim.to_cbor())
     }
 
-    /// Set the MoQ Transport scope (moqt) claim
-    pub fn moqt(mut self, claim: MoqtClaim) -> Self {
-        self.claims
-            .custom
-            .insert(crate::constants::moqt_keys::MOQT.into(), claim.to_cbor());
+    /// Set the MoQ Transport scope (moqt) claim, under its default label
+    /// ([`moqt_keys::MOQT`](crate::constants::moqt_keys::MOQT))
+    pub fn moqt(self, claim: MoqtClaim) -> Self {
+        self.moqt_at(crate::constants::moqt_keys::MOQT, claim)
+    }
+
+    /// Set the MoQ Transport scope (moqt) claim under `label`, for
+    /// deployments that don't use the draft's provisional label (see
+    /// [`MoqtClaimLabels`])
+    ///
+    /// Prefer this to writing the claim with [`TokenBuilder::custom_cbor`]:
+    /// [`TokenBuilder::validate_claims`] then knows the token is for MoQ.
+    pub fn moqt_at(mut self, label: i32, claim: MoqtClaim) -> Self {
+        self.claims.custom.insert(label.into(), claim.to_cbor());
+        self.moqt_label(label)
+    }
+
+    /// Tell [`TokenBuilder::validate_claims`] that a claim under `label` is
+    /// a `moqt` claim, so the token is for MoQ if it holds one
+    ///
+    /// For a `moqt` claim written some other way than with
+    /// [`TokenBuilder::moqt_at`], such as with [`TokenBuilder::custom_cbor`],
+    /// under a label other than the default
+    /// ([`moqt_keys::MOQT`](crate::constants::moqt_keys::MOQT), which is
+    /// always checked). Pass the label verifiers read the claim under (see
+    /// [`MoqtClaimLabels`]).
+    pub fn moqt_label(mut self, label: i32) -> Self {
+        if label != crate::constants::moqt_keys::MOQT && !self.moqt_labels.contains(&label) {
+            self.moqt_labels.push(label);
+        }
+        self
+    }
+
+    /// With [`TokenBuilder::validate_claims`], accept full IP addresses and
+    /// prefixes longer than /24 (IPv4) or /56 (IPv6) in `catnip`, as
+    /// [`catnip::parse_allowing_precise`] does
+    ///
+    /// **Not CTA-5007-B conformant**, as this crate's tokens are
+    /// unencrypted: 4.6.9 makes a request with such a token invalid. This is
+    /// the issuing side of
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`], for claims
+    /// built with [`catnip::create_allowing_precise`], and only verifiers
+    /// that set that option accept the token. ASN ranges and ASN 0 are still
+    /// refused. Off by default.
+    ///
+    /// [`catnip::parse_allowing_precise`]: crate::cat_claims::catnip::parse_allowing_precise
+    /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_precise_catnip = allow;
+        self
+    }
+
+    /// Check the claims at [`TokenBuilder::sign`] the way verifiers check
+    /// them, so a token they would reject for its claims' format isn't
+    /// signed
+    ///
+    /// Off by default: [`TokenBuilder::custom_cbor`],
+    /// [`TokenBuilder::custom_int`] and [`TokenBuilder::custom_array`] sign
+    /// any value, deliberately, so negative tests and test vectors can build
+    /// malformed tokens. The claim helpers ([`catm::create`] and the like)
+    /// already check what they build; this also covers claims built by hand
+    /// or taken from elsewhere. `sign` then fails, before signing, when:
+    ///
+    /// - `catreplay` isn't 0, 1 or 2 (`Error::InvalidClaimValue`, as
+    ///   [`catreplay::create`]);
+    /// - `catm` isn't one to [`MAX_CATM_METHODS`] text methods
+    ///   (`Error::InvalidMethodClaim`, as [`catm::create`] and the verifier);
+    /// - `catr` isn't a renewal map [`catr::create`] accepts
+    ///   (`Error::InvalidRenewalClaim`);
+    /// - `catdpop` fails [`catdpop::parse`], the verifier's check
+    ///   (`Error::InvalidClaimValue`);
+    /// - `catnip` fails [`catnip::parse_strict`], the verifier's default
+    ///   check (`Error::InvalidNetworkClaim`). This crate's tokens aren't
+    ///   encrypted, so a full address or a prefix longer than /24 or /56 is
+    ///   refused, even one built with [`catnip::create_allowing_precise`],
+    ///   unless [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
+    /// - the token carries a `moqt` claim, under the default label or one
+    ///   given to [`TokenBuilder::moqt_at`] or [`TokenBuilder::moqt_label`],
+    ///   and `catreplay` is 1 without both
+    ///   `cti` and `exp` (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02
+    ///   §3 makes such a token single-connection, and MoQ verifiers reject it.
+    ///
+    /// Other claims are signed as given. The registered claims are always
+    /// checked (see [`TokenBuilder::sign`]).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use common_access_token::{cat_keys, Algorithm, CborValue, Error, TokenBuilder};
+    ///
+    /// let key = b"my-secret-key-of-at-least-32-bytes";
+    ///
+    /// // catreplay 7 isn't defined, so verifiers reject the token
+    /// let result = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7))
+    ///     .validate_claims()
+    ///     .sign(key);
+    /// assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
+    ///
+    /// // Without validate_claims it's signed, for a negative test
+    /// TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7))
+    ///     .sign(key)
+    ///     .unwrap();
+    /// ```
+    ///
+    /// [`catm::create`]: crate::cat_claims::catm::create
+    /// [`catreplay::create`]: crate::cat_claims::catreplay::create
+    /// [`catr::create`]: crate::cat_claims::catr::create
+    /// [`catdpop::parse`]: crate::cat_claims::catdpop::parse
+    /// [`catnip::parse_strict`]: crate::cat_claims::catnip::parse_strict
+    /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
+    pub fn validate_claims(mut self) -> Self {
+        self.validate_claims = true;
         self
     }
 
@@ -2238,6 +2318,8 @@ impl TokenBuilder {
     /// [`RegisteredClaims::try_from_map`]), and [`Error::InvalidFormat`] if a
     /// header parameter is set in both the protected and unprotected headers
     /// (for example `protected_key_id` and `unprotected_key_id` together).
+    /// With [`TokenBuilder::validate_claims`], it also returns the error of
+    /// the first CAT claim verifiers would reject.
     pub fn sign(self, key: &[u8]) -> Result<Token, Error> {
         // Ensure we have an algorithm
         let alg = self.header.algorithm().ok_or_else(|| {
@@ -2258,6 +2340,11 @@ impl TokenBuilder {
         check_claims_nesting(&self.claims)?;
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
+        if self.validate_claims {
+            let mut moqt_labels = self.moqt_labels;
+            moqt_labels.push(crate::constants::moqt_keys::MOQT);
+            claims.validate(&moqt_labels, self.allow_precise_catnip)?;
+        }
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();
 

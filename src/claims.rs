@@ -963,6 +963,62 @@ impl Claims {
 
         Self { registered, custom }
     }
+
+    /// Checks the CAT claims that [`TokenBuilder::validate_claims`] covers,
+    /// with the checks their builders and verifiers apply, and, when a label
+    /// in `moqt_labels` holds a claim (so the token is for MoQ), the MoQ
+    /// single-connection rule. `allow_precise_catnip` accepts full addresses
+    /// and longer prefixes in `catnip`, as
+    /// [`TokenBuilder::allow_unencrypted_precise_catnip`] does.
+    ///
+    /// [`TokenBuilder::validate_claims`]: crate::TokenBuilder::validate_claims
+    /// [`TokenBuilder::allow_unencrypted_precise_catnip`]: crate::TokenBuilder::allow_unencrypted_precise_catnip
+    pub(crate) fn validate(
+        &self,
+        moqt_labels: &[i32],
+        allow_precise_catnip: bool,
+    ) -> Result<(), Error> {
+        use crate::cat_claims::{catdpop, catm, catnip, catr, catreplay};
+        use crate::constants::cat_keys;
+        for (key, value) in &self.custom {
+            // The CAT claims have integer labels; a text or array label is
+            // never one of them.
+            let Some(label) = key.as_int().and_then(|l| i32::try_from(l).ok()) else {
+                continue;
+            };
+            match label {
+                cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
+                cat_keys::CATM => catm::validate(value).map(drop)?,
+                cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
+                cat_keys::CATDPOP => catdpop::validate(value)?,
+                cat_keys::CATR => catr::validate(value)?,
+                _ => {}
+            }
+        }
+        if moqt_labels
+            .iter()
+            .any(|&label| self.custom.contains_key(&MapKey::from(label)))
+        {
+            self.check_moqt_single_connection()?;
+        }
+        Ok(())
+    }
+
+    /// draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
+    /// single-connection use, and such a token must carry cti and exp
+    pub(crate) fn check_moqt_single_connection(&self) -> Result<(), Error> {
+        use crate::constants::{cat_keys, replay_values};
+        if matches!(
+            self.custom.get(&MapKey::from(cat_keys::CATREPLAY)),
+            Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
+        ) && (self.registered.cti.is_none() || self.registered.exp.is_none())
+        {
+            return Err(Error::InvalidClaimValue(
+                "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A malformed registered claim, named as in the CWT registry

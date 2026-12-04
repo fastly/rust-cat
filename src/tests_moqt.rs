@@ -2241,3 +2241,62 @@ fn test_draft02_composite_nested_structure() {
         )])
     );
 }
+
+#[test]
+fn test_moqt_actions_are_encoded_sorted_and_deduplicated() {
+    // Built scopes have one encoding whatever order, or repetition, the
+    // actions are given in.
+    let built = MoqtClaim::new(vec![MoqtScope::new([
+        Fetch,
+        Publish,
+        Fetch,
+        PublishNamespace,
+    ])
+    .namespace_exact("a")]);
+    assert_eq!(built.scopes()[0].action_codes(), &[2, 6, 7]);
+    assert_eq!(
+        built.to_cbor(),
+        moqt_map(vec![arr(vec![ints(&[2, 6, 7]), arr(vec![b("a")])])])
+    );
+    assert_eq!(
+        MoqtScope::from_action_codes([99, 1, 99, -1]).action_codes(),
+        &[-1, 1, 99]
+    );
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .moqt(MoqtClaim::new(vec![MoqtScope::new([
+            Subscribe, Setup, Subscribe,
+        ])]))
+        .sign(KEY)
+        .unwrap();
+    let decoded = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+    assert_eq!(
+        decoded.claims.custom.get(&MapKey::from(moqt_keys::MOQT)),
+        Some(&moqt_map(vec![arr(vec![ints(&[1, 4])])]))
+    );
+}
+
+#[test]
+fn test_moqt_decoding_accepts_unsorted_and_duplicate_actions() {
+    // Decoding stays tolerant: other issuers' tokens are read as encoded,
+    // and authorize the same set of actions.
+    let claim = MoqtClaim::from_cbor(&moqt_map(vec![arr(vec![ints(&[6, 2, 6])])])).unwrap();
+    assert_eq!(claim.scopes()[0].action_codes(), &[6, 2, 6]);
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(moqt_keys::MOQT, moqt_map(vec![arr(vec![ints(&[6, 2, 6])])]))
+        .sign(KEY)
+        .unwrap();
+    let token = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+    for (request, expected) in [
+        (MoqtRequest::namespace(PublishNamespace, ["a"]), true),
+        (track(Publish, &["a"], "t"), true),
+        (track(Subscribe, &["a"], "t"), false),
+    ] {
+        let options = VerificationOptions::new()
+            .verify_exp(false)
+            .verify_moqt(true)
+            .moqt_request(request.clone());
+        assert_eq!(token.verify_claims(&options).is_ok(), expected, "{request}");
+    }
+}

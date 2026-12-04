@@ -97,6 +97,18 @@ export interface TokenSpec {
   /**
    * Other claims, by integer label (see `ClaimKey`). Registered claims 1-7
    * go in the fields above instead.
+   *
+   * CAT claims are checked the way verifiers check them, and a token they'd
+   * reject isn't signed (a `CatError`): catreplay must be 0, 1 or 2
+   * (`InvalidClaimValue`); catm one to 64 text methods (`InvalidMethodClaim`);
+   * catr a renewal map CTA-5007-B 4.9.2 allows (`InvalidRenewalClaim`);
+   * catdpop must list no critical setting and have unsigned `window` and `jti`
+   * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
+   * prefixes up to /56 or positive ASNs, not full addresses
+   * (`InvalidNetworkClaim`), unless `allowUnencryptedPreciseCatnip` is set.
+   * With a `moqt` claim, under its default label or `moqtLabels.moqt`,
+   * catreplay 1 also needs `cti` and `exp` (`InvalidClaimValue`). Other
+   * claims are signed as given.
    */
   claims?: CborMap;
   /**
@@ -112,8 +124,20 @@ export interface TokenSpec {
    * Any non-negative number; 0 means no revalidation.
    */
   moqtReval?: number;
-  /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
+  /**
+   * Labels to write `moqt` and `moqt-reval` under, instead of the draft's
+   * defaults. A `moqt` claim given in `claims` under `moqtLabels.moqt` is
+   * checked as one.
+   */
   moqtLabels?: MoqtClaimLabels;
+  /**
+   * Allow full IP addresses and prefixes longer than /24 (IPv4) or /56
+   * (IPv6) in a `catnip` claim. **Not CTA-5007-B conformant**, as these
+   * tokens are unencrypted (4.6.9): only verifiers that set
+   * `allowUnencryptedPreciseCatnip` accept the token. ASN ranges and ASN 0
+   * are still refused.
+   */
+  allowUnencryptedPreciseCatnip?: boolean;
 }
 
 /** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
@@ -402,6 +426,7 @@ pub fn sign_token(
             "moqt",
             "moqtReval",
             "moqtLabels",
+            "allowUnencryptedPreciseCatnip",
         ],
     )?;
 
@@ -475,15 +500,10 @@ pub fn sign_token(
         return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
     }
     let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
-    let mut moqt_claims = Vec::new();
-    if !moqt.is_undefined() {
-        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
-        moqt_claims.push(("moqt", labels.moqt, claim.to_cbor()));
-    }
-    if let Some(secs) = moqt_reval {
-        moqt_claims.push(("moqtReval", labels.reval, secs));
-    }
-    for (field, label, value) in moqt_claims {
+    // A moqt claim can also be given in spec.claims, under the moqt label;
+    // tell validate_claims, so the MoQ rules apply to it there too.
+    builder = builder.moqt_label(labels.moqt);
+    let mut claim_label = |field: &'static str, label: i32| {
         // parse_labels keeps moqt and moqtReval apart, but name whichever
         // field the label came from so the message can't blame the wrong one.
         if let Some((_, source)) = custom_labels
@@ -495,7 +515,16 @@ pub fn sign_token(
             )));
         }
         custom_labels.push((label.into(), field));
-        builder = builder.custom_cbor(label, value);
+        Ok(label)
+    };
+    if !moqt.is_undefined() {
+        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
+        // moqt_at, not custom_cbor, so validate_claims knows the token is for
+        // MoQ whatever label the claim is under.
+        builder = builder.moqt_at(claim_label("moqt", labels.moqt)?, claim);
+    }
+    if let Some(secs) = moqt_reval {
+        builder = builder.custom_cbor(claim_label("moqtReval", labels.reval)?, secs);
     }
 
     // The core crate checks the HMAC key length only when verifying. Check it
@@ -503,7 +532,13 @@ pub fn sign_token(
     if let Alg::Hs256 = alg {
         VerifyingKey::hmac_sha256(key).map_err(cat_error)?;
     }
+    // Check the claims as verifiers would: unlike the Rust builder, which
+    // can sign malformed claims for negative tests, signToken never does.
+    if let Some(allow) = spec.boolean("allowUnencryptedPreciseCatnip")? {
+        builder = builder.allow_unencrypted_precise_catnip(allow);
+    }
     builder
+        .validate_claims()
         .sign(key)
         .map_err(cat_error)?
         .to_bytes()

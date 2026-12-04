@@ -35,6 +35,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
   `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
   Before, patterns compiled with the regex engine's much larger defaults.
+- `MoqtScope::new` and `MoqtScope::from_action_codes` sort a scope's action
+  codes in ascending order and drop duplicates, so a `moqt` claim has one
+  encoding. Tokens built from unsorted or repeated actions encode differently
+  than before, but authorize the same requests: the actions are a set.
+  Decoding is unchanged, and still accepts any order and duplicates.
+- The claim helpers and the verifier share their `catm` and `catreplay`
+  checks, so their error messages now match: `catm::create` reports the
+  verifier's (`CATM claim lists no methods`, for example), and the verifier
+  reports `catreplay::create`'s (`catreplay 7 isn't defined; use 0, 1 or 2`).
+  The error variants are unchanged.
 - `verify_claims` parses the `catu` claim with `CatuClaim::from_cbor` before
   evaluating any match, so a malformed claim is reported as malformed even
   when an earlier match also fails. Before, verification stopped
@@ -78,6 +88,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserved values 24-31 are still rejected. `Simple(20)` to `Simple(23)`
   encode as `false`, `true`, `null` and `undefined`.
 - `MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE` and `MAX_CATU_REGEX_NEST`.
+- `TokenBuilder::validate_claims`, an opt-in check at `sign` of the claims
+  verifiers would reject for their format, whatever wrote them, including
+  `custom_cbor`, `custom_int` and `custom_array`. It applies the claim
+  helpers' and the verifier's own checks: `catreplay` must be 0, 1 or 2;
+  `catm`, `catr`, `catdpop` and `catnip` must be what `catm::create`,
+  `catr::create`, `catdpop::parse` and `catnip::parse_strict` accept (so no
+  precise `catnip` entries); and, in a token with a `moqt` claim, `catreplay`
+  1 needs both `cti` and `exp`. The errors are the variants the helpers and
+  verifier return. It's off by default, because `custom_*` is how negative
+  tests and test vectors build malformed tokens.
+- `TokenBuilder::moqt_at`, which writes the `moqt` claim under another label,
+  as `VerificationOptions::moqt_claim_labels` reads it, so `validate_claims`
+  knows the token is for MoQ. `TokenBuilder::moqt_label` names such a label
+  for a `moqt` claim written another way, such as with `custom_cbor`.
+- `TokenBuilder::allow_unencrypted_precise_catnip`, the issuing side of
+  `VerificationOptions::allow_unencrypted_precise_catnip`: with
+  `validate_claims`, `catnip` is checked with `catnip::parse_allowing_precise`,
+  so a claim built with `catnip::create_allowing_precise` can be signed. **Not
+  CTA-5007-B conformant**, as for the verifier option. ASN ranges and ASN 0
+  are still refused.
 - Names for codes: `cwt_keys`, `cat_keys`, `moqt_keys`, `cose_labels` and
   `replay_values` each have `name(code)` and `from_name(name)`
   (`cat_keys::name(312)` is `Some("catu")`), and the crate-level
