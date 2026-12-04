@@ -478,7 +478,8 @@ fn a12_catr_and_composite_claim() {
         Some(60),
         Some("CTA-Common-Access-Token"),
         Some(vec!["Path=/FU1BpBusguM/", "HttpOnly", "Secure"]),
-    ));
+    ))
+    .unwrap();
     assert_eq!(token.get_custom_claim(cat_keys::CATR), Some(&expected));
     let CborValue::Map(params) = token.get_custom_claim(cat_keys::CATR).unwrap() else {
         panic!("catr is a map");

@@ -37,7 +37,10 @@ fn cases() -> Vec<(&'static str, i32, Token, VerificationOptions)> {
         (
             "catm",
             cat_keys::CATM,
-            decoded(TokenBuilder::new().custom_array(cat_keys::CATM, catm::create(vec!["GET"]))),
+            decoded(
+                TokenBuilder::new()
+                    .custom_array(cat_keys::CATM, catm::create(vec!["GET"]).unwrap()),
+            ),
             VerificationOptions::new().http_method("GET"),
         ),
         (
@@ -176,7 +179,7 @@ fn under_moq_catm_does_not_apply_but_catu_does() {
 
     let with_catm = decoded(
         TokenBuilder::new()
-            .custom_array(cat_keys::CATM, catm::create(vec!["GET"]))
+            .custom_array(cat_keys::CATM, catm::create(vec!["GET"]).unwrap())
             .moqt(scope()),
     );
     with_catm.verify_claims(&moq()).expect("catm doesn't apply");

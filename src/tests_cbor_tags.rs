@@ -151,7 +151,12 @@ fn test_draft_network_identifiers_vector() {
     // Re-encoding reproduces the vector exactly
     let encoded = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
-        .custom_array(cat_keys::CATNIP, catnip::from_identifiers(&ids).unwrap())
+        // (the claim builders refuse its full address and ASN range, which
+        // CTA-5007-B doesn't allow, so encode the entries directly)
+        .custom_array(
+            cat_keys::CATNIP,
+            ids.iter().map(|id| id.to_cbor().unwrap()).collect(),
+        )
         .sign(b"key")
         .unwrap()
         .to_bytes()
@@ -179,7 +184,9 @@ fn test_catnip_create_encodings() {
         ("64512", "19fc00"),
     ];
     for (input, expected) in cases {
-        let got = catnip::single(input).unwrap();
+        // Encoding of each form; the claim builders also refuse the forms
+        // CTA-5007-B doesn't allow unencrypted, so encode entries directly.
+        let got = vec![NetworkIdentifier::parse(input).unwrap().to_cbor().unwrap()];
         let mut bytes = Vec::new();
         let token = TokenBuilder::new()
             .algorithm(Algorithm::HmacSha256)
@@ -330,4 +337,31 @@ fn catnip_prefix_trailing_zero_bytes_are_accepted() {
         // Re-encoding writes the canonical form.
         assert_ne!(id.to_cbor().unwrap(), value);
     }
+}
+
+#[test]
+fn catnip_builders_refuse_what_verifiers_reject() {
+    let refused =
+        |r: Result<Vec<CborValue>, Error>| matches!(r, Err(Error::InvalidNetworkClaim(_)));
+    // Full addresses and over-long prefixes: refused by default...
+    for input in [
+        "192.168.1.100",
+        "10.0.0.0/32",
+        "203.0.113.0/25",
+        "2001:db8::1",
+        "2001:db8::/64",
+    ] {
+        assert!(refused(catnip::single(input)), "{input}");
+        // ...and allowed by the explicit, non-conformant opt-in
+        catnip::create_allowing_precise(vec![input]).unwrap();
+    }
+    // ASN ranges and ASN 0 are refused either way.
+    for id in [NetworkIdentifier::AsnRange(1, 2), NetworkIdentifier::Asn(0)] {
+        assert!(refused(catnip::from_identifiers(&[id])), "{id:?}");
+        assert!(
+            refused(catnip::from_identifiers_allowing_precise(&[id])),
+            "{id:?}"
+        );
+    }
+    catnip::create(vec!["203.0.113.0/24", "2001:db8::/56", "64512"]).unwrap();
 }
