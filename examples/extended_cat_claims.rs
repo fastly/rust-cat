@@ -52,7 +52,7 @@ fn main() {
         )
         .custom_array(
             cat_keys::CATGEOISO3166,
-            catgeoiso3166::create(vec!["US", "CA"]),
+            catgeoiso3166::create(vec!["US", "CA"]).expect("valid country codes"),
         )
         .sign(key)
         .expect("Failed to sign token");
@@ -76,7 +76,10 @@ fn main() {
             cat_keys::CATNIP,
             catnip::single("203.0.113.0/24").expect("valid catnip entry"),
         )
-        .custom_array(cat_keys::CATGEOISO3166, catgeoiso3166::create(vec!["US"]))
+        .custom_array(
+            cat_keys::CATGEOISO3166,
+            catgeoiso3166::create(vec!["US"]).expect("valid country code"),
+        )
         .sign(key)
         .expect("Failed to sign token");
 
