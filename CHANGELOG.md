@@ -87,6 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `VerificationOptions` with `verify_moqt` on and `moqt_claim_labels` whose
+  `moqt` and `reval` labels are equal are rejected as contradictory
+  (`Error::InvalidOptions`). Before, `moqt-reval` was read from the `moqt`
+  claim: verification of any token with a `moqt` claim failed with a
+  misleading `InvalidMoqtClaim`.
 - Signing or encoding a token whose claim or header values nest deeper than
   the decoder accepts (`MAX_NESTING_DEPTH`, counted the same way) fails with
   `Error::InvalidFormat`. Before, such a token signed but could never be
