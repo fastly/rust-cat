@@ -315,6 +315,10 @@ impl Token {
     pub fn verify_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         let now = options.now.unwrap_or_else(current_timestamp);
 
+        // Report a misconfiguration whatever the token holds, rather than
+        // only for tokens that pass the checks before it.
+        options.validate()?;
+
         // Check the version first: a token from another version of the spec
         // may give the other claims different meanings.
         if !options.skip_catv_check {
@@ -359,11 +363,6 @@ impl Token {
         // audiences and one of them is listed. An empty array lists no
         // recipient and never matches. An absent aud is fine (it's optional
         // for issuers) unless an audience is expected or required.
-        if options.skip_audience_check && !options.expected_audiences.is_empty() {
-            return Err(Error::InvalidClaimValue(
-                "skip_audience_check and expected audiences can't both be set".to_string(),
-            ));
-        }
         match &self.claims.registered.aud {
             None => {
                 if !options.expected_audiences.is_empty() || options.require_aud {
@@ -391,6 +390,10 @@ impl Token {
 
         if options.verify_catm {
             self.verify_catm_claim(options)?;
+        }
+
+        if options.verify_catnip {
+            self.verify_catnip_claim(options)?;
         }
 
         if options.verify_catreplay {
@@ -662,6 +665,61 @@ impl Token {
         Ok(())
     }
 
+    /// Verify the CATNIP claim (CTA-5007-B 4.6.9) against the client's IP
+    /// address and ASN
+    fn verify_catnip_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::cat_claims::catnip::{self, NetworkIdentifier};
+        use crate::constants::cat_keys;
+
+        if options.client_ip.is_none() && options.client_asn.is_none() {
+            return Err(Error::InvalidClaimValue(
+                "No client IP or ASN provided for CATNIP verification".to_string(),
+            ));
+        }
+        let Some(claim) = self.claims.custom.get(&cat_keys::CATNIP) else {
+            return Ok(());
+        };
+        let networks = if options.allow_unencrypted_precise_catnip {
+            catnip::parse_allowing_precise(claim)?
+        } else {
+            catnip::parse_strict(claim)?
+        };
+        if networks
+            .iter()
+            .any(|n| n.contains(options.client_ip, options.client_asn))
+        {
+            return Ok(());
+        }
+        // Entries that couldn't be evaluated for lack of context mean the
+        // client might be allowed; that's unverified, not a mismatch.
+        let lists_asns = networks
+            .iter()
+            .any(|n| matches!(n, NetworkIdentifier::Asn(_)));
+        // Addresses only parse with allow_unencrypted_precise_catnip, and
+        // need the client's IP just as prefixes do.
+        let lists_prefixes = networks.iter().any(|n| {
+            matches!(
+                n,
+                NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+            )
+        });
+        if (lists_asns && options.client_asn.is_none())
+            || (lists_prefixes && options.client_ip.is_none())
+        {
+            return Err(Error::UnverifiedClaim(format!(
+                "catnip: the client matches none of the networks checked, and {} wasn't given",
+                if lists_asns && options.client_asn.is_none() {
+                    "client_asn"
+                } else {
+                    "client_ip"
+                }
+            )));
+        }
+        Err(Error::InvalidNetworkClaim(
+            "the client isn't in any network the catnip claim lists".to_string(),
+        ))
+    }
+
     /// Verify the CATM (HTTP method) claim against the provided method
     fn verify_catm_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
@@ -692,15 +750,30 @@ impl Token {
             }
         };
 
-        // Check if the provided method is in the allowed methods list
-        let method_upper = method.to_uppercase();
-        let method_allowed = allowed_methods.iter().any(|m| {
-            if let CborValue::Text(allowed) = m {
-                allowed.to_uppercase() == method_upper
-            } else {
-                false
-            }
-        });
+        // CTA-5007-B 4.6.11: `[ + tstr ]`, compared case-sensitively, and a
+        // token with more members than the recipient processes is invalid.
+        if allowed_methods.is_empty() {
+            return Err(Error::InvalidMethodClaim(
+                "CATM claim lists no methods".to_string(),
+            ));
+        }
+        if allowed_methods.len() > MAX_CATM_METHODS {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM claim lists {} methods; at most {MAX_CATM_METHODS} are processed",
+                allowed_methods.len()
+            )));
+        }
+        if let Some(bad) = allowed_methods
+            .iter()
+            .find(|m| !matches!(m, CborValue::Text(_)))
+        {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM members must be text, got {bad:?}"
+            )));
+        }
+        let method_allowed = allowed_methods
+            .iter()
+            .any(|m| matches!(m, CborValue::Text(allowed) if allowed == method));
 
         if !method_allowed {
             return Err(Error::InvalidMethodClaim(format!(
@@ -1382,6 +1455,17 @@ pub struct VerificationOptions {
     pub skip_catv_check: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
+    /// Verify the CATNIP claim against `client_ip` and `client_asn`
+    pub verify_catnip: bool,
+    /// The client's IP address, for the CATNIP check
+    pub client_ip: Option<std::net::IpAddr>,
+    /// The client's autonomous system number, for the CATNIP check. This
+    /// crate can't look it up.
+    pub client_asn: Option<u32>,
+    /// Accept CATNIP full addresses and over-long prefixes. **Not
+    /// CTA-5007-B conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`].
+    pub allow_unencrypted_precise_catnip: bool,
     /// URI to verify against CATU claim
     ///
     /// Remove the token itself from the URI first, if it's carried there
@@ -1449,6 +1533,16 @@ impl Default for VerificationOptions {
 }
 
 impl VerificationOptions {
+    /// Reject options that contradict each other
+    fn validate(&self) -> Result<(), Error> {
+        if self.skip_audience_check && !self.expected_audiences.is_empty() {
+            return Err(Error::InvalidOptions(
+                "skip_audience_check and expected audiences can't both be set".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
@@ -1464,6 +1558,10 @@ impl VerificationOptions {
             skip_audience_check: false,
             skip_catv_check: false,
             verify_catu: false,
+            verify_catnip: false,
+            client_ip: None,
+            client_asn: None,
+            allow_unencrypted_precise_catnip: false,
             uri: None,
             verify_catm: false,
             http_method: None,
@@ -1567,7 +1665,7 @@ impl VerificationOptions {
     /// The `aud` value is still validated when the token is decoded, and
     /// [`VerificationOptions::require_aud`] still requires it to be present.
     /// Setting this together with an expected audience is rejected as
-    /// contradictory.
+    /// contradictory, with `Error::InvalidOptions`.
     pub fn skip_audience_check(mut self, skip: bool) -> Self {
         self.skip_audience_check = skip;
         self
@@ -1588,6 +1686,51 @@ impl VerificationOptions {
     /// otherwise follow version 1.
     pub fn skip_catv_check(mut self, skip: bool) -> Self {
         self.skip_catv_check = skip;
+        self
+    }
+
+    /// Set whether to verify the CATNIP claim (CTA-5007-B 4.6.9)
+    ///
+    /// The token is accepted if `client_ip` is in one of its IP prefixes or
+    /// `client_asn` is one of its ASNs, and rejected with
+    /// `Error::InvalidNetworkClaim` otherwise. Pass at least one of them. If
+    /// the client matches nothing checked, but the claim lists ASNs and no
+    /// `client_asn` was given (or prefixes and no `client_ip`), it's rejected
+    /// with `Error::UnverifiedClaim`. The claim must follow CTA-5007-B: full
+    /// addresses, IPv4 prefixes longer than /24 and IPv6 prefixes longer than
+    /// /56 make the token invalid, as do ASN ranges and ASN 0 (see
+    /// [`catnip::parse_strict`](crate::cat_claims::catnip::parse_strict)).
+    pub fn verify_catnip(mut self, verify: bool) -> Self {
+        self.verify_catnip = verify;
+        self
+    }
+
+    /// Set the client's IP address for the CATNIP check
+    pub fn client_ip(mut self, ip: std::net::IpAddr) -> Self {
+        self.client_ip = Some(ip);
+        self
+    }
+
+    /// Set the client's autonomous system number for the CATNIP check
+    pub fn client_asn(mut self, asn: u32) -> Self {
+        self.client_asn = Some(asn);
+        self
+    }
+
+    /// Accept CATNIP entries that are a full IP address, or a prefix longer
+    /// than /24 (IPv4) or /56 (IPv6), and match them normally.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.9 says such entries make
+    /// the request invalid in an unencrypted token, which keeps precise
+    /// client addresses out of tokens that often travel in URLs and logs;
+    /// this crate has no encrypted CWTs, so by default they're rejected with
+    /// `Error::InvalidNetworkClaim`. They only narrow which clients the token
+    /// allows, so accepting them doesn't widen access. Use this for
+    /// deployments that bind tokens to an exact client address, or for
+    /// draft-ietf-moq-c4m-02's example tokens, which list a full address.
+    /// ASN ranges and ASN 0 are still rejected.
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_precise_catnip = allow;
         self
     }
 
@@ -2267,6 +2410,15 @@ fn normalize_percent_encoding(input: &str) -> String {
     // Only ASCII triples were replaced, with ASCII, so UTF-8 is preserved.
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
+
+/// The most `catm` members this crate processes. CTA-5007-B 4.6.11 requires
+/// recipients to process at least 50, and a token with more members than the
+/// recipient processes is invalid.
+pub const MAX_CATM_METHODS: usize = 64;
+const _: () = assert!(
+    MAX_CATM_METHODS >= 50,
+    "CTA-5007-B 4.6.11 requires at least 50"
+);
 
 /// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
 /// The value must be the unsigned integer 1; another unsigned integer is a
