@@ -119,8 +119,57 @@ fn catr_builders_produce_valid_claims() {
         ),
         catr::redirect_renewal(300, Some(30), Some(307)),
         catr::redirect_renewal(300, None, None),
+        catr::automatic_renewal_with(300, None, None, None, None),
+        catr::automatic_renewal_with(300, Some(60), Some("session"), None, None),
+        catr::automatic_renewal_with(300, None, None, Some("CTA-Common-Access-Token"), None),
+        catr::automatic_renewal_with(300, None, None, None, Some(302)),
+        catr::automatic_renewal_with(300, None, Some("session"), Some("X-Token"), Some(307)),
     ] {
         catr::create(params.clone()).unwrap_or_else(|e| panic!("{params:?}: {e}"));
+    }
+}
+
+#[test]
+fn automatic_renewal_takes_names_and_a_status_code() {
+    // CTA-5007-B 4.9.2.1: name (3/4) and status code (7) parameters apply
+    // to the way the token arrived; all three may be given together.
+    let params =
+        catr::automatic_renewal_with(3600, Some(300), Some("session"), Some("X-Token"), Some(307));
+    assert_eq!(
+        params,
+        BTreeMap::from([
+            (renewal_params::TYPE, CborValue::Integer(0)),
+            (renewal_params::EXPADD, CborValue::Integer(3600)),
+            (renewal_params::DEADLINE, CborValue::Integer(300)),
+            (renewal_params::COOKIE_NAME, text("session")),
+            (renewal_params::HEADER_NAME, text("X-Token")),
+            (renewal_params::STATUS_CODE, CborValue::Integer(307)),
+        ])
+    );
+    // Without options it's automatic_renewal.
+    assert_eq!(
+        catr::automatic_renewal_with(3600, Some(300), None, None, None),
+        catr::automatic_renewal(3600, Some(300))
+    );
+    // create checks them as for the other types.
+    for (params, why) in [
+        (
+            catr::automatic_renewal_with(300, None, Some("bad name"), None, None),
+            "isn't a valid cookie or header name",
+        ),
+        (
+            catr::automatic_renewal_with(300, None, None, Some("X:Y"), None),
+            "isn't a valid cookie or header name",
+        ),
+        (
+            catr::automatic_renewal_with(300, None, None, None, Some(200)),
+            "status code",
+        ),
+    ] {
+        match catr::create(params) {
+            Err(Error::InvalidRenewalClaim(m)) => assert!(m.contains(why), "{m}"),
+            other => panic!("expected InvalidRenewalClaim, got {other:?}"),
+        }
     }
 }
 

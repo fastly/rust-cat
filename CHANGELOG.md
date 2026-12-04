@@ -201,6 +201,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `geohash::create`, and the non-conformant `create_allowing_precise` with
   `TokenBuilder::allow_unencrypted_precise_geohash`. `validate_claims` also
   checks `geohash` and `catgeoiso3166`.
+- `catr::automatic_renewal_with`, automatic renewal with the parameters
+  §4.9.2.1 allows it: a cookie name (3), a header name (4) and a redirect
+  status code (7), each used when the token arrived that way.
+  `catr::automatic_renewal` is unchanged.
 
 ### Fixed
 
