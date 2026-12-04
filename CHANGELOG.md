@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signing or encoding a token whose claim or header values nest deeper than
   the decoder accepts (`MAX_NESTING_DEPTH`, counted the same way) fails with
   `Error::InvalidFormat`. Before, such a token signed but could never be
-  decoded, and encoding recursed without a bound.
+  decoded, and encoding recursed without a bound. The depth is checked
+  before the claims are copied or encoded, so neither recurses past the
+  limit.
 
 ## [0.6.0] - 2026-12-04
 

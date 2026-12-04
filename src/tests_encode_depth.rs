@@ -51,9 +51,10 @@ fn one_level_deeper_is_refused_when_signing() {
 
 #[test]
 fn a_far_deeper_value_is_refused() {
-    // Encoding stops at the limit rather than walking the whole value. Kept
-    // to a few hundred levels: building, cloning and dropping the value
-    // recurse once per level, which would overflow wasm's small stack.
+    // The depth is checked on the borrowed claims, stopping at the limit,
+    // before `sign` clones or encodes them. Kept to a few hundred levels:
+    // dropping the value still recurses once per level, as for any nested
+    // `CborValue`, which would overflow wasm's small stack.
     assert!(matches!(
         sign(nested(300, false)),
         Err(Error::InvalidFormat(_))
@@ -68,4 +69,16 @@ fn deep_header_values_are_refused_too() {
         .unwrap();
     token.header.unprotected.insert(99, nested(32, false));
     assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(_))));
+}
+
+#[test]
+fn deep_claims_added_after_signing_are_refused() {
+    // `Token::claims` is public, so `to_bytes` checks the depth again before
+    // cloning the claims to compare them with what was signed.
+    let mut token = sign(CborValue::Integer(1)).unwrap();
+    token.claims.custom.insert(901, nested(32, true));
+    assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(m)) if m.contains("nesting")));
+    token.claims.custom.insert(901, nested(31, true));
+    let decoded = Token::from_bytes(&token.to_bytes().unwrap()).expect("31 levels decode");
+    assert_eq!(decoded.get_custom_claim(901), Some(&nested(31, true)));
 }

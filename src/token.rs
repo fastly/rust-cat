@@ -1036,7 +1036,10 @@ impl Token {
     pub(crate) fn get_payload_bytes(&self) -> Result<Vec<u8>, Error> {
         // Encoding is deferred to the fallback arm so the common
         // decoded-and-unmutated path (e.g. during verify/to_bytes) avoids a
-        // wasted re-encode, matching the sibling `protected_bytes`.
+        // wasted re-encode, matching the sibling `protected_bytes`. The
+        // public `claims` may have been given a value nested too deeply
+        // since, so check that before `to_map` clones it.
+        check_claims_nesting(&self.claims)?;
         match (
             &self.original_payload_bytes,
             &self.baseline_payload_projection,
@@ -2327,6 +2330,10 @@ impl TokenBuilder {
         // `custom_cbor` entry overrides a registered claim with the same key,
         // and a malformed registered claim, which `from_bytes` would reject,
         // fails here instead of being signed.
+        //
+        // Check the nesting depth first, since `to_map` clones every value
+        // recursively and the encoder's own check comes after that clone.
+        check_claims_nesting(&self.claims)?;
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
         let payload_bytes = encode_map(&map)?;
@@ -2412,6 +2419,49 @@ fn nesting_error() -> Error {
     Error::InvalidFormat(format!(
         "CBOR nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}"
     ))
+}
+
+/// Fails if a custom claim is nested deeper than the decoder accepts
+///
+/// Registered claims are scalars or arrays of text. This walks borrowed
+/// values and stops at the limit, so it can run before anything that clones
+/// or encodes the claims, which recurse once per level of the whole value.
+fn check_claims_nesting(claims: &Claims) -> Result<(), Error> {
+    check_map_nesting(&claims.custom, 0)
+}
+
+/// Fails if `map`, at nesting `depth`, or anything in it is nested deeper
+/// than the decoder accepts, counting levels as [`encode_map_at`] does
+fn check_map_nesting(map: &HeaderMap, depth: usize) -> Result<(), Error> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
+    map.values()
+        .try_for_each(|value| check_value_nesting(value, depth))
+}
+
+/// Fails if `value`, held by a container at nesting `depth`, is nested
+/// deeper than the decoder accepts, counting levels as
+/// [`encode_cbor_value`] does
+fn check_value_nesting(value: &CborValue, depth: usize) -> Result<(), Error> {
+    match value {
+        CborValue::Map(map) => check_map_nesting(map, depth + 1),
+        CborValue::Array(items) => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            items
+                .iter()
+                .try_for_each(|item| check_value_nesting(item, depth + 1))
+        }
+        CborValue::Tag(_, inner) => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            check_value_nesting(inner, depth + 1)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Encode a CBOR value directly to the encoder. `depth` is the nesting depth
