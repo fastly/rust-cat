@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::cat_claims::{catgeoiso3166, catnip};
 use crate::constants::{renewal_params, renewal_types};
 use crate::{catdpop, catm, catr, catreplay, CborValue, Error};
 
@@ -267,4 +268,68 @@ fn catr_leaves_unknown_types_and_private_labels_alone() {
         (-3, CborValue::Null),
     ]))
     .unwrap();
+}
+
+#[test]
+fn list_claims_need_at_least_one_entry() {
+    // CTA-5007-B 4.6.9 and 4.6.14: [ + ... ]
+    assert!(
+        matches!(catnip::create(vec![]), Err(Error::InvalidNetworkClaim(m)) if m.contains("no networks"))
+    );
+    assert!(matches!(
+        catnip::from_identifiers(&[]),
+        Err(Error::InvalidNetworkClaim(_))
+    ));
+    assert!(matches!(
+        catnip::create_allowing_precise(vec![]),
+        Err(Error::InvalidNetworkClaim(_))
+    ));
+    assert!(matches!(
+        catgeoiso3166::create(vec![]),
+        Err(Error::InvalidClaimValue(_))
+    ));
+    assert_eq!(catgeoiso3166::create(vec!["US"]).unwrap().len(), 1);
+}
+
+#[test]
+fn catgeoiso3166_codes_are_checked() {
+    for code in [
+        "US", "CA", "US-CA", "us-ca", "fr", "FR", "NA", "GB-ENG", "FR-75", "AQ", "XK", "xk",
+        "XK-01",
+    ] {
+        catgeoiso3166::create(vec![code]).unwrap_or_else(|e| panic!("{code}: {e}"));
+    }
+    for code in [
+        "XX", "UK", "EU", "XA", "ZZ", "QM", "AA", "USA", "U", "", "US-", "US-ABCD", "US-CA-1",
+        "-CA", "U5", "US-C@",
+    ] {
+        assert!(
+            matches!(
+                catgeoiso3166::create(vec![code]),
+                Err(Error::InvalidClaimValue(_))
+            ),
+            "{code:?}"
+        );
+    }
+    // One bad code rejects the claim.
+    assert!(catgeoiso3166::create(vec!["US", "XX"]).is_err());
+    assert_eq!(catgeoiso3166::ISO_3166_1_ALPHA_2.len(), 250);
+    assert!(catgeoiso3166::ISO_3166_1_ALPHA_2.is_sorted());
+}
+
+#[test]
+fn catgeoiso3166_reproduces_the_cta_a8_claim() {
+    // CTA-5007-B A.8 restricts a token to ["fr"]: codes keep their case.
+    let claim = catgeoiso3166::create(vec!["fr"]).unwrap();
+    assert_eq!(claim, vec![CborValue::Text("fr".into())]);
+    let bytes = crate::token::TokenBuilder::new()
+        .algorithm(crate::header::Algorithm::HmacSha256)
+        .custom_array(crate::cat_keys::CATGEOISO3166, claim)
+        .sign(b"key")
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    // 316: ["fr"]
+    let expected = [0x19, 0x01, 0x3c, 0x81, 0x62, b'f', b'r'];
+    assert!(bytes.windows(expected.len()).any(|w| w == expected));
 }

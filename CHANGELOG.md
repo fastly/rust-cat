@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `catm::create`: an empty list, or more than `MAX_CATM_METHODS`, is
     refused (`Error::InvalidMethodClaim`).
   - `catreplay::create`: only 0, 1 and 2 are accepted (`Error::InvalidClaimValue`).
+  - `catgeoiso3166::create` (4.6.14): an empty list, a country code that
+    isn't one of the 249 assigned ISO 3166-1 alpha-2 codes or the
+    user-assigned `XK` (Kosovo), which the EU and IP geolocation databases
+    use (matched
+    case-insensitively, as the spec's own `fr` example needs), or a region
+    that isn't 1-3 letters or digits is refused (`Error::InvalidClaimValue`).
+    Codes are kept as given, and regions are checked for format, not
+    existence. The assigned codes are `catgeoiso3166::ISO_3166_1_ALPHA_2`.
   - `catdpop::create`: checked with `catdpop::parse`, the verifier's check
     (`Error::InvalidClaimValue`).
   - `catr::create`: checked against CTA-5007-B 4.9.2
@@ -189,7 +197,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parser. The new `catnip::create_allowing_precise` and
   `from_identifiers_allowing_precise` allow precise entries, matching the
   verifier's `allow_unencrypted_precise_catnip`. `NetworkIdentifier::to_cbor`
-  still encodes any entry.
+  still encodes any entry. An empty CATNIP claim (CTA-5007-B requires at least
+  one entry) is refused when building, and named as such when verifying.
 
 #### Migrating from 0.5
 
@@ -263,7 +272,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ASN, if known) and fingerprint. Declare a claim with
   `not_relevant([cat_keys::...])` only where it genuinely can't apply to
   the recipient, which otherwise isn't CTA-5007-B conformant.
-- `catm::create`, `catr::create`, `catreplay::create` and `catdpop::create`
+- `catm::create`, `catr::create`, `catreplay::create`, `catdpop::create` and
+  `catgeoiso3166::create`
   return `Result`: add `?` (or handle the error). A call that now fails was
   building a claim recipients reject. Code that issues CATNIP full
   addresses or long prefixes on purpose switches to

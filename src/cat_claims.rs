@@ -283,9 +283,12 @@ pub mod catr {
     ///   parameter isn't an RFC 8941 parameter (`key` or `key=bare-item`);
     /// - a redirect status code isn't between 300 and 399.
     ///
-    /// An unknown renewal type, and negative or unknown parameter labels,
-    /// are left alone: the spec reserves them. A renewal deadline requires
-    /// the token to have an `exp` claim, which this can't check.
+    /// Under an unknown renewal type, no parameter is refused as
+    /// inappropriate, but parameters 1-7 are still checked as above, since
+    /// their formats don't depend on the type. Negative and unknown
+    /// parameter labels are left alone: the spec reserves them. A renewal
+    /// deadline requires the token to have an `exp` claim, which this can't
+    /// check.
     pub fn create(params: BTreeMap<i32, CborValue>) -> Result<CborValue, crate::error::Error> {
         check(&params)?;
         Ok(CborValue::Map(params))
@@ -433,7 +436,7 @@ pub mod catr {
     /// a byte sequence: a multiple of four characters, with `=` only as up to
     /// two final padding characters
     fn is_base64(s: &[u8]) -> bool {
-        if s.len() % 4 != 0 {
+        if !s.len().is_multiple_of(4) {
             return false;
         }
         let padding = s.iter().rev().take_while(|c| **c == b'=').count();
@@ -1077,6 +1080,10 @@ pub mod catnip {
         let CborValue::Array(entries) = value else {
             return Err(invalid("catnip claim must be an array".to_string()));
         };
+        // CTA-5007-B 4.6.9: [ + catnip-object ]
+        if entries.is_empty() {
+            return Err(invalid("catnip claim lists no networks".to_string()));
+        }
         entries
             .iter()
             .map(|entry| {
@@ -1161,14 +1168,79 @@ pub mod catgeoiso3166 {
     /// use common_access_token::cat_claims::catgeoiso3166;
     ///
     /// // Allow usage in US and Canada
-    /// let catgeoiso3166_claim = catgeoiso3166::create(vec!["US", "CA"]);
+    /// let catgeoiso3166_claim = catgeoiso3166::create(vec!["US", "CA"]).unwrap();
     /// ```
-    pub fn create(country_codes: Vec<&str>) -> Vec<CborValue> {
-        country_codes
+    ///
+    /// Each code is an ISO 3166-1 alpha-2 country code, optionally followed
+    /// by `-` and an ISO 3166-2 region code for that country, such as `US`
+    /// or `US-CA` (CTA-5007-B 4.6.14). Codes are matched case-insensitively,
+    /// as the spec's own examples use lowercase (`fr`), and kept exactly as
+    /// given. Fails with `Error::InvalidClaimValue` for an empty list (the
+    /// claim is `[ + tstr ]`), a country code that isn't one of the
+    /// officially assigned ISO 3166-1 codes (or `XK`, Kosovo; see
+    /// [`ISO_3166_1_ALPHA_2`]), or a region that isn't 1 to 3
+    /// letters or digits. Regions are checked for their format, not their
+    /// existence: the ISO 3166-2 list changes often. A token with an invalid
+    /// code "MUST be considered invalid".
+    pub fn create(country_codes: Vec<&str>) -> Result<Vec<CborValue>, crate::error::Error> {
+        let invalid =
+            |why: String| crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}"));
+        if country_codes.is_empty() {
+            return Err(invalid("the claim must list at least one code".to_string()));
+        }
+        for code in &country_codes {
+            let (country, region) = match code.split_once('-') {
+                Some((country, region)) => (country, Some(region)),
+                None => (*code, None),
+            };
+            if ISO_3166_1_ALPHA_2
+                .binary_search(&country.to_ascii_uppercase().as_str())
+                .is_err()
+            {
+                return Err(invalid(format!(
+                    "{code:?}: {country:?} isn't an assigned ISO 3166-1 alpha-2 country code"
+                )));
+            }
+            if let Some(region) = region {
+                let valid = (1..=3).contains(&region.len())
+                    && region.bytes().all(|b| b.is_ascii_alphanumeric());
+                if !valid {
+                    return Err(invalid(format!(
+                        "{code:?}: the region must be 1 to 3 letters or digits"
+                    )));
+                }
+            }
+        }
+        Ok(country_codes
             .into_iter()
             .map(|code| CborValue::Text(code.to_string()))
-            .collect()
+            .collect())
     }
+
+    /// The officially assigned ISO 3166-1 alpha-2 country codes (249), plus
+    /// the user-assigned `XK` (Kosovo); uppercase and sorted. Other
+    /// user-assigned and reserved codes aren't included.
+    pub const ISO_3166_1_ALPHA_2: [&str; 250] = [
+        "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX",
+        "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ",
+        "BR", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK",
+        "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ", "DE", "DJ", "DK", "DM",
+        "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "FI", "FJ", "FK", "FM", "FO", "FR",
+        "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS",
+        "GT", "GU", "GW", "GY", "HK", "HM", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN",
+        "IO", "IQ", "IR", "IS", "IT", "JE", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN",
+        "KP", "KR", "KW", "KY", "KZ", "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV",
+        "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ",
+        "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI",
+        "NL", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM",
+        "PN", "PR", "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC",
+        "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV",
+        "SX", "SY", "SZ", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR",
+        "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE",
+        // XK (Kosovo) is a user-assigned code, not an officially assigned one;
+        // it's included because the EU and IP geolocation databases use it.
+        "VG", "VI", "VN", "VU", "WF", "WS", "XK", "YE", "YT", "ZA", "ZM", "ZW",
+    ];
 }
 
 /// Helper functions for creating CATDPOP (Common Access Token DPoP Settings) claims
@@ -1196,7 +1268,9 @@ pub mod catdpop {
     /// apply, so a claim this builds is never rejected for its shape: `crit`
     /// must be an array of integers that a recipient understands (this
     /// crate understands no settings beyond `window` and `jti`, which `crit`
-    /// must not list), and `window` and `jti` must be unsigned integers.
+    /// must not list), and `window` and `jti` must be unsigned integers. An
+    /// issuer marking a private setting critical for a recipient that does
+    /// understand it has to build the map by hand, with `custom_cbor`.
     pub fn create(config: BTreeMap<i32, CborValue>) -> Result<CborValue, Error> {
         let claim = CborValue::Map(config);
         parse(&claim)?;
