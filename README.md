@@ -658,9 +658,12 @@ Notes for validators:
   §4.3) and set `dpop_verified(true)`. See
   [Proof of possession](#proof-of-possession-cnf).
 - **Replay (`catreplay` 1).** For MoQ, value 1 means single-connection use, and
-  the token must carry `cti` and `exp`. Replay is only enforced with
-  `verify_catreplay(true)`; then set `token_seen_before(true)` only when
-  the token's `cti` was already accepted on a *different* connection.
+  the token must carry `cti` and `exp`. The draft says the relay "MUST reject
+  the token on any other connection", so with `verify_moqt(true)` such a token
+  is rejected (`UnverifiedClaim`) unless you also set `verify_catreplay(true)`
+  and `token_seen_before`. Set `token_seen_before(true)` only when the token's
+  `cti` was already accepted on a *different* connection; reuse on the same
+  connection is allowed.
 - **Forwarding upstream.** Forward the raw token bytes you received.
   `to_bytes()` re-encodes the outer COSE structure.
 

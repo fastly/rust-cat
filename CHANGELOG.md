@@ -89,6 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected with `Error::InvalidClaimValue`. Before, `catdpop` was never
   checked, so a critical setting the recipient didn't understand was
   silently ignored. `window` and `jti` values are never a reason to reject.
+- Under `verify_moqt`, a token with `catreplay` 1 (single-connection use) is
+  rejected with `Error::UnverifiedClaim` unless `verify_catreplay` is set, so
+  that the relay states whether the token was seen on another connection
+  (`token_seen_before`). draft-ietf-moq-c4m-02 §3 says the relay "MUST reject
+  the token on any other connection"; before, the binding went unchecked
+  unless the caller opted in. Outside MoQ, `catreplay` stays opt-in, as
+  CTA-5007-B 4.6.6 allows.
 
 #### Migrating from 0.5
 
@@ -128,6 +135,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Issuers must not mark private DPoP settings critical in `catdpop`
   (`crit`), since this crate rejects any critical setting other than the
   ones it understands. Non-critical private settings are ignored.
+- A MoQ relay that accepts tokens with `catreplay` 1 now gets
+  `Error::UnverifiedClaim` unless it sets `verify_catreplay(true)` and
+  `token_seen_before(..)`: `true` when the token's `cti` was already
+  accepted on another connection.
 
 ### Added
 

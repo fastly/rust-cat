@@ -956,7 +956,7 @@ fn test_moqt_subscribe_tracks_is_namespace_scoped() {
 }
 
 #[test]
-fn test_moqt_catreplay_single_connection_requires_cti_and_exp() {
+fn test_moqt_catreplay_single_connection_requires_cti_exp_and_a_stated_binding() {
     let scope = || MoqtClaim::new(vec![MoqtScope::new([Subscribe])]);
     let request = || track(Subscribe, &["a"], "t");
     let build = |cti: bool, exp: bool| {
@@ -977,11 +977,21 @@ fn test_moqt_catreplay_single_connection_requires_cti_and_exp() {
         Token::from_bytes(&token.to_bytes().unwrap()).unwrap()
     };
 
-    assert!(build(true, true).verify_claims(&options(request())).is_ok());
+    // The relay must say whether the token was seen on another connection.
+    assert!(matches!(
+        build(true, true).verify_claims(&options(request())),
+        Err(Error::UnverifiedClaim(m)) if m.starts_with("catreplay")
+    ));
+    let first_use = || {
+        options(request())
+            .verify_catreplay(true)
+            .token_seen_before(false)
+    };
+    assert!(build(true, true).verify_claims(&first_use()).is_ok());
     for (cti, exp) in [(false, true), (true, false), (false, false)] {
         assert!(
             matches!(
-                build(cti, exp).verify_claims(&options(request())),
+                build(cti, exp).verify_claims(&first_use()),
                 Err(Error::InvalidClaimValue(_))
             ),
             "cti={cti} exp={exp} should be rejected"
