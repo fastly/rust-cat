@@ -162,6 +162,8 @@ COSE_Mac0 = [
 
 Asymmetric signature algorithms (ES256, PS256) instead use the COSE_Sign1 structure with CWT (tag 61) and COSE_Sign1 (tag 18) CBOR tags. The array layout is identical; only the final element is a signature rather than a MAC.
 
+An HMAC token's MAC is verified over the COSE_Mac0 `MAC_structure` (context `"MAC0"`, RFC 9052 §6.3) only. For tokens from an issuer that MACs over the COSE_Sign1 structure (context `"Signature1"`) instead, `token.verify_hmac_allowing_legacy_sign1(key)` also accepts that form; it isn't RFC 9052 or CTA-5007-B conformant.
+
 ### Signing Algorithms
 
 The library supports three algorithms, selected via `Algorithm` on the builder. The `sign()` key bytes and the `VerifyingKey` passed to `verify_with_key()` are interpreted according to the algorithm:
@@ -307,12 +309,17 @@ tokens only to recipients that support the claims, and enable their checks
 
 ### Multiple Token Formats Support
 
-This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:
+This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations, and verifies their MAC over the COSE_Mac0 structure, as RFC 9052 defines:
 
 ```rust
-// This will work with both COSE_Sign1 and COSE_Mac0 tokens
 token
     .verify_with_key(VerifyingKey::HmacSha256(key))
+    .expect("Failed to verify signature");
+
+// Only for an issuer known to MAC over the COSE_Sign1 structure instead
+// (not RFC 9052 or CTA-5007-B conformant):
+token
+    .verify_hmac_allowing_legacy_sign1(key)
     .expect("Failed to verify signature");
 ```
 

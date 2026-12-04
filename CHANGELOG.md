@@ -63,6 +63,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- `verify_with_key(VerifyingKey::HmacSha256(..))` verifies the MAC over the
+  COSE_Mac0 structure (context `"MAC0"`, RFC 9052 6.3) only. Before, it also
+  accepted a MAC computed over the COSE_Sign1 structure (context
+  `"Signature1"`), which RFC 9052 doesn't define for COSE_Mac0. The
+  deprecated `verify` follows, since it calls `verify_with_key`. Tokens this
+  crate signs use MAC0, as do the CTA-5007-B and draft-ietf-moq-c4m HMAC
+  examples.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- A verifier whose HMAC issuer MACs over the `"Signature1"` structure gets
+  `Error::SignatureVerification`. Move the issuer to COSE_Mac0, or verify with
+  `token.verify_hmac_allowing_legacy_sign1(key)` meanwhile, which isn't
+  conformant.
 
 ### Added
 
@@ -109,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- `Token::verify_hmac_allowing_legacy_sign1`, an explicit, non-conformant
+  opt-in for HMAC tokens MACed over the COSE_Sign1 structure.
 
 ### Fixed
 
