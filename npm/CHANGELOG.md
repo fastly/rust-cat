@@ -1,12 +1,18 @@
 # Changelog
 
 All notable changes to `@fastly/common-access-token` are documented in this
-file. It's versioned separately from the `common-access-token` crate.
+file. Its versions match the `common-access-token` crate's major and minor
+version; patch releases may differ, for fixes to the JavaScript side alone.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-04
+
+The first version, built from `common-access-token` 0.7.0. It isn't
+published yet. Its version follows the crate's: 0.7.x wraps crate 0.7.
 
 ### Added
 
@@ -64,8 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JS booleans. A string `kid` is written as UTF-8 bytes (COSE requires a byte
   string), and `Token.keyIdText` reads a key ID back as text. One package
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
-  TypeScript declarations. Built from the unreleased `common-access-token`
-  0.7.0, including the `js` feature.
+  TypeScript declarations. Built from `common-access-token` 0.7.0, including
+  the `js` feature.
 - `cath` (request headers) is checked against the new `headers` verify
   option: a fetch `Headers` object, `[name, value]` pairs or a record of
   names to values. A token with `cath` is rejected (`UnverifiedClaim`)

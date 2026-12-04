@@ -32,7 +32,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-common-access-token = "0.6"
+common-access-token = "0.7"
 ```
 
 ### WebAssembly
@@ -44,7 +44,7 @@ the `js` feature (new in 0.6):
 
 ```toml
 [dependencies]
-common-access-token = { version = "0.6", features = ["js"] }
+common-access-token = { version = "0.7", features = ["js"] }
 ```
 
 It takes randomness (for the PS256 salt) from `crypto.getRandomValues` and the
@@ -497,7 +497,52 @@ token
 
 ## CAT-specific Claims
 
-The Common Access Token (CAT) specification defines several CAT-specific claims that can be used to build tokens with specific access control features. The `cat_claims` module has builders for these:
+### Claim support
+
+Each CAT claim with an assigned key has a builder. Most builders refuse
+values the specification doesn't allow; `catu::*`, `catv::create` and
+`catnetprint::create` build values from their arguments without checking
+them (`CatuClaim` checks `catu`). `TokenBuilder::validate_claims`, which is
+off by default, applies the checks to claims however they were built, for
+the claims marked below. The composition claims (`and`, `or`, `nor` and
+others, proposed in draft-lemmons-composite-claims, which CTA-5007-B
+references but doesn't define) aren't supported, as they have no assigned
+keys.
+
+| Claim | Key | Builder | `validate_claims` | Verification |
+|---|---|---|---|---|
+| `catreplay` | 308 | `catreplay::*` | yes | with `verify_catreplay` and `token_seen_before`; required under MoQ for value 1 |
+| `catpor` | 309 | `catpor::create` | yes | ignored (MAY) |
+| `catv` | 310 | `catv::create` | no | always: a version other than 1 is rejected |
+| `catnip` | 311 | `catnip::create` | yes | restrictive: `client_ip` / `client_asn` |
+| `catu` | 312 | `catu::*`, `CatuClaim` | no | restrictive: `uri` |
+| `catm` | 313 | `catm::create` | yes | restrictive: `http_method` (not under MoQ) |
+| `catalpn` | 314 | `catalpn::create` | yes | opt-in: `tls_alpn`, `tls_alpn_unknown`, `not_over_tls` |
+| `cath` | 315 | `cath::create` | yes | restrictive: `request_header` |
+| `catgeoiso3166` | 316 | `catgeoiso3166::create` | yes | opt-in: `client_country`, `client_region` |
+| `catgeocoord` | 317 | `catgeocoord::create` | refused, unless `allow_unencrypted_catgeocoord` (not conformant: it must be encrypted) | ignored (MAY) |
+| `catgeoalt` | 318 | `catgeoalt::create` | yes | ignored (MAY) |
+| `cattpk` | 319 | `cattpk::create` | yes | ignored (MAY) |
+| `catifdata` | 320 | `catifdata::*` | refused outside a `catif` template, unless `catif_response` | ignored |
+| `catdpop` | 321 | `catdpop::create` | yes | parsed: a critical setting it doesn't understand rejects the token; `Token::dpop_settings` for the rest |
+| `catif` | 322 | `catif::create` | yes | not acted on: a recipient that supports it reads it after rejecting a token |
+| `catr` | 323 | `catr::*` | yes | not acted on: a renewal service reads it |
+| `geohash` | 282 | `geohash::create` | yes; longer than 4 characters only with `allow_unencrypted_precise_geohash` | opt-in: `client_geohash` |
+| `catnetprint` | -66000 (provisional) | `catnetprint::create` | no | restrictive: `fingerprint_type` and `fingerprint_value` |
+| `cnf` | 8 | `custom_cbor` | no | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
+| `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | `catreplay` 1 needs `cti` and `exp` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |
+| composition (`and`, `or`, ...) | not assigned | none | no | not supported; ignored as unknown claims |
+
+Without `validate_claims`, `sign` checks only the registered claims and the
+nesting depth, so `custom_cbor` can build any claim, as negative tests need.
+The JavaScript `signToken` always validates.
+
+"Restrictive" claims reject a token when their context isn't passed, unless
+declared `not_relevant` (see [Restrictive claims](#restrictive-claims)).
+"Opt-in" claims are checked when their context is passed and ignored
+otherwise.
+
+The `cat_claims` module has the builders, among them:
 
 - CATU (Common Access Token URI) - limits the URI to which the token can provide access
 - CATM (Common Access Token Methods) - restricts HTTP methods
