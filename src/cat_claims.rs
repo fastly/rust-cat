@@ -14,11 +14,12 @@
 //! - **CATGEOISO3166** - geographic country/region restrictions
 //! - **CATDPOP** (Common Access Token DPoP Settings) - DPoP configuration
 //! - **CATNETPRINT** (Common Access Token Network Fingerprint) - network fingerprint restrictions
+//! - **CATH** (Common Access Token Header) - request header restrictions
 //! - **CATIF** (Common Access Token If) - how to respond to a request whose
 //!   token is unacceptable
 //!
 //! The other CAT claims have claim keys in [`keys`] and [`crate::cat_keys`],
-//! but no builder. catpor, catalpn, cath, catgeocoord, catgeoalt, cattpk and
+//! but no builder. catpor, catalpn, catgeocoord, catgeoalt, cattpk and
 //! catifdata can be built by hand with `custom_cbor` and [`CborValue::map`],
 //! following CTA-5007-B.
 //!
@@ -1658,7 +1659,11 @@ pub mod catif {
     ///   only ones a recipient fills in (`CborValue::Simple(22)` is a null
     ///   too), or with claims that
     ///   [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
-    ///   would refuse;
+    ///   would refuse. Precise `catnip` entries are refused there whatever the
+    ///   outer token's builder allows: the recipient signs the embedded
+    ///   token, and
+    ///   [`TokenBuilder::allow_unencrypted_precise_catnip`](crate::TokenBuilder::allow_unencrypted_precise_catnip)
+    ///   doesn't carry over to it;
     /// - a kid with a control character.
     pub fn create<K: Into<MapKey>>(
         actions: impl IntoIterator<Item = (K, Action)>,
@@ -1864,5 +1869,157 @@ pub mod catif {
 
     fn invalid(why: String) -> Error {
         Error::InvalidClaimValue(format!("catif: {why}"))
+    }
+}
+
+/// Helpers for creating CATH (Common Access Token Header) claims
+///
+/// A `cath` claim (CTA-5007-B 4.6.13) maps header names to the match
+/// conditions `catu` uses; a request satisfies it when every member's header
+/// is present, non-empty, and matches. Build the conditions with the
+/// [`catu`] match helpers.
+///
+/// # Example
+///
+/// CTA-5007-B 4.6.13.1's example:
+///
+/// ```
+/// use common_access_token::{cat_keys, cath, catu, TokenBuilder};
+///
+/// let claim = cath::create([
+///     ("User-Agent", catu::contains_match("Mozilla")),
+///     ("My-Example-Header", catu::exact_match("CustomValue")),
+/// ])
+/// .unwrap();
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATH, claim);
+/// ```
+pub mod cath {
+    use super::*;
+    use crate::catu_claim::{parse_matches, MatchTarget, UriMatch};
+    use crate::error::Error;
+    use crate::token::{prepare_matches, Matched};
+
+    /// A member of a parsed cath claim
+    pub(crate) struct Member<'a> {
+        /// The header name, as the claim gives it
+        pub name: &'a str,
+        /// "header {name}", for messages
+        pub label: String,
+        pub matches: Vec<UriMatch>,
+        /// The compiled regexes, lined up with `matches`
+        pub regexes: Vec<Option<regex_lite::Regex>>,
+    }
+
+    /// Parses a cath claim as the verifier does: a map of text keys to match
+    /// conditions, no two keys equal ignoring case, every regex valid.
+    /// Fails with `Error::InvalidHeaderClaim`.
+    pub(crate) fn parse(value: &CborValue) -> Result<Vec<Member<'_>>, Error> {
+        let invalid = |message: String| Err(Error::InvalidHeaderClaim(message));
+        let CborValue::Map(map) = value else {
+            return invalid("CATH claim is not a map".to_string());
+        };
+        let mut members: Vec<Member<'_>> = Vec::with_capacity(map.len());
+        for (key, conditions) in map {
+            // cath-value = { * text => match }
+            let MapKey::Text(name) = key else {
+                return invalid(format!(
+                    "CATH claim keys are header names (text), got {key}"
+                ));
+            };
+            // 4.6.13: a recipient MAY consider a token whose keys match
+            // case-insensitively invalid; which one applies would be
+            // ambiguous, so it is.
+            if members.iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
+                return invalid(format!(
+                    "CATH claim lists header {name} more than once (names are case-insensitive)"
+                ));
+            }
+            let label = format!("header {name}");
+            let CborValue::Map(conditions) = conditions else {
+                return invalid(format!("Match conditions for {label} is not a map"));
+            };
+            let matches = parse_matches(
+                conditions,
+                &MatchTarget {
+                    claim: "CATH",
+                    name: &label,
+                    invalid: Error::InvalidHeaderClaim,
+                },
+            )?;
+            let regexes = prepare_matches(&matches, &Matched::header(&label))?;
+            members.push(Member {
+                name,
+                label,
+                matches,
+                regexes,
+            });
+        }
+        Ok(members)
+    }
+
+    /// Creates a CATH claim from header names and their match conditions
+    ///
+    /// Build each name's conditions with the [`catu`] helpers
+    /// (`catu::exact_match`, `catu::regex_match` and so on), merging the
+    /// maps to require several; an empty map requires only that the header
+    /// be present and non-empty.
+    ///
+    /// Fails with `Error::InvalidHeaderClaim` for a claim the verifier
+    /// rejects, or that CTA-5007-B 4.6.13 forbids issuing:
+    ///
+    /// - no headers;
+    /// - a name that isn't an RFC 9110 token, which no request header has;
+    /// - two names equal ignoring case;
+    /// - malformed match conditions, including a regex the verifier
+    ///   refuses (non-POSIX syntax, over the size limits, text group
+    ///   values) and a hash that isn't 32 bytes.
+    pub fn create<N: Into<String>>(
+        headers: impl IntoIterator<Item = (N, BTreeMap<i32, CborValue>)>,
+    ) -> Result<CborValue, Error> {
+        let mut map = BTreeMap::new();
+        for (name, conditions) in headers {
+            let name: String = name.into();
+            let key = MapKey::Text(name.clone());
+            // An equal name would replace this one in the map unseen.
+            if map.contains_key(&key) {
+                return Err(Error::InvalidHeaderClaim(format!(
+                    "CATH claim lists header {name} more than once (names are case-insensitive)"
+                )));
+            }
+            map.insert(key, CborValue::map(conditions));
+        }
+        let claim = CborValue::Map(map);
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATH claim as [`create`] does
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        let invalid = |message: String| Err(Error::InvalidHeaderClaim(message));
+        let members = parse(value)?;
+        if members.is_empty() {
+            return invalid("CATH claim lists no headers".to_string());
+        }
+        for member in &members {
+            if !super::catr::is_token(member.name) {
+                return invalid(format!(
+                    "CATH claim key {:?} isn't a valid header name",
+                    member.name
+                ));
+            }
+            for m in &member.matches {
+                if let UriMatch::Sha256(hash) | UriMatch::Sha512_256(hash) = m {
+                    if hash.len() != 32 {
+                        return invalid(format!(
+                            "a {} match for {} must be 32 bytes, got {}",
+                            m.type_name(),
+                            member.label,
+                            hash.len()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

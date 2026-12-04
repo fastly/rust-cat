@@ -244,8 +244,8 @@ export interface MoqtClaimLabels {
 /**
  * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
  * are checked when present. A token that restricts the request (catu, catm,
- * catnip, catnetprint) is checked against what you pass: `uri`, `method`,
- * `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
+ * cath, catnip, catnetprint) is checked against what you pass: `uri`,
+ * `method`, `headers`, `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
  * rejected (`UnverifiedClaim`), since its restriction can't be judged; pass
  * every piece of request context you have, and list a claim that genuinely
  * can't apply to you in `notRelevant`. catreplay is checked when you pass
@@ -298,6 +298,19 @@ export interface VerifyOptions {
   uri?: string;
   /** HTTP method to check the catm claim against (compared exactly). */
   method?: string;
+  /**
+   * The request's headers, to check the cath claim against: a fetch
+   * `Headers` object, any iterable of `[name, value]` pairs (one per field
+   * line), or an object from names to a value or an array of values. Names
+   * compare case-insensitively. Repeated names are combined in order, joined
+   * with `", "` (`Cookie` with `"; "`). A fetch `Headers` object has already
+   * joined repeated lines with `", "`, `Cookie` included, so pass pairs when
+   * line boundaries matter. Its values are decoded as UTF-8, and a header
+   * that isn't valid UTF-8 is left out. A missing or empty header never
+   * satisfies a cath member. Passing `headers`, even empty, says the request
+   * has no others.
+   */
+  headers?: Iterable<readonly [string, string]> | Record<string, string | readonly string[]>;
   /** The client's IP address, to check the catnip claim against. */
   clientIp?: string;
   /**
@@ -313,11 +326,13 @@ export interface VerifyOptions {
    */
   allowUnencryptedPreciseCatnip?: boolean;
   /**
-   * Restrictive claims that can't apply to this recipient (catu, catm, catnip,
-   * catnetprint, by `ClaimKey`), so tokens carrying them aren't rejected for
-   * want of context. Listing one that does apply is **not CTA-5007-B
-   * conformant**. Any other claim, or one whose context you also pass, throws
-   * a `TypeError`. Under `moqt`, catm is treated as not relevant.
+   * Restrictive claims that can't apply to this recipient (catu, catm, cath,
+   * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
+   * rejected for want of context. Listing one that does apply is **not
+   * CTA-5007-B conformant**. Any other claim, or one whose context you also
+   * pass, throws a `TypeError`. Under `moqt`, catm is treated as not
+   * relevant; cath isn't (pass the headers of the request that opened a
+   * WebTransport session, or list cath over native QUIC).
    */
   notRelevant?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
@@ -372,6 +387,7 @@ export type CatErrorCode =
   | "InvalidClaimValue"
   | "InvalidRegisteredClaim"
   | "InvalidUriClaim"
+  | "InvalidHeaderClaim"
   | "InvalidMethodClaim"
   | "InvalidRenewalClaim"
   | "ReplayViolation"
@@ -998,6 +1014,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "skipCatvCheck",
             "uri",
             "method",
+            "headers",
             "tokenSeenBefore",
             "fingerprint",
             "catnetprintLabel",
@@ -1058,6 +1075,10 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(method) = fields.string("method")? {
         options = options.verify_catm(true).http_method(method);
+    }
+    let headers = fields.get("headers")?;
+    if !headers.is_undefined() {
+        options = options.request_headers(parse_request_headers(&headers, "options.headers")?);
     }
     if let Some(seen) = fields.boolean("tokenSeenBefore")? {
         options = options.verify_catreplay(true).token_seen_before(seen);
@@ -1159,6 +1180,109 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
     }
     Ok(options)
+}
+
+/// Reads request headers: any iterable of `[name, value]` pairs (a fetch
+/// `Headers` object, a `Map`, an array), each pair one field line, or else
+/// an object from names to a string or an array of strings.
+///
+/// A fetch `Headers` object holds byte strings, one character per byte, so
+/// its values are decoded as UTF-8. A header with a value that isn't valid
+/// UTF-8 is left out entirely, so a cath member for it fails closed rather
+/// than matching altered text.
+fn parse_request_headers(value: &JsValue, path: &str) -> Result<Vec<(String, String)>> {
+    let expected = || {
+        type_error(&format!(
+            "{path}: must be a Headers object, an iterable of [name, value] pairs, \
+             or an object of header names to strings"
+        ))
+    };
+    let string = |v: &JsValue, at: &str| {
+        cbor::js_string(v, at)?.ok_or_else(|| type_error(&format!("{at}: must be a string")))
+    };
+    // try_iter reads Symbol.iterator, which throws on a primitive, and a
+    // string, though iterable, isn't a list of field lines.
+    if !value.is_object() {
+        return Err(expected());
+    }
+    let mut lines = Vec::new();
+    // An iterable first, even a plain object with Symbol.iterator, whose
+    // pairs aren't in its keys.
+    if let Some(iter) = js_sys::try_iter(value)? {
+        let fetch = is_fetch_headers(value);
+        let mut undecodable: Vec<String> = Vec::new();
+        for (i, pair) in iter.enumerate() {
+            let pair = pair?;
+            let at = format!("{path}[{i}]");
+            let pair = pair
+                .dyn_ref::<Array>()
+                .filter(|p| p.length() == 2)
+                .ok_or_else(|| type_error(&format!("{at}: must be a [name, value] pair")))?;
+            let name = string(&pair.get(0), &format!("{at}[0]"))?;
+            let value = string(&pair.get(1), &format!("{at}[1]"))?;
+            if fetch {
+                match byte_string_to_utf8(&value) {
+                    Some(value) => lines.push((name, value)),
+                    None => undecodable.push(name),
+                }
+            } else {
+                lines.push((name, value));
+            }
+        }
+        lines.retain(|(name, _)| !undecodable.iter().any(|u| u.eq_ignore_ascii_case(name)));
+        return Ok(lines);
+    }
+    if !cbor::is_plain_object(value) {
+        return Err(expected());
+    }
+    let object: &js_sys::Object = value.unchecked_ref();
+    for key in js_sys::Object::keys(object).iter() {
+        let name = string(&key, &format!("{path} key"))?;
+        let at = format!("{path}[{name:?}]");
+        let entry = js_sys::Reflect::get(object, &key)?;
+        if Array::is_array(&entry) {
+            for (i, v) in Array::from(&entry).iter().enumerate() {
+                lines.push((name.clone(), string(&v, &format!("{at}[{i}]"))?));
+            }
+        } else {
+            lines.push((name, string(&entry, &at)?));
+        }
+    }
+    Ok(lines)
+}
+
+/// Whether `value` is a fetch `Headers` object, if the platform has them
+fn is_fetch_headers(value: &JsValue) -> bool {
+    let Ok(ctor) = js_sys::Reflect::get(&js_sys::global(), &"Headers".into()) else {
+        return false;
+    };
+    if !ctor.is_function() {
+        return false;
+    }
+    let Ok(prototype) = js_sys::Reflect::get(&ctor, &"prototype".into()) else {
+        return false;
+    };
+    let mut current = value.clone();
+    loop {
+        let parent: JsValue = js_sys::Object::get_prototype_of(&current).into();
+        if parent.is_null() || parent.is_undefined() {
+            return false;
+        }
+        if js_sys::Object::is(&parent, &prototype) {
+            return true;
+        }
+        current = parent;
+    }
+}
+
+/// A fetch byte string (one character per byte) decoded as UTF-8, or `None`
+/// if it isn't a byte string or the bytes aren't UTF-8
+fn byte_string_to_utf8(s: &str) -> Option<String> {
+    let bytes = s
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Reads a byte argument, which must be a `Uint8Array` (a Node.js `Buffer`

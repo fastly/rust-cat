@@ -66,6 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.7.0, including the `js` feature.
+- `cath` (request headers) is checked against the new `headers` verify
+  option: a fetch `Headers` object, `[name, value]` pairs or a record of
+  names to values. A token with `cath` is rejected (`UnverifiedClaim`)
+  without it unless `cath` is listed in `notRelevant`, and a mismatch or
+  malformed claim throws the new `InvalidHeaderClaim` code. `Headers` values
+  are decoded as UTF-8. `signToken` refuses a `cath` in `spec.claims` that the
+  crate's `cath::create` would: no headers, invalid or repeated names, or
+  invalid match conditions.
 - `signToken` checks a `catif` claim in `spec.claims` as the crate's
   `catif::create` does (a status from 100 to 599, valid header names, no
   control characters in header text or the kid, fewer than 50 array elements

@@ -58,6 +58,13 @@ const options: VerifyOptions = {
 };
 const token: Token = verifyToken(bytes, "HS256", key, options);
 verifyToken(bytes, "ES256", key); // options are optional
+// Request headers for cath: a fetch Headers object, pairs, or a record
+verifyToken(bytes, "HS256", key, { headers: new Headers({ "user-agent": "x" }) });
+verifyToken(bytes, "HS256", key, { headers: [["Accept", "a"], ["Accept", "b"]] });
+verifyToken(bytes, "HS256", key, { headers: new Map([["Accept", "a"]]) });
+verifyToken(bytes, "HS256", key, { headers: { Accept: ["a", "b"], "User-Agent": "x" } });
+// @ts-expect-error header values are strings
+verifyToken(bytes, "HS256", key, { headers: { "Content-Length": 1 } });
 const issuer: string | undefined = token.issuer;
 const aud: string | string[] | undefined = token.audience;
 const exp: number | undefined = token.expiration;
