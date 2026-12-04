@@ -1,8 +1,9 @@
 //! Tests for MoQ Transport claims (draft-ietf-moq-c4m-02)
 
 use crate::{
+    catdpop,
     claims::{Claims, RegisteredClaims},
-    constants::{cat_keys, cwt_keys, moqt_keys},
+    constants::{cat_keys, cnf_methods, cwt_keys, moqt_keys},
     header::{Algorithm, CborValue, Header, VerifyingKey},
     moqt::{
         BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation, MoqtScope,
@@ -1045,7 +1046,7 @@ fn test_moqt_catreplay_other_values_allow_reuse() {
 
 #[test]
 fn test_moqt_cnf_requires_dpop_confirmation() {
-    let cnf = map(vec![(5, CborValue::Bytes(vec![0x75; 32]))]); // ckt
+    let cnf = map(vec![(cnf_methods::CKT, CborValue::Bytes(vec![0x75; 32]))]);
     let token = signed(
         TokenBuilder::new()
             .moqt(MoqtClaim::new(vec![MoqtScope::new([Subscribe])]))
@@ -1106,12 +1107,15 @@ fn test_moqt_draft02_dpop_example_token() {
     let token = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
         .registered_claims(RegisteredClaims::new().with_expiration(1_750_000_000))
-        .custom_cbor(cwt_keys::CNF, map(vec![(5, CborValue::Bytes(ckt))]))
+        .custom_cbor(
+            cwt_keys::CNF,
+            map(vec![(cnf_methods::CKT, CborValue::Bytes(ckt))]),
+        )
         .custom_cbor(
             cat_keys::CATDPOP,
             map(vec![
-                (0, CborValue::Integer(300)),
-                (1, CborValue::Integer(1)),
+                (catdpop::WINDOW, CborValue::Integer(300)),
+                (catdpop::JTI, CborValue::Integer(1)),
             ]),
         )
         .custom_cbor(
@@ -1776,8 +1780,8 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
             decode_draft_vector(DPOP_JWK_BINDING_HEX),
             jkt.clone(),
             map(vec![
-                (0, CborValue::Integer(60)),
-                (1, CborValue::Integer(1)),
+                (catdpop::WINDOW, CborValue::Integer(60)),
+                (catdpop::JTI, CborValue::Integer(1)),
             ]),
         ),
         (
@@ -1785,15 +1789,15 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
             decode_draft_vector(DPOP_NO_JTI_HEX),
             no_jti_jkt,
             map(vec![
-                (0, CborValue::Integer(300)),
-                (1, CborValue::Integer(0)),
+                (catdpop::WINDOW, CborValue::Integer(300)),
+                (catdpop::JTI, CborValue::Integer(0)),
             ]),
         ),
         (
             "dpop_es256_real_binding",
             es256,
             jkt,
-            map(vec![(0, CborValue::Integer(120))]),
+            map(vec![(catdpop::WINDOW, CborValue::Integer(120))]),
         ),
     ];
 
@@ -1808,7 +1812,7 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
         assert_eq!(token.audiences(), aud, "{id}");
         assert_eq!(
             token.get_custom_claim(cwt_keys::CNF),
-            Some(&map(vec![(323, CborValue::Bytes(cnf_jkt))])),
+            Some(&map(vec![(cnf_methods::JKT, CborValue::Bytes(cnf_jkt))])),
             "{id}"
         );
         assert_eq!(
@@ -1872,9 +1876,10 @@ fn test_draft02_es256_vector_signature_is_reproducible() {
             )),
         )]),
     );
-    claims
-        .custom
-        .insert(cat_keys::CATDPOP, map(vec![(0, CborValue::Integer(120))]));
+    claims.custom.insert(
+        cat_keys::CATDPOP,
+        map(vec![(catdpop::WINDOW, CborValue::Integer(120))]),
+    );
 
     let unsigned = Token::new(header.clone(), claims.clone(), Vec::new());
     let mut input = Vec::new();
