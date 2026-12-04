@@ -315,6 +315,10 @@ impl Token {
     pub fn verify_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         let now = options.now.unwrap_or_else(current_timestamp);
 
+        // Report a misconfiguration whatever the token holds, rather than
+        // only for tokens that pass the checks before it.
+        options.validate()?;
+
         // Check the version first: a token from another version of the spec
         // may give the other claims different meanings.
         if !options.skip_catv_check {
@@ -359,11 +363,6 @@ impl Token {
         // audiences and one of them is listed. An empty array lists no
         // recipient and never matches. An absent aud is fine (it's optional
         // for issuers) unless an audience is expected or required.
-        if options.skip_audience_check && !options.expected_audiences.is_empty() {
-            return Err(Error::InvalidClaimValue(
-                "skip_audience_check and expected audiences can't both be set".to_string(),
-            ));
-        }
         match &self.claims.registered.aud {
             None => {
                 if !options.expected_audiences.is_empty() || options.require_aud {
@@ -1449,6 +1448,16 @@ impl Default for VerificationOptions {
 }
 
 impl VerificationOptions {
+    /// Reject options that contradict each other
+    fn validate(&self) -> Result<(), Error> {
+        if self.skip_audience_check && !self.expected_audiences.is_empty() {
+            return Err(Error::InvalidOptions(
+                "skip_audience_check and expected audiences can't both be set".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
@@ -1567,7 +1576,7 @@ impl VerificationOptions {
     /// The `aud` value is still validated when the token is decoded, and
     /// [`VerificationOptions::require_aud`] still requires it to be present.
     /// Setting this together with an expected audience is rejected as
-    /// contradictory.
+    /// contradictory, with `Error::InvalidOptions`.
     pub fn skip_audience_check(mut self, skip: bool) -> Self {
         self.skip_audience_check = skip;
         self
