@@ -81,6 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has a member that isn't text, or has more than the new `MAX_CATM_METHODS`
   (64) members is rejected with `Error::InvalidMethodClaim`; before,
   non-text members were skipped.
+- `verify_claims` checks a `catdpop` claim whenever it's present, as
+  CTA-5007-B 4.8.2 requires of every recipient. A claim that isn't a map, a
+  `crit` that isn't an array of integers or lists -1, 0 or 1, a `crit`
+  listing any setting this crate doesn't understand (anything but `window`
+  and `jti`), or a `window` or `jti` that isn't an unsigned integer is
+  rejected with `Error::InvalidClaimValue`. Before, `catdpop` was never
+  checked, so a critical setting the recipient didn't understand was
+  silently ignored. `window` and `jti` values are never a reason to reject.
 
 #### Migrating from 0.5
 
@@ -117,6 +125,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A verifier using `verify_catm` must pass the request method exactly as
   received: `GET` and `get` are different methods. Issuers should list
   methods in the case clients send them (standard methods are uppercase).
+- Issuers must not mark private DPoP settings critical in `catdpop`
+  (`crit`), since this crate rejects any critical setting other than the
+  ones it understands. Non-critical private settings are ignored.
 
 ### Added
 
@@ -165,6 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   omits them.
 - `cat_keys::GEOHASH` (282), the CTA-5009 geohash claim that CTA-5007-B
   4.6.16 uses.
+- `Token::dpop_settings` and `catdpop::parse`, which return a checked
+  `catdpop` claim's `window` and `jti` mode (`catdpop::DpopSettings`,
+  `catdpop::JtiMode`) for the caller that verifies the DPoP proof, and the
+  setting keys `catdpop::CRIT`, `WINDOW` and `JTI`.
 
 ### Fixed
 
