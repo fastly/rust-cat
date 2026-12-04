@@ -263,6 +263,46 @@ token.verify_claims(&options).expect("Failed to verify claims");
 token.verify_claims(&cat_options).expect("Failed to verify CAT-specific claims");
 ```
 
+#### Restrictive claims
+
+A token's `catu`, `catm`, `catnip` and `catnetprint` claims restrict the request
+it can be used for, and this library can't see the request. So `verify_claims`
+checks each one against the context you pass, and rejects a token carrying one
+whose context you didn't pass (`UnverifiedClaim`): CTA-5007-B §4.3.1.2 accepts a
+claim only if what it asserts is "true or not relevant to the recipient".
+
+| Claim | Context to pass |
+|---|---|
+| `catu` | `uri` |
+| `catm` | `http_method` |
+| `catnip` | `client_ip` and/or `client_asn` |
+| `catnetprint` | `fingerprint_type` and `fingerprint_value` |
+
+Passing the context runs the check; the `verify_catu`-style flags are no longer
+needed (they still work, and still require their context). Pass every piece of
+request context you have. A claim that genuinely can't apply to this recipient
+can be declared with `not_relevant`, by claim key:
+
+```rust
+let options = VerificationOptions::new()
+    .uri("https://cdn.example.com/video.m3u8")
+    .http_method("GET")
+    .not_relevant([cat_keys::CATNIP]); // this recipient never sees client IPs
+```
+
+Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
+those four claims can be listed, and not while their context is also passed
+(`InvalidOptions`). Under `verify_moqt`, `catm` is treated as not relevant,
+since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
+WebTransport, the session URL).
+
+`catreplay` is checked when you pass `token_seen_before` (CTA-5007-B makes
+rejecting a replay a MAY), except under MoQ (see below). Claims this library
+doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
+recipient doesn't understand: `catpor`, `catalpn`, `cath`, `catgeoiso3166`,
+`catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
+`catr` (which a renewal service, not a verifier, acts on).
+
 #### Audience
 
 CTA-5007-B §4.6.2 requires every recipient to check `aud`: a token that has an

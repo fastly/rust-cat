@@ -127,7 +127,12 @@
 //!     .verify_catm(true)
 //!     .http_method("GET")
 //!     .verify_catreplay(true)
-//!     .token_seen_before(false);
+//!     .token_seen_before(false)
+//!     // The token restricts the client's network fingerprint too. Pass
+//!     // every piece of request context: a restrictive claim the verifier
+//!     // can't check is rejected.
+//!     .fingerprint_type(FingerprintType::JA4)
+//!     .fingerprint_value("t13d1516h2_8daaf6152771_b186095e22b6");
 //!
 //! decoded_token.verify_claims(&options).expect("Failed to verify all claims");
 //! ```
@@ -199,3 +204,5 @@ mod tests_hmac_context;
 mod tests_kid;
 #[cfg(test)]
 mod tests_moqt;
+#[cfg(test)]
+mod tests_restrictive;

@@ -325,6 +325,7 @@ impl Token {
 
     /// Verify the token claims
     pub fn verify_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::constants::cat_keys;
         let now = options.now.unwrap_or_else(current_timestamp);
 
         // Report a misconfiguration whatever the token holds, rather than
@@ -419,25 +420,35 @@ impl Token {
         // when it lists a critical setting they don't understand.
         self.dpop_settings()?;
 
-        // Check CAT-specific claims
-        if options.verify_catu {
-            self.verify_catu_claim(options)?;
-        }
-
-        if options.verify_catm {
-            self.verify_catm_claim(options)?;
-        }
-
-        if options.verify_catnip {
-            self.verify_catnip_claim(options)?;
+        // Restrictive CAT claims. CTA-5007-B 4.3.1.2 makes a claim acceptable
+        // only if what it asserts is "true or not relevant to the recipient",
+        // so one the recipient gave no context for can't be accepted. Each
+        // is checked when its context is given (or its verify_* flag set);
+        // otherwise a token carrying it fails closed, unless the caller
+        // lists it in not_relevant.
+        let restrictive = options.restrictive_claims();
+        for claim in &restrictive {
+            if claim.checked {
+                match claim.key {
+                    cat_keys::CATU => self.verify_catu_claim(options)?,
+                    cat_keys::CATM => self.verify_catm_claim(options)?,
+                    cat_keys::CATNIP => self.verify_catnip_claim(options)?,
+                    _ => self.verify_catnetprint_claim(options)?,
+                }
+            } else if self.claims.custom.contains_key(&claim.label)
+                && !claim.exempt
+                && !options.not_relevant.contains(&claim.key)
+            {
+                return Err(Error::UnverifiedClaim(format!(
+                    "{}: the token restricts {}, but no {} was given; pass it, or list \
+                     the claim in not_relevant if it can't apply to this recipient",
+                    claim.name, claim.restricts, claim.context
+                )));
+            }
         }
 
         if options.verify_catreplay {
             self.verify_catreplay_claim(options)?;
-        }
-
-        if options.verify_catnetprint {
-            self.verify_catnetprint_claim(options)?;
         }
 
         if options.verify_moqt {
@@ -1509,6 +1520,9 @@ pub struct VerificationOptions {
     /// Don't check the `catv` claim. **Not CTA-5007-B conformant**: see
     /// [`VerificationOptions::skip_catv_check`].
     pub skip_catv_check: bool,
+    /// Restrictive claims that can't apply to this recipient: see
+    /// [`VerificationOptions::not_relevant`]
+    pub not_relevant: Vec<i32>,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// Verify the CATNIP claim against `client_ip` and `client_asn`
@@ -1603,7 +1617,70 @@ impl VerificationOptions {
                 "skip_audience_check and expected audiences can't both be set".to_string(),
             ));
         }
+        let restrictive = self.restrictive_claims();
+        for key in &self.not_relevant {
+            let Some(claim) = restrictive.iter().find(|c| c.key == *key) else {
+                return Err(Error::InvalidOptions(format!(
+                    "not_relevant can list only catu, catm, catnip and catnetprint, not claim \
+                     {key} (aud, catv and cnf have their own options)"
+                )));
+            };
+            if claim.checked {
+                return Err(Error::InvalidOptions(format!(
+                    "not_relevant lists {}, but its {} was given",
+                    claim.name, claim.context
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// The restrictive CAT claims, and whether each will be checked
+    fn restrictive_claims(&self) -> [RestrictiveClaim; 4] {
+        use crate::constants::cat_keys;
+        [
+            RestrictiveClaim {
+                key: cat_keys::CATU,
+                label: cat_keys::CATU,
+                name: "catu",
+                restricts: "the request URI",
+                context: "uri",
+                checked: self.verify_catu || self.uri.is_some(),
+                exempt: false,
+            },
+            RestrictiveClaim {
+                key: cat_keys::CATM,
+                label: cat_keys::CATM,
+                name: "catm",
+                restricts: "the HTTP method",
+                context: "http_method",
+                checked: self.verify_catm || self.http_method.is_some(),
+                // A MoQ action has no HTTP method (WebTransport's is always
+                // CONNECT), so catm doesn't apply to it.
+                exempt: self.verify_moqt,
+            },
+            RestrictiveClaim {
+                key: cat_keys::CATNIP,
+                label: cat_keys::CATNIP,
+                name: "catnip",
+                restricts: "the client's network",
+                context: "client_ip or client_asn",
+                checked: self.verify_catnip
+                    || self.client_ip.is_some()
+                    || self.client_asn.is_some(),
+                exempt: false,
+            },
+            RestrictiveClaim {
+                key: cat_keys::CATNETPRINT,
+                label: self.catnetprint_label,
+                name: "catnetprint",
+                restricts: "the client's network fingerprint",
+                context: "fingerprint_type and fingerprint_value",
+                checked: self.verify_catnetprint
+                    || (self.fingerprint_type.is_some() && self.fingerprint_value.is_some()),
+                exempt: false,
+            },
+        ]
     }
 
     /// Create new default verification options: `exp` and `nbf` are checked
@@ -1621,6 +1698,7 @@ impl VerificationOptions {
             require_aud: false,
             skip_audience_check: false,
             skip_catv_check: false,
+            not_relevant: Vec::new(),
             verify_catu: false,
             verify_catnip: false,
             client_ip: None,
@@ -1751,6 +1829,31 @@ impl VerificationOptions {
     /// otherwise follow version 1.
     pub fn skip_catv_check(mut self, skip: bool) -> Self {
         self.skip_catv_check = skip;
+        self
+    }
+
+    /// Declare restrictive claims that can't apply to this recipient, by
+    /// claim key, so tokens carrying them aren't rejected for want of
+    /// context.
+    ///
+    /// By default, a token with a `catu`, `catm`, `catnip` or `catnetprint`
+    /// claim fails `verify_claims` with `Error::UnverifiedClaim` unless the
+    /// context to check it is given (`uri`, `http_method`, `client_ip` or
+    /// `client_asn`, `fingerprint_type` and `fingerprint_value`).
+    /// CTA-5007-B 4.3.1.2 accepts a claim only if what it asserts is "true or
+    /// not relevant to the recipient", and this crate can't see the request.
+    /// List a claim here only where it genuinely can't apply, such as `catu`
+    /// at a recipient that has no request URI. Listing one that does apply is
+    /// not CTA-5007-B conformant: it accepts tokens the issuer restricted.
+    ///
+    /// Under [`VerificationOptions::verify_moqt`], `catm` is treated as not
+    /// relevant without being listed, since a MoQ action has no HTTP method.
+    ///
+    /// Only those four claims can be listed (`aud`, `catv` and `cnf` have
+    /// their own options), and a claim can't be listed while its context is
+    /// given: either is rejected with `Error::InvalidOptions`.
+    pub fn not_relevant(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
+        self.not_relevant.extend(claim_keys);
         self
     }
 
@@ -1947,6 +2050,21 @@ impl VerificationOptions {
         self.dpop_verified = false;
         self
     }
+}
+
+/// A restrictive CAT claim, for the fail-closed check in `verify_claims`
+struct RestrictiveClaim {
+    /// The claim key that `not_relevant` names it by
+    key: i32,
+    /// The label it's read under (catnetprint's can be overridden)
+    label: i32,
+    name: &'static str,
+    restricts: &'static str,
+    context: &'static str,
+    /// Its context was given, or its verify_* flag set
+    checked: bool,
+    /// It doesn't apply in this verification (catm under MoQ)
+    exempt: bool,
 }
 
 /// Builder for creating tokens

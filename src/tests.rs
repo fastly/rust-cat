@@ -662,12 +662,20 @@ fn test_mac0_token_verification_with_original_bytes() {
         "Token verification should fail with wrong key"
     );
 
-    // Verify claims (without expiration check as token might be expired)
+    // Verify claims (without expiration check as token might be expired).
+    // The token restricts the URI (catu), so without the request URI the
+    // claim can't be judged and the token is rejected.
     let options = VerificationOptions::new()
         .verify_exp(false)
         .verify_nbf(false);
+    assert!(matches!(
+        token.verify_claims(&options),
+        Err(crate::Error::UnverifiedClaim(_))
+    ));
     assert!(
-        token.verify_claims(&options).is_ok(),
+        token
+            .verify_claims(&options.not_relevant([cat_keys::CATU]))
+            .is_ok(),
         "Claims verification should succeed"
     );
 
