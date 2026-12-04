@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidNetworkClaim`. `ClaimKey.Geohash` (282). Contradictory verify
   options (`skipAudienceCheck` with `audience`, `notRelevant` with that
   claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
+  So does a `moqtLabels`, when signing or verifying, whose `moqt` and `reval`
+  are the same label (an omitted one counts as its default).
   Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
   `Buffer` is one); anything else throws a `TypeError`, rather than being
   copied as zero bytes. A string with a lone surrogate, which has no UTF-8
@@ -64,3 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.7.0, including the `js` feature.
+- Name lookups: `claimName(label)` and `claimLabel(name)` for every
+  `ClaimKey` (`claimName(ClaimKey.MoqtReval)` is `"moqt-reval"`),
+  `headerParamName` / `headerParamLabel` for the COSE header parameters
+  (`alg`, `crit`, `kid`), and `replayValueName` / `replayValueFromName` for
+  `catreplay` values (`permitted`, `prohibited`, `reuse_detection`). Each
+  returns `undefined` for a code or name it doesn't know; names are matched
+  exactly, case-sensitively.

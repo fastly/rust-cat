@@ -17,7 +17,7 @@ mod moqt;
 
 use common_access_token as cat;
 use common_access_token::{
-    cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    cwt_keys, Algorithm, Audience, CborValue, KeyId, MapKey, RegisteredClaims, TokenBuilder,
     VerificationOptions, VerifyingKey,
 };
 use js_sys::{Array, Map, Uint8Array};
@@ -206,6 +206,8 @@ export interface MoqtRequest {
 /**
  * Claim labels for `moqt` and `moqt-reval`. IANA hasn't assigned them; the
  * defaults (`ClaimKey.Moqt`, `ClaimKey.MoqtReval`) are the draft's placeholders.
+ * The two must differ (an omitted one counts as its default), and neither can
+ * be a registered claim (1-7); otherwise a `TypeError` is thrown.
  */
 export interface MoqtClaimLabels {
   moqt?: number;
@@ -448,7 +450,7 @@ pub fn sign_token(
                      exp, nbf, iat or cti field"
                 )));
             }
-            custom_labels.push(label.clone());
+            custom_labels.push((label.clone(), "claims"));
             builder = builder.custom_cbor(label, value);
         }
     }
@@ -456,13 +458,13 @@ pub fn sign_token(
     let catu = spec.get("catu")?;
     if !catu.is_undefined() {
         let label = cat::cat_keys::CATU;
-        if custom_labels.contains(&label.into()) {
+        if custom_labels.iter().any(|(l, _)| *l == MapKey::from(label)) {
             return Err(type_error(&format!(
                 "spec.catu: label {label} is also set in spec.claims"
             )));
         }
         let claim = catu::parse_claim(&catu, "spec.catu")?;
-        custom_labels.push(label.into());
+        custom_labels.push((label.into(), "catu"));
         builder = builder.catu(claim);
     }
 
@@ -482,12 +484,17 @@ pub fn sign_token(
         moqt_claims.push(("moqtReval", labels.reval, secs));
     }
     for (field, label, value) in moqt_claims {
-        if custom_labels.contains(&label.into()) {
+        // parse_labels keeps moqt and moqtReval apart, but name whichever
+        // field the label came from so the message can't blame the wrong one.
+        if let Some((_, source)) = custom_labels
+            .iter()
+            .find(|(l, _)| *l == MapKey::from(label))
+        {
             return Err(type_error(&format!(
-                "spec.{field}: label {label} is also set in spec.claims"
+                "spec.{field}: label {label} is also set in spec.{source}"
             )));
         }
-        custom_labels.push(label.into());
+        custom_labels.push((label.into(), field));
         builder = builder.custom_cbor(label, value);
     }
 

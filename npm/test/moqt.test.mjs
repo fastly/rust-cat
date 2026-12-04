@@ -381,6 +381,10 @@ test("malformed MoQ input is rejected", () => {
     () => sign({ moqt: [{ actions: [1] }], claims: { [ClaimKey.Moqt]: 1 } }),
     /also set in spec.claims/,
   );
+  assert.throws(
+    () => sign({ moqtReval: 5, claims: { [ClaimKey.MoqtReval]: 1 } }),
+    new RegExp(`^TypeError: spec.moqtReval: label ${ClaimKey.MoqtReval} is also set in spec.claims$`),
+  );
 
   const token = sign({ moqt: [{ actions: [1] }] });
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqt: { action: 99 } }), /unknown MoQ action 99/);
@@ -397,6 +401,31 @@ test("malformed MoQ input is rejected", () => {
   assert.throws(
     () => verifyToken(token, "HS256", KEY, { moqt: { action: MoqtAction.Setup }, moqtLabels: { reval: 7 } }),
     /registered claim/,
+  );
+  // moqt and moqt-reval need different labels; an omitted one counts as its default.
+  assert.throws(
+    () => sign({ moqt: [{ actions: [1] }], moqtReval: 5, moqtLabels: { moqt: 327, reval: 327 } }),
+    (e) =>
+      e instanceof TypeError &&
+      e.message === "spec.moqtLabels: moqt and reval must be different labels (both 327)",
+  );
+  assert.throws(
+    () => sign({ moqt: [{ actions: [1] }], moqtLabels: { moqt: ClaimKey.MoqtReval } }),
+    (e) =>
+      e instanceof TypeError &&
+      e.message ===
+        `spec.moqtLabels: moqt and reval must be different labels (both ${ClaimKey.MoqtReval}; ` +
+          `omitted reval defaults to ${ClaimKey.MoqtReval})`,
+  );
+  assert.throws(
+    () =>
+      verifyToken(token, "HS256", KEY, {
+        moqt: { action: MoqtAction.Setup },
+        moqtLabels: { moqt: 327, reval: 327 },
+      }),
+    (e) =>
+      e instanceof TypeError &&
+      e.message === "options.moqtLabels: moqt and reval must be different labels (both 327)",
   );
   // A malformed claim throws when read.
   throwsCat(() => decodeToken(sign({ claims: { [ClaimKey.Moqt]: "nope" } })).moqtClaim(), "InvalidMoqtClaim");

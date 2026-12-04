@@ -78,6 +78,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserved values 24-31 are still rejected. `Simple(20)` to `Simple(23)`
   encode as `false`, `true`, `null` and `undefined`.
 - `MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE` and `MAX_CATU_REGEX_NEST`.
+- Names for codes: `cwt_keys`, `cat_keys`, `moqt_keys`, `cose_labels` and
+  `replay_values` each have `name(code)` and `from_name(name)`
+  (`cat_keys::name(312)` is `Some("catu")`), and the crate-level
+  `claim_name(label)` and `claim_label(name)` cover every claim key in
+  `cwt_keys`, `cat_keys` and `moqt_keys`. Names are the spec spellings
+  (`moqt-reval`; `reuse_detection` for catreplay 2, as the `catreplay`
+  builder spells it), and `from_name` is exact and case-sensitive. The names
+  of `catnetprint`, `moqt` and `moqt-reval` describe their provisional
+  default keys, not a label a verifier overrides. `MoqtAction::from_name`
+  reads the draft's names (`"SUBSCRIBE_NAMESPACE"`), as `Display` writes
+  them.
 - A typed `catu` (URI) claim, `CatuClaim`, with `UriComponent` (`code`,
   `from_code`, `as_str`, `FromStr`, `Display`) and `UriMatch` (`Exact`,
   `Prefix`, `Suffix`, `Contains`, `Regex`, `Sha256`, `Sha512_256`, with
@@ -93,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `VerificationOptions` with `verify_moqt` on and `moqt_claim_labels` whose
+  `moqt` and `reval` labels are equal are rejected as contradictory
+  (`Error::InvalidOptions`). Before, `moqt-reval` was read from the `moqt`
+  claim: verification of any token with a `moqt` claim failed with a
+  misleading `InvalidMoqtClaim`.
 - Signing or encoding a token whose claim or header values nest deeper than
   the decoder accepts (`MAX_NESTING_DEPTH`, counted the same way) fails with
   `Error::InvalidFormat`. Before, such a token signed but could never be

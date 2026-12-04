@@ -1490,7 +1490,8 @@ pub struct VerificationOptions {
     pub moqt_request: Option<MoqtRequest>,
     /// This recipient's ability to honor the moqt-reval claim
     pub moqt_revalidation: MoqtRevalidation,
-    /// Labels under which the moqt and moqt-reval claims are read
+    /// Labels under which the moqt and moqt-reval claims are read; they must
+    /// differ when `verify_moqt` is set
     pub moqt_claim_labels: MoqtClaimLabels,
     /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
     #[deprecated(
@@ -1519,6 +1520,14 @@ impl VerificationOptions {
             return Err(Error::InvalidOptions(
                 "require_exp needs verify_exp, which checks exp".to_string(),
             ));
+        }
+        // The labels are read only under verify_moqt. At one label, moqt-reval
+        // would be read from the moqt claim and fail as malformed.
+        if self.verify_moqt && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval {
+            return Err(Error::InvalidOptions(format!(
+                "moqt_claim_labels: moqt and reval must be different labels (both {})",
+                self.moqt_claim_labels.moqt
+            )));
         }
         if self.skip_audience_check && !self.expected_audiences.is_empty() {
             return Err(Error::InvalidOptions(
@@ -1550,7 +1559,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATU,
                 label: cat_keys::CATU,
-                name: "catu",
+                name: const { claim_name(cat_keys::CATU) },
                 restricts: "the request URI",
                 context: "uri",
                 checked: self.verify_catu || self.uri.is_some(),
@@ -1559,7 +1568,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATM,
                 label: cat_keys::CATM,
-                name: "catm",
+                name: const { claim_name(cat_keys::CATM) },
                 restricts: "the HTTP method",
                 context: "http_method",
                 checked: self.verify_catm || self.http_method.is_some(),
@@ -1570,7 +1579,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATNIP,
                 label: cat_keys::CATNIP,
-                name: "catnip",
+                name: const { claim_name(cat_keys::CATNIP) },
                 restricts: "the client's network",
                 context: "client_ip or client_asn",
                 checked: self.verify_catnip
@@ -1581,7 +1590,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATNETPRINT,
                 label: self.catnetprint_label,
-                name: "catnetprint",
+                name: const { claim_name(cat_keys::CATNETPRINT) },
                 restricts: "the client's network fingerprint",
                 context: "fingerprint_type and fingerprint_value",
                 checked: self.verify_catnetprint
@@ -1927,7 +1936,8 @@ impl VerificationOptions {
     /// Set the labels under which the moqt and moqt-reval claims are read
     ///
     /// Defaults to the provisional labels -65537 and -65538 (see
-    /// [`MoqtClaimLabels`]).
+    /// [`MoqtClaimLabels`]). The two must differ: with `verify_moqt` on,
+    /// verification fails with [`Error::InvalidOptions`] if they're equal.
     pub fn moqt_claim_labels(mut self, labels: MoqtClaimLabels) -> Self {
         self.moqt_claim_labels = labels;
         self
@@ -1975,6 +1985,17 @@ impl VerificationOptions {
         self.moqt_dpop_verified = verified;
         self.dpop_verified = false;
         self
+    }
+}
+
+/// The name of a [`cat_keys`] constant. Called in const blocks, so a key
+/// without a name fails the build rather than panicking.
+///
+/// [`cat_keys`]: crate::cat_keys
+const fn claim_name(key: i32) -> &'static str {
+    match crate::cat_keys::name(key) {
+        Some(name) => name,
+        None => panic!("a cat_keys constant has no name"),
     }
 }
 
