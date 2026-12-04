@@ -1585,7 +1585,9 @@ pub struct VerificationOptions {
     /// Verify MoQ Transport claims (moqt, moqt-reval) against `moqt_request`
     ///
     /// Tokens without a moqt claim are denied. Tokens with a `cnf` claim are
-    /// denied unless `moqt_dpop_verified` is set. Tokens with `catreplay` 1
+    /// denied unless `dpop_verified` is set, with `Error::MoqtDpopRequired`
+    /// (as for every token: see [`VerificationOptions::dpop_verified`]).
+    /// Tokens with `catreplay` 1
     /// but no `cti` or no `exp` are rejected, as are such tokens when
     /// `verify_catreplay` isn't set to state whether they were seen on
     /// another connection.
