@@ -15,10 +15,11 @@
 //! - **CATDPOP** (Common Access Token DPoP Settings) - DPoP configuration
 //! - **CATNETPRINT** (Common Access Token Network Fingerprint) - network fingerprint restrictions
 //!
-//! The other CAT claims (catpor, catalpn, cath, catgeocoord, catgeoalt,
-//! cattpk, catif and catifdata) have claim keys in [`keys`] and
-//! [`crate::cat_keys`], but no builder: build their values by hand with
-//! `custom_cbor`, following CTA-5007-B.
+//! The other CAT claims have claim keys in [`keys`] and [`crate::cat_keys`],
+//! but no builder. catpor, catalpn, catgeocoord, catgeoalt, cattpk and
+//! catifdata can be built by hand with `custom_cbor`, following CTA-5007-B.
+//! cath and catif can't be yet: they need text map keys (and catif array
+//! map keys), which [`CborValue`] doesn't support.
 //!
 //! ## CATU Claim (URI Validation)
 //!

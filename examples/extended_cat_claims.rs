@@ -6,8 +6,9 @@
 //! - CATV (Version)
 //!
 //! Some CAT claims have no builder in this crate, because the earlier
-//! builders produced values of the wrong shape. Build them by hand with
-//! `custom_cbor`, following the CTA-5007-B section listed at the end.
+//! builders produced values of the wrong shape. Most can be built by hand
+//! with `custom_cbor`, following the CTA-5007-B section listed at the end;
+//! cath and catif need text map keys, which aren't supported yet.
 
 use common_access_token::{
     cat_keys, catgeoiso3166, catnip, catv, current_timestamp, Algorithm, KeyId, RegisteredClaims,
@@ -101,15 +102,14 @@ fn main() {
     for (claim, section) in [
         ("catpor", "4.6.7"),
         ("catalpn", "4.6.12"),
-        ("cath", "4.6.13"),
         ("catgeocoord", "4.6.15"),
         ("catgeoalt", "4.6.17"),
         ("cattpk", "4.6.18"),
-        ("catif", "4.9.1"),
         ("catifdata", "4.7.3"),
     ] {
         println!("  {claim}: see CTA-5007-B {section}");
     }
+    println!("  cath (4.6.13) and catif (4.9.1): need text map keys, not yet supported");
 
     println!("\n=== All Extended CAT Claims Examples Completed Successfully ===");
 }

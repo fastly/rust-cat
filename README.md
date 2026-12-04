@@ -330,7 +330,7 @@ The Common Access Token (CAT) specification defines several CAT-specific claims 
 - CATDPOP (Common Access Token DPoP Settings) - DPoP configuration (`catdpop::create`)
 - CATNETPRINT - network fingerprint restrictions (not part of CTA-5007-B; see below)
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Build them by hand with `custom_cbor`, following CTA-5007-B:
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Most can be built by hand with `custom_cbor`, following CTA-5007-B; CATH and CATIF can't be yet, since they need text map keys (and CATIF array map keys), which `CborValue` doesn't support:
 
 | Claim | Key | CTA-5007-B |
 |---|---|---|
@@ -341,7 +341,7 @@ The other CAT claims have claim keys in `cat_keys` but no builder, because the e
 | CATGEOALT (altitude) | 318 | §4.6.17 |
 | CATTPK (TLS public key) | 319 | §4.6.18 |
 | CATIFDATA (if data) | 320 | §4.7.3 |
-| CATIF (if) | 322 | §4.9.1 |
+| CATIF (if) | 322 | §4.9.1 (needs text and array map keys, not yet supported) |
 
 ### CATU (Common Access Token URI)
 

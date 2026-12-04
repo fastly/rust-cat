@@ -48,10 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other value (text `"1"`, a float, a negative number, a tagged value) with
   `Error::InvalidClaimValue`. A token without `catv` is version 1, and is
   accepted as before.
-- **Breaking:** builders that produced claim values of the wrong shape are
-  removed, since every token they built was non-conformant. The claim keys
-  stay in `cat_keys`, so the claims can still be built by hand with
-  `custom_cbor`, following CTA-5007-B:
+- **Breaking:** builders that produced claim values of the wrong shape or
+  meaning are removed. The claim keys stay in `cat_keys`, so most of these
+  claims can still be built by hand with `custom_cbor`, following
+  CTA-5007-B. `cath` and `catif` can't be yet: they need text map keys (and
+  `catif` array map keys), which `CborValue` doesn't support.
   - `catpor::*` wrote an integer; the claim is `[probability, id, ?exp]`
     (4.6.7).
   - `catalpn::*` wrote text strings; the claim is an array of byte strings
@@ -68,8 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     are text-keyed (4.9.1).
   - `catdpop::required` set the `window` setting to 1 second; CTA-5007-B
     4.8.2 has no "required" setting. `catdpop::create` remains.
-  - `catv::with_version`: recipients reject any version but 1. Use
-    `catv::create()`, or leave `catv` out.
+  - `catv::with_version`: recipients reject any version but 1, so the only
+    useful value was 1. Use `catv::create()`, or leave `catv` out.
 
   Correct builders for these claims may return in a 0.6.x release, which
   would be non-breaking. `catu`, `catm`, `catreplay`, `catr`, `catv::create`,
@@ -115,12 +116,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
-- Code using a removed builder (`catpor`, `catalpn`, `cath`, `catgeocoord`,
-  `catgeoalt`, `cattpk`, `catif`, `catifdata`, `catdpop::required`,
-  `catv::with_version`) must build the claim with
-  `custom_cbor(cat_keys::..., value)` in the shape the CTA-5007-B section
-  above defines. Tokens those builders made are rejected or misread by
-  conformant recipients, so reissue them.
+- Code using a removed builder must change:
+  - `catv::with_version(1)` becomes `catv::create()`, or omit `catv`. Tokens
+    it made with version 1 are valid; any other version was always rejected.
+  - `catpor`, `catalpn`, `catgeocoord`, `catgeoalt`, `cattpk` and `catifdata`:
+    build the claim with `custom_cbor(cat_keys::..., value)` in the shape the
+    CTA-5007-B section above defines. Tokens these builders made carry values
+    conformant recipients reject or misread, so reissue them.
+  - `catdpop::required`: its tokens set a 1-second DPoP proof window. Build
+    the settings you mean with `catdpop::create`.
+  - `cath` and `catif` can't be built until text map keys are supported.
 
 ### Added
 
