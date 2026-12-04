@@ -102,6 +102,8 @@ export interface TokenSpec {
    * reject isn't signed (a `CatError`): catreplay must be 0, 1 or 2
    * (`InvalidClaimValue`); catm one to 64 text methods (`InvalidMethodClaim`);
    * catr a renewal map CTA-5007-B 4.9.2 allows (`InvalidRenewalClaim`);
+   * catif well-formed actions with a status from 100 to 599, valid header
+   * names and values, and fewer than 50 header parts (`InvalidClaimValue`);
    * catdpop must list no critical setting and have unsigned `window` and `jti`
    * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
    * prefixes up to /56 or positive ASNs, not full addresses

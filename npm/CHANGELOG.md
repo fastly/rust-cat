@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.7.0, including the `js` feature.
+- `signToken` checks a `catif` claim in `spec.claims` as the crate's
+  `catif::create` does (a status from 100 to 599, valid header names, no
+  control characters in header text, fewer than 50 header parts, nulls only
+  for `iss` and `iat`), and throws `InvalidClaimValue` otherwise.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

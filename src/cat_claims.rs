@@ -14,12 +14,13 @@
 //! - **CATGEOISO3166** - geographic country/region restrictions
 //! - **CATDPOP** (Common Access Token DPoP Settings) - DPoP configuration
 //! - **CATNETPRINT** (Common Access Token Network Fingerprint) - network fingerprint restrictions
+//! - **CATIF** (Common Access Token If) - how to respond to a request whose
+//!   token is unacceptable
 //!
 //! The other CAT claims have claim keys in [`keys`] and [`crate::cat_keys`],
-//! but no builder. catpor, catalpn, catgeocoord, catgeoalt, cattpk and
-//! catifdata can be built by hand with `custom_cbor`, following CTA-5007-B.
-//! cath and catif can't be yet: they need text map keys (and catif array
-//! map keys), which [`CborValue`] doesn't support.
+//! but no builder. catpor, catalpn, cath, catgeocoord, catgeoalt, cattpk and
+//! catifdata can be built by hand with `custom_cbor` and [`CborValue::map`],
+//! following CTA-5007-B.
 //!
 //! ## CATU Claim (URI Validation)
 //!
@@ -429,7 +430,7 @@ pub mod catr {
     }
 
     /// An RFC 9110 token (also RFC 6265's cookie-name)
-    fn is_token(s: &str) -> bool {
+    pub(super) fn is_token(s: &str) -> bool {
         !s.is_empty()
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
@@ -1451,5 +1452,365 @@ pub mod catdpop {
             _ => JtiMode::Ignore,
         };
         Ok(DpopSettings { window, jti })
+    }
+}
+
+/// Helpers for creating CATIF (Common Access Token If) claims
+///
+/// A `catif` claim (CTA-5007-B 4.9.1) tells a recipient how to respond when
+/// it rejects a request because of the token: for each claim, or set of
+/// claims, whose failure can cause the rejection, a status code, response
+/// headers, and optionally the ID of a key to sign tokens embedded in those
+/// headers with.
+///
+/// # Example
+///
+/// CTA-5007-B 4.9.1.2's example: when `exp` has passed, redirect to an
+/// authentication service, with a new token for it in the URL. The recipient
+/// fills in `iss` and `iat` and signs the embedded token with key `abc123`.
+///
+/// ```
+/// use common_access_token::{cat_keys, catif, cwt_keys, CborValue, TokenBuilder};
+///
+/// let renewal_token = catif::Part::token([
+///     (cwt_keys::ISS, CborValue::Null), // the recipient's own issuer name
+///     (cwt_keys::IAT, CborValue::Null), // the time it signs the token
+///     (cat_keys::CATIFDATA, CborValue::Array(vec![CborValue::Integer(1)])),
+/// ]);
+/// let claim = catif::create([(
+///     cwt_keys::EXP,
+///     catif::Action::new(307)
+///         .header(
+///             "Location",
+///             vec![catif::Part::text("https://auth.example.net/?CAT="), renewal_token],
+///         )
+///         .kid("abc123"),
+/// )])
+/// .unwrap();
+///
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATIF, claim);
+/// ```
+pub mod catif {
+    use super::*;
+    use crate::constants::cwt_keys;
+    use crate::error::Error;
+
+    /// The integer that a recipient replaces with the requested URI,
+    /// base64url-encoded without padding
+    pub const URI: i64 = 0;
+    /// The integer that a recipient replaces with the requested URI with this
+    /// token removed (as for `catu`), base64url-encoded without padding
+    pub const URI_WITHOUT_TOKEN: i64 = 1;
+    /// The integer that a recipient replaces with the labels of the rejected
+    /// claims, as a CBOR array, base64url-encoded without padding. Clients
+    /// see this, so it can disclose why the token was rejected.
+    pub const REJECTED_LABELS: i64 = 2;
+
+    /// The most array elements a claim action's headers can hold, added
+    /// together across all its header values
+    ///
+    /// CTA-5007-B 4.9.1 requires recipients to process actions with "fewer
+    /// than 50 elements in all Arrays within the header map, added together",
+    /// so an issuer that stays within this is processed by every recipient.
+    pub const MAX_HEADER_VALUE_ELEMENTS: usize = 49;
+
+    /// One element of a header value built from parts
+    #[derive(Debug, Clone, PartialEq)]
+    #[non_exhaustive]
+    pub enum Part {
+        /// Text, used as it is
+        Text(String),
+        /// An integer the recipient replaces: [`URI`], [`URI_WITHOUT_TOKEN`],
+        /// [`REJECTED_LABELS`], or a negative integer for private use. The
+        /// recipient replaces integers it doesn't know with nothing.
+        Replace(i64),
+        /// A claim set the recipient turns into a signed token, encoded in
+        /// base64url. A null `iss` or `iat` is replaced with the recipient's
+        /// issuer name or the time it signs the token. The recipient uses an
+        /// empty string instead if it can't or won't sign.
+        Token(BTreeMap<MapKey, CborValue>),
+    }
+
+    impl Part {
+        /// Text, used as it is
+        pub fn text(text: impl Into<String>) -> Self {
+            Part::Text(text.into())
+        }
+
+        /// A claim set for the recipient to sign: see [`Part::Token`]. Use
+        /// [`CborValue::Null`] for `iss` and `iat` to have the recipient fill
+        /// them in.
+        pub fn token<K: Into<MapKey>>(claims: impl IntoIterator<Item = (K, CborValue)>) -> Self {
+            Part::Token(claims.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        }
+
+        fn to_cbor(&self) -> CborValue {
+            match self {
+                Part::Text(text) => CborValue::Text(text.clone()),
+                Part::Replace(n) => CborValue::Integer(*n),
+                Part::Token(claims) => CborValue::Map(claims.clone()),
+            }
+        }
+    }
+
+    /// A response header's value: text, or parts the recipient processes and
+    /// concatenates
+    #[derive(Debug, Clone, PartialEq)]
+    #[non_exhaustive]
+    pub enum HeaderValue {
+        /// Text, used as it is
+        Text(String),
+        /// Parts, processed in order and concatenated
+        Parts(Vec<Part>),
+    }
+
+    impl From<&str> for HeaderValue {
+        fn from(text: &str) -> Self {
+            HeaderValue::Text(text.to_string())
+        }
+    }
+
+    impl From<String> for HeaderValue {
+        fn from(text: String) -> Self {
+            HeaderValue::Text(text)
+        }
+    }
+
+    impl From<Vec<Part>> for HeaderValue {
+        fn from(parts: Vec<Part>) -> Self {
+            HeaderValue::Parts(parts)
+        }
+    }
+
+    /// How to respond: a status code, headers to add, and a key ID
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Action {
+        status: u16,
+        headers: Vec<(String, HeaderValue)>,
+        kid: Option<String>,
+    }
+
+    impl Action {
+        /// Respond with `status`, an HTTP status code from 100 to 599
+        pub fn new(status: u16) -> Self {
+            Self {
+                status,
+                headers: Vec::new(),
+                kid: None,
+            }
+        }
+
+        /// Add a response header. A recipient adds it unless the response
+        /// already has a header of that name, or it's configured not to send
+        /// one.
+        pub fn header(mut self, name: impl Into<String>, value: impl Into<HeaderValue>) -> Self {
+            self.headers.push((name.into(), value.into()));
+            self
+        }
+
+        /// The ID of the key the recipient signs [`Part::Token`]s with
+        pub fn kid(mut self, kid: impl Into<String>) -> Self {
+            self.kid = Some(kid.into());
+            self
+        }
+
+        /// `[status, ? headers, ? kid]`. A kid needs the headers before it,
+        /// so they're written, empty if need be, whenever there's a kid.
+        fn to_cbor(&self) -> CborValue {
+            let mut action = vec![CborValue::Integer(i64::from(self.status))];
+            if !self.headers.is_empty() || self.kid.is_some() {
+                action.push(CborValue::map(self.headers.iter().map(|(name, value)| {
+                    let value = match value {
+                        HeaderValue::Text(text) => CborValue::Text(text.clone()),
+                        HeaderValue::Parts(parts) => {
+                            CborValue::Array(parts.iter().map(Part::to_cbor).collect())
+                        }
+                    };
+                    (name.as_str(), value)
+                })));
+            }
+            if let Some(kid) = &self.kid {
+                action.push(CborValue::Text(kid.clone()));
+            }
+            CborValue::Array(action)
+        }
+    }
+
+    /// Creates a CATIF claim from actions, each keyed by the claim key, or
+    /// array of claim keys, whose failure it responds to
+    ///
+    /// Fails with `Error::InvalidClaimValue` for what CTA-5007-B 4.9.1
+    /// doesn't allow, or recipients needn't process:
+    ///
+    /// - a key that's an empty array, or a key given twice;
+    /// - a status code outside 100-599 (RFC 9110 15);
+    /// - a header name that isn't an RFC 9110 token, or two that are equal
+    ///   ignoring case (a recipient could send only one);
+    /// - text with a control character other than tab, which a header field
+    ///   value can't hold;
+    /// - a header value with no parts;
+    /// - more than [`MAX_HEADER_VALUE_ELEMENTS`] parts in one action's
+    ///   headers, added together;
+    /// - a [`Part::Token`] with a null claim other than `iss` or `iat`, the
+    ///   only ones a recipient fills in.
+    pub fn create<K: Into<MapKey>>(
+        actions: impl IntoIterator<Item = (K, Action)>,
+    ) -> Result<CborValue, Error> {
+        let mut map = BTreeMap::new();
+        for (key, action) in actions {
+            let key = key.into();
+            if map.contains_key(&key) {
+                return Err(invalid(format!("key {key} is given twice")));
+            }
+            // Checked here, as the map built from them keeps only one of
+            // two equal names.
+            for (i, (name, _)) in action.headers.iter().enumerate() {
+                if action.headers[..i]
+                    .iter()
+                    .any(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                {
+                    return Err(invalid(format!(
+                        "the action for {key}: header {name} is given twice (names are \
+                         case-insensitive)"
+                    )));
+                }
+            }
+            map.insert(key, action.to_cbor());
+        }
+        let claim = CborValue::Map(map);
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATIF claim as [`create`] does
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        let CborValue::Map(actions) = value else {
+            return Err(invalid(format!("expected a map of actions, got {value:?}")));
+        };
+        for (key, action) in actions {
+            // label-or-labelset: a claim key, or an array of them
+            if matches!(key, MapKey::Array(labels) if labels.is_empty()) {
+                return Err(invalid("a key is an empty array of claim keys".to_string()));
+            }
+            let at = |why: String| invalid(format!("the action for {key}: {why}"));
+            let CborValue::Array(action) = action else {
+                return Err(at(format!(
+                    "expected [status, ? headers, ? kid], got {action:?}"
+                )));
+            };
+            let (status, headers, kid) = match action.as_slice() {
+                [status] => (status, None, None),
+                [status, headers] => (status, Some(headers), None),
+                [status, headers, kid] => (status, Some(headers), Some(kid)),
+                _ => {
+                    return Err(at(format!(
+                        "expected 1 to 3 elements, [status, ? headers, ? kid], got {}",
+                        action.len()
+                    )))
+                }
+            };
+            match status {
+                CborValue::Integer(code) if (100..=599).contains(code) => {}
+                other => {
+                    return Err(at(format!(
+                        "the status must be an HTTP status code from 100 to 599, got {other:?}"
+                    )))
+                }
+            }
+            if let Some(kid) = kid {
+                if !matches!(kid, CborValue::Text(_)) {
+                    return Err(at(format!("the kid must be text, got {kid:?}")));
+                }
+            }
+            if let Some(headers) = headers {
+                validate_headers(headers).map_err(at)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_headers(headers: &CborValue) -> Result<(), String> {
+        let CborValue::Map(headers) = headers else {
+            return Err(format!("the headers must be a map, got {headers:?}"));
+        };
+        let mut names: Vec<&str> = Vec::with_capacity(headers.len());
+        let mut elements = 0;
+        for (name, value) in headers {
+            let MapKey::Text(name) = name else {
+                return Err(format!("header names must be text, got {name}"));
+            };
+            if !super::catr::is_token(name) {
+                return Err(format!("{name:?} isn't a valid header name"));
+            }
+            if names.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+                return Err(format!(
+                    "header {name} is given twice (names are case-insensitive)"
+                ));
+            }
+            names.push(name);
+            match value {
+                CborValue::Text(text) => check_field_text(name, text)?,
+                CborValue::Array(parts) => {
+                    if parts.is_empty() {
+                        return Err(format!("header {name} has an empty array of parts"));
+                    }
+                    elements += parts.len();
+                    for part in parts {
+                        match part {
+                            CborValue::Text(text) => check_field_text(name, text)?,
+                            CborValue::Integer(_) => {}
+                            CborValue::Map(claims) => check_token_claims(name, claims)?,
+                            other => {
+                                return Err(format!(
+                                    "a part of header {name} must be text, an integer or a \
+                                     claim set, got {other:?}"
+                                ))
+                            }
+                        }
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "header {name} must be text or an array of parts, got {other:?}"
+                    ))
+                }
+            }
+        }
+        if elements > MAX_HEADER_VALUE_ELEMENTS {
+            return Err(format!(
+                "the headers have {elements} parts in all; recipients must process only \
+                 fewer than 50"
+            ));
+        }
+        Ok(())
+    }
+
+    /// RFC 9110 5.5: a field value holds no control characters but tab
+    fn check_field_text(name: &str, text: &str) -> Result<(), String> {
+        if text.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(format!(
+                "header {name} has a control character, which a header field value can't hold"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Only `iss` and `iat` are filled in for a null, so any other null
+    /// would be signed as is, an invalid claim value
+    fn check_token_claims(name: &str, claims: &BTreeMap<MapKey, CborValue>) -> Result<(), String> {
+        for (label, value) in claims {
+            let fillable = matches!(label.as_int(), Some(l) if l == i64::from(cwt_keys::ISS) || l == i64::from(cwt_keys::IAT));
+            if matches!(value, CborValue::Null) && !fillable {
+                return Err(format!(
+                    "the token in header {name} has a null {label}; only iss and iat are \
+                     filled in by the recipient"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn invalid(why: String) -> Error {
+        Error::InvalidClaimValue(format!("catif: {why}"))
     }
 }

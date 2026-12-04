@@ -685,6 +685,19 @@ fn a2_catif_with_text_header_names() {
     )]);
     let catif = token.get_custom_claim(cat_keys::CATIF).unwrap();
     assert_eq!(catif, &redirect);
+    // The catif builder produces the same claim.
+    let built = crate::catif::create([(
+        cwt_keys::EXP,
+        crate::catif::Action::new(307).header(
+            "Location",
+            vec![
+                crate::catif::Part::text("https://brand.example.com/auth?return="),
+                crate::catif::Part::Replace(crate::catif::URI),
+            ],
+        ),
+    )])
+    .unwrap();
+    assert_eq!(&built, catif);
     let location = catif.get(cwt_keys::EXP).unwrap();
     let CborValue::Array(response) = location else {
         panic!("catif's exp entry is an array");

@@ -978,7 +978,7 @@ impl Claims {
         moqt_labels: &[i32],
         allow_precise_catnip: bool,
     ) -> Result<(), Error> {
-        use crate::cat_claims::{catdpop, catm, catnip, catr, catreplay};
+        use crate::cat_claims::{catdpop, catif, catm, catnip, catr, catreplay};
         use crate::constants::cat_keys;
         for (key, value) in &self.custom {
             // The CAT claims have integer labels; a text or array label is
@@ -992,6 +992,7 @@ impl Claims {
                 cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
                 cat_keys::CATDPOP => catdpop::validate(value)?,
                 cat_keys::CATR => catr::validate(value)?,
+                cat_keys::CATIF => catif::validate(value)?,
                 _ => {}
             }
         }

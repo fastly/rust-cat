@@ -505,7 +505,7 @@ let result = TokenBuilder::new()
 assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
-It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
+It checks `catreplay`, `catm`, `catr`, `catif`, `catdpop` and `catnip` (refusing
 precise entries, as this crate's tokens are unencrypted, unless
 `allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
 in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
@@ -524,7 +524,6 @@ The other CAT claims have claim keys in `cat_keys` but no builder, because the e
 | CATGEOALT (altitude) | 318 | §4.6.17 |
 | CATTPK (TLS public key) | 319 | §4.6.18 |
 | CATIFDATA (if data) | 320 | §4.7.3 |
-| CATIF (if) | 322 | §4.9.1 |
 
 ### CATU (Common Access Token URI)
 
@@ -606,6 +605,54 @@ The CATR module provides several renewal types:
 - `cookie_renewal` - cookie renewal
 - `header_renewal` - header renewal
 - `redirect_renewal` - redirect renewal
+
+### CATIF (Common Access Token If)
+
+The CATIF claim (CTA-5007-B §4.9.1) tells a recipient how to respond when it
+rejects a request because of the token: for each claim key, or array of claim
+keys, whose failure caused the rejection, a status code, headers to add, and
+optionally the ID of a key to sign tokens embedded in those headers. This
+library builds the claim; acting on it is up to the recipient, and
+`verify_claims` ignores it.
+
+```rust
+use common_access_token::{cat_keys, catif, cwt_keys, CborValue, TokenBuilder};
+
+// CTA-5007-B §4.9.1.2: once exp has passed, redirect to an auth service
+// with a fresh token, which the recipient completes and signs with "abc123".
+let claim = catif::create([(
+    cwt_keys::EXP,
+    catif::Action::new(307)
+        .header(
+            "Location",
+            vec![
+                catif::Part::text("https://auth.example.net/?CAT="),
+                catif::Part::token([
+                    (cwt_keys::ISS, CborValue::Null), // filled in by the recipient
+                    (cwt_keys::IAT, CborValue::Null), // likewise
+                ]),
+            ],
+        )
+        .kid("abc123"),
+)])
+.unwrap();
+
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .custom_cbor(cat_keys::CATIF, claim);
+```
+
+A header value is text, or parts the recipient processes and concatenates:
+`Part::Text`, a `Part::Replace` integer (`catif::URI`, `URI_WITHOUT_TOKEN`,
+`REJECTED_LABELS`, or a negative one for private use), and `Part::Token`
+claim sets, which it signs into tokens. `create` refuses a status outside
+100-599, a header name that isn't an RFC 9110 token or that repeats ignoring
+case, a control character other than tab in a header value (which could
+inject a header line), an empty array of parts, more than 49 parts in one
+action's headers (recipients need only process fewer than 50), and a null in a
+token's claims other than `iss` or `iat`. `REJECTED_LABELS` tells the client
+which claims failed; CTA-5007-B §4.9.1 warns that this can disclose
+information.
 
 ### CATM (Common Access Token Methods)
 

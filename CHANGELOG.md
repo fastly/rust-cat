@@ -131,6 +131,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the component already has, rather than dropping a restriction.
   `with_unrestricted` lists a component with no match, as a decoded claim
   can, so it re-encodes as signed.
+- `catif`, a builder for the `catif` claim (CTA-5007-B §4.9.1): `Action`
+  (status, headers, kid), `HeaderValue` and `Part` (text, an integer replacer
+  such as `catif::URI`, or a claim set for the recipient to sign, with null
+  `iss` / `iat` for it to fill in). `catif::create` refuses a status outside
+  100-599, invalid or repeated header names, control characters in header
+  text, empty part arrays, more than `MAX_HEADER_VALUE_ELEMENTS` (49) parts in
+  one action's headers, and nulls other than `iss` and `iat`. It reproduces
+  CTA-5007-B's A.2 claim. `TokenBuilder::validate_claims`, and so the JS
+  `signToken`, checks a hand-built `catif` the same way.
 
 ### Fixed
 
