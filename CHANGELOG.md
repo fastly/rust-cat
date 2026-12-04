@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+0.7 completes CTA-5007-B's claim set. Map keys can be text and arrays, so
+`cath` and `catif` tokens decode; `cath`, which recipients MUST support, is
+enforced; every CAT claim has a builder; and the claims recipients MAY
+support can be checked on request. See "Migrating from 0.6" for the changes
+code may need.
+
+### Security
+
+- CATU regular expressions were compiled with the regex engine's own, much
+  larger limits. They're now compiled within limits sized for URI matching,
+  as CTA-5007-B 4.6.10 requires of recipients.
+
+### Tokens now rejected by default
+
+Each of these was accepted by 0.6 and is rejected by `verify_claims` in 0.7;
+see [Migrating from 0.6](#migrating-from-06):
+
+- a CATU regex longer than `MAX_CATU_REGEX_LEN`, or over the compiled-size or
+  nesting limits;
+- an empty `cath` claim (`{}`), when no request headers are given and the
+  claim isn't declared `not_relevant`.
+
+0.6 couldn't decode text or array map keys, or unassigned CBOR simple
+values, so it rejected tokens holding them, including any `cath` claim with
+members. 0.7 decodes them. A `cath` claim is then checked against the
+request headers, and the token is rejected when none are given (unless
+`cath` is declared `not_relevant`). The `catalpn`, `catgeoiso3166` and
+`geohash` checks run only when their context is given, so they reject
+nothing by default.
+
 ### Changed
 
 - **Breaking:** map keys can be text, or arrays of integers and text, as well
@@ -35,9 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
   `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
   Before, patterns compiled with the regex engine's much larger defaults.
-- `MoqtScope::new` and `MoqtScope::from_action_codes` sort a scope's action
-  codes in ascending order and drop duplicates, so a `moqt` claim has one
-  encoding. Tokens built from unsorted or repeated actions encode differently
+- **Breaking:** `MoqtScope::new` and `MoqtScope::from_action_codes` sort a
+  scope's action codes in ascending order and drop duplicates, so a `moqt`
+  claim has one encoding. Tokens built from unsorted or repeated actions encode differently
   than before, but authorize the same requests: the actions are a set.
   Decoding is unchanged, and still accepts any order and duplicates.
 - The claim helpers and the verifier share their `catm` and `catreplay`
@@ -51,9 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the first failure in claim order. Which tokens are accepted is
   unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
 - **Breaking:** the `cath` claim (CTA-5007-B §4.6.13, which recipients MUST
-  support) is enforced. Before, it was ignored, so a token restricted to
-  certain request headers was accepted with any. It's now a restrictive claim
-  like `catu`: checked against the request headers passed with
+  support) is enforced. 0.6 couldn't decode one with members, as its keys are
+  text, and ignored an empty one. Now that such tokens decode, `cath` is a
+  restrictive claim like `catu`: checked against the request headers passed with
   `VerificationOptions::request_header` / `request_headers`, and rejected
   (`UnverifiedClaim`) when none are passed, unless listed in `not_relevant`.
   Every member needs a header of that name (compared case-insensitively) whose
@@ -94,6 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field lines (`request_header`, once per line; `request_headers` with none
   for a request that has no headers). It lists `cath` in `not_relevant` only
   where there's no HTTP request at all (for example, MoQ over native QUIC).
+- An issuer that compares `moqt` claims byte for byte, or hard-codes their
+  encoding, should expect scope actions sorted and deduplicated.
+- `VerificationOptions` has new public fields (`request_headers`, `alpn`,
+  `client_country`, `client_region`, `client_geohash` and the precise-geohash
+  opt-out), so a struct literal must end in `..VerificationOptions::new()`,
+  as since 0.5; the builder methods are unaffected.
 
 ### Added
 
@@ -991,7 +1029,8 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.6.0...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.7.0...HEAD
+[0.7.0]: https://github.com/fastly/rust-cat/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/fastly/rust-cat/compare/0.5.2...0.6.0
 [0.5.2]: https://github.com/fastly/rust-cat/compare/0.5.1...0.5.2
 [0.5.1]: https://github.com/fastly/rust-cat/compare/0.5.0...0.5.1

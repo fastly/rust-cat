@@ -8,6 +8,10 @@ crate compiled to WebAssembly, so the two produce and accept the same tokens.
 
 Supports HS256 (HMAC-SHA256), ES256 (ECDSA P-256) and PS256 (RSASSA-PSS).
 
+Versions follow the crate's major and minor version: 0.7.x wraps
+`common-access-token` 0.7. Patch releases may differ, for fixes to the
+JavaScript side alone.
+
 **Fastly Compute:** JavaScript on Fastly Compute can't load WebAssembly modules
 (its runtime has no `WebAssembly` global), so this package doesn't run there.
 Fastly Compute services written in Rust can use the `common-access-token`
