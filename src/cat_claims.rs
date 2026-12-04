@@ -624,9 +624,11 @@ pub mod catnip {
         ///
         /// The RFC 9164 interface form (`[address, prefix-length]`, with the
         /// address first) is rejected, because it isn't a network identifier.
-        /// So are prefixes with host bits set, and prefixes whose address
-        /// bytes end in a zero byte, which RFC 9164 §4.3 requires decoders to
-        /// reject.
+        /// So are prefixes with host bits set (any one bit past the prefix
+        /// length) and prefixes whose address bytes are longer than the
+        /// address. Trailing zero bytes, which RFC 9164 4.2 has encoders omit,
+        /// are accepted for interoperability: CTA-5007-B's own example (A.5)
+        /// includes one. [`NetworkIdentifier::to_cbor`] never writes them.
         pub fn from_cbor(value: &CborValue) -> Result<Self, Error> {
             let invalid =
                 |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
@@ -663,11 +665,14 @@ pub mod catnip {
                                 if b.len() > size {
                                     return Err(invalid("prefix address too long"));
                                 }
-                                // RFC 9164 §4.3: trailing zero bytes must be
-                                // omitted, so `52([8, h'0a000000'])` is invalid
-                                if b.last() == Some(&0) {
-                                    return Err(invalid("prefix address ends in a zero byte"));
-                                }
+                                // RFC 9164 4.2 has encoders omit trailing
+                                // zero bytes, and 4.3 has decoders check for
+                                // them. They're accepted here, deliberately:
+                                // CTA-5007-B's own catnip example (A.5)
+                                // includes one, and a zero byte past the
+                                // prefix changes nothing, since the host-bit
+                                // check below still rejects any one bit
+                                // past the prefix length.
                                 let mut bytes = b.clone();
                                 bytes.resize(size, 0);
                                 let mut masked = bytes.clone();
@@ -726,7 +731,12 @@ pub mod catnip {
 
     /// Creates a CATNIP claim from addresses, prefixes, and ASNs
     ///
-    /// Each entry is parsed with [`NetworkIdentifier::parse`].
+    /// Each entry is parsed with [`NetworkIdentifier::parse`]. In a token
+    /// that isn't encrypted (this crate doesn't encrypt), CTA-5007-B 4.6.9
+    /// allows only IPv4 prefixes up to /24, IPv6 prefixes up to /56 and
+    /// positive ASNs: verifiers reject a full address or a longer prefix
+    /// unless they opt out with
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`](crate::VerificationOptions::allow_unencrypted_precise_catnip).
     ///
     /// # Example
     ///
@@ -761,6 +771,115 @@ pub mod catnip {
             _ => Err(Error::InvalidClaimValue(
                 "catnip claim must be an array".to_string(),
             )),
+        }
+    }
+
+    /// The longest IPv4 prefix an unencrypted token may carry (CTA-5007-B 4.6.9)
+    pub const MAX_IPV4_PREFIX: u8 = 24;
+    /// The longest IPv6 prefix an unencrypted token may carry (CTA-5007-B 4.6.9)
+    pub const MAX_IPV6_PREFIX: u8 = 56;
+
+    /// Parses a CATNIP claim as CTA-5007-B 4.6.9 defines it, for verification
+    ///
+    /// Each entry must be an RFC 9164 tagged IP prefix (tag 52 or 54) or a
+    /// positive ASN. Unlike [`parse`], this rejects:
+    /// - a full IP address, and an IPv4 prefix longer than /24 or an IPv6
+    ///   prefix longer than /56, which the spec says make the request invalid
+    ///   in an unencrypted token (this crate has no encrypted CWTs);
+    /// - an ASN range, which draft-ietf-moq-c4m-02's test vectors use but
+    ///   CTA-5007-B doesn't define;
+    /// - ASN 0, which isn't positive.
+    ///
+    /// All errors are `Error::InvalidNetworkClaim`. See
+    /// [`parse_allowing_precise`] for the non-conformant form that accepts
+    /// full addresses and longer prefixes.
+    pub fn parse_strict(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
+        parse_cta(value, false)
+    }
+
+    /// Parses a CATNIP claim like [`parse_strict`], but also accepts full IP
+    /// addresses and prefixes longer than /24 (IPv4) or /56 (IPv6)
+    ///
+    /// **Not CTA-5007-B conformant** for an unencrypted token: 4.6.9 says
+    /// such entries make the request invalid, to keep precise client
+    /// addresses out of tokens that are often visible in URLs and logs. They
+    /// only narrow which clients the token allows, so accepting them doesn't
+    /// widen access. ASN ranges and ASN 0 are still rejected.
+    pub fn parse_allowing_precise(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
+        parse_cta(value, true)
+    }
+
+    fn parse_cta(value: &CborValue, allow_precise: bool) -> Result<Vec<NetworkIdentifier>, Error> {
+        let invalid = |why: String| Error::InvalidNetworkClaim(why);
+        let CborValue::Array(entries) = value else {
+            return Err(invalid("catnip claim must be an array".to_string()));
+        };
+        entries
+            .iter()
+            .map(|entry| {
+                let id =
+                    NetworkIdentifier::from_cbor(entry).map_err(|e| invalid(format!("{e}")))?;
+                match id {
+                    NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+                        if allow_precise => {}
+                    NetworkIdentifier::Prefix(addr, len) => {
+                        let max = if addr.is_ipv4() {
+                            MAX_IPV4_PREFIX
+                        } else {
+                            MAX_IPV6_PREFIX
+                        };
+                        if len > max {
+                            return Err(invalid(format!(
+                                "catnip prefix {addr}/{len} is longer than /{max}, which an \
+                                 unencrypted token may not carry"
+                            )));
+                        }
+                    }
+                    NetworkIdentifier::Address(addr) => {
+                        return Err(invalid(format!(
+                            "catnip lists the full address {addr}, which an unencrypted \
+                             token may not carry"
+                        )))
+                    }
+                    NetworkIdentifier::Asn(0) => {
+                        return Err(invalid("catnip ASN 0 isn't a positive ASN".to_string()))
+                    }
+                    NetworkIdentifier::Asn(_) => {}
+                    NetworkIdentifier::AsnRange(first, last) => {
+                        return Err(invalid(format!(
+                            "catnip ASN range [{first}, {last}] isn't defined by CTA-5007-B"
+                        )))
+                    }
+                }
+                Ok(id)
+            })
+            .collect()
+    }
+
+    impl NetworkIdentifier {
+        /// Whether a client at `ip` in autonomous system `asn` is in this
+        /// network
+        ///
+        /// An IPv4-mapped IPv6 client (`::ffff:192.0.2.1`) matches IPv4
+        /// prefixes as its IPv4 address, and IPv6 prefixes as itself. A plain
+        /// IPv4 client doesn't match IPv6 prefixes.
+        pub fn contains(&self, ip: Option<IpAddr>, asn: Option<u32>) -> bool {
+            match *self {
+                Self::Address(addr) => {
+                    ip.is_some_and(|ip| ip.to_canonical() == addr.to_canonical())
+                }
+                Self::Prefix(net, len) => ip.is_some_and(|ip| {
+                    let ip = if net.is_ipv4() { ip.to_canonical() } else { ip };
+                    if ip.is_ipv4() != net.is_ipv4() {
+                        return false;
+                    }
+                    let mut bytes = ip_bytes(ip);
+                    mask(&mut bytes, len);
+                    bytes == ip_bytes(net)
+                }),
+                Self::Asn(a) => asn == Some(a),
+                Self::AsnRange(first, last) => asn.is_some_and(|a| (first..=last).contains(&a)),
+            }
         }
     }
 }
@@ -952,6 +1071,7 @@ pub mod cattpk {
 /// CATDPOP provides settings for Demonstrating Proof-of-Possession.
 pub mod catdpop {
     use super::*;
+    use crate::error::Error;
 
     /// Creates a CATDPOP claim with DPoP configuration
     ///
@@ -962,8 +1082,8 @@ pub mod catdpop {
     /// use std::collections::BTreeMap;
     ///
     /// let mut dpop_config = BTreeMap::new();
-    /// dpop_config.insert(0, common_access_token::CborValue::Integer(1)); // version
-    /// dpop_config.insert(1, common_access_token::CborValue::Text("RS256".to_string())); // algorithm
+    /// dpop_config.insert(catdpop::WINDOW, common_access_token::CborValue::Integer(30)); // seconds
+    /// dpop_config.insert(catdpop::JTI, common_access_token::CborValue::Integer(1)); // may honor jti
     /// let catdpop_claim = catdpop::create(dpop_config);
     /// ```
     pub fn create(config: BTreeMap<i32, CborValue>) -> CborValue {
@@ -975,6 +1095,92 @@ pub mod catdpop {
         let mut map = BTreeMap::new();
         map.insert(0, CborValue::Integer(1)); // required
         CborValue::Map(map)
+    }
+
+    /// The `crit` setting (CTA-5007-B 4.8.2.1): settings a recipient must
+    /// understand
+    pub const CRIT: i32 = -1;
+    /// The `window` setting (CTA-5007-B 4.8.2.2): the DPoP proof time window,
+    /// in seconds
+    pub const WINDOW: i32 = 0;
+    /// The `jti` setting (CTA-5007-B 4.8.2.3): how to treat the DPoP proof's
+    /// `jti`
+    pub const JTI: i32 = 1;
+
+    /// How a recipient treats the DPoP proof's `jti` (CTA-5007-B 4.8.2.3)
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum JtiMode {
+        /// The proof's `jti` must be ignored. Also the mode when the setting is
+        /// absent or has a value this crate doesn't understand.
+        Ignore,
+        /// The proof's `jti` may be used to detect replay, but a proof with an
+        /// unused `jti` must not be rejected within the window.
+        MayDetectReplay,
+    }
+
+    /// The DPoP settings in a `catdpop` claim, for the caller that verifies the
+    /// DPoP proof to apply
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct DpopSettings {
+        /// The proof time window in seconds. A recipient "MUST use this value
+        /// to define the window if it is provided", and may choose its own
+        /// when it's `None`.
+        pub window: Option<u64>,
+        /// How to treat the proof's `jti`
+        pub jti: JtiMode,
+    }
+
+    /// Parses and checks a `catdpop` claim (CTA-5007-B 4.8.2)
+    ///
+    /// Rejected with `Error::InvalidClaimValue`: a claim that isn't a map; a
+    /// `crit` that isn't an array of integers, lists -1, 0 or 1 (which are
+    /// always understood), or lists any other setting, since this crate
+    /// understands only `window` and `jti`; and a `window` or `jti` that isn't
+    /// an unsigned integer (a CDDL type error). Their values are never a
+    /// reason to reject, as the spec requires: a `jti` value other than 0 or 1
+    /// is treated as 0. Other settings are ignored unless listed in `crit`.
+    pub fn parse(value: &CborValue) -> Result<DpopSettings, Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catdpop: {why}"));
+        let CborValue::Map(settings) = value else {
+            return Err(invalid("expected a map of settings".to_string()));
+        };
+        if let Some(crit) = settings.get(&CRIT) {
+            let CborValue::Array(keys) = crit else {
+                return Err(invalid("crit must be an array of setting keys".to_string()));
+            };
+            // This crate understands only window and jti, which crit must not
+            // list, so any entry is a reason to reject.
+            if let Some(key) = keys.first() {
+                return Err(match key {
+                    CborValue::Integer(k) if [-1, 0, 1].contains(k) => invalid(format!(
+                        "crit must not list {k}, which is always understood"
+                    )),
+                    CborValue::Integer(k) => invalid(format!(
+                        "crit lists setting {k}, which this recipient doesn't understand"
+                    )),
+                    other => invalid(format!(
+                        "crit must list integer setting keys, got {other:?}"
+                    )),
+                });
+            }
+        }
+        let uint = |key: i32, name: &str| -> Result<Option<u64>, Error> {
+            match settings.get(&key) {
+                None => Ok(None),
+                Some(CborValue::Integer(v)) if *v >= 0 => Ok(Some(*v as u64)),
+                Some(other) => Err(invalid(format!(
+                    "{name} must be an unsigned integer, got {other:?}"
+                ))),
+            }
+        };
+        let window = uint(WINDOW, "window")?;
+        let jti = match uint(JTI, "jti")? {
+            Some(1) => JtiMode::MayDetectReplay,
+            _ => JtiMode::Ignore,
+        };
+        Ok(DpopSettings { window, jti })
     }
 }
 

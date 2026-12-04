@@ -108,10 +108,10 @@ fn validate_catu_claim(token: &common_access_token::Token) {
 
     match token.verify_claims(&options) {
         Ok(_) => println!("  VALID URI: {}", valid_uri),
-        Err(e) => println!(
+        Err(e) => fail(&format!(
             "  ERROR: {} should be valid, but got error: {}",
             valid_uri, e
-        ),
+        )),
     }
 
     // Test invalid scheme
@@ -121,10 +121,10 @@ fn validate_catu_claim(token: &common_access_token::Token) {
         .uri(invalid_scheme_uri);
 
     match token.verify_claims(&invalid_scheme_options) {
-        Ok(_) => println!(
+        Ok(_) => fail(&format!(
             "  ERROR: {} should be invalid (wrong scheme)",
             invalid_scheme_uri
-        ),
+        )),
         Err(e) => println!(
             "  INVALID URI (as expected): {} - Error: {}",
             invalid_scheme_uri, e
@@ -138,10 +138,10 @@ fn validate_catu_claim(token: &common_access_token::Token) {
         .uri(invalid_host_uri);
 
     match token.verify_claims(&invalid_host_options) {
-        Ok(_) => println!(
+        Ok(_) => fail(&format!(
             "  ERROR: {} should be invalid (wrong host)",
             invalid_host_uri
-        ),
+        )),
         Err(e) => println!(
             "  INVALID URI (as expected): {} - Error: {}",
             invalid_host_uri, e
@@ -155,10 +155,10 @@ fn validate_catu_claim(token: &common_access_token::Token) {
         .uri(invalid_path_uri);
 
     match token.verify_claims(&invalid_path_options) {
-        Ok(_) => println!(
+        Ok(_) => fail(&format!(
             "  ERROR: {} should be invalid (wrong path)",
             invalid_path_uri
-        ),
+        )),
         Err(e) => println!(
             "  INVALID URI (as expected): {} - Error: {}",
             invalid_path_uri, e
@@ -172,10 +172,10 @@ fn validate_catu_claim(token: &common_access_token::Token) {
         .uri(invalid_extension_uri);
 
     match token.verify_claims(&invalid_extension_options) {
-        Ok(_) => println!(
+        Ok(_) => fail(&format!(
             "  ERROR: {} should be invalid (wrong extension)",
             invalid_extension_uri
-        ),
+        )),
         Err(e) => println!(
             "  INVALID URI (as expected): {} - Error: {}",
             invalid_extension_uri, e
@@ -196,7 +196,7 @@ fn validate_catm_claim(token: &common_access_token::Token) {
 
         match token.verify_claims(&options) {
             Ok(_) => println!("  VALID METHOD: {}", method),
-            Err(e) => println!("  ERROR: {} should be valid, but got error: {}", method, e),
+            Err(e) => fail(&format!("{} should be valid, but got error: {}", method, e)),
         }
     }
 
@@ -208,7 +208,7 @@ fn validate_catm_claim(token: &common_access_token::Token) {
             .http_method(*method);
 
         match token.verify_claims(&options) {
-            Ok(_) => println!("  ERROR: {} should be invalid method", method),
+            Ok(_) => fail(&format!("{} should be invalid method", method)),
             Err(e) => println!("  INVALID METHOD (as expected): {} - Error: {}", method, e),
         }
     }
@@ -226,10 +226,10 @@ fn validate_catreplay_claim(token: &common_access_token::Token) {
 
     match token.verify_claims(&options_not_seen) {
         Ok(_) => println!("  VALID: Token not seen before is accepted (as expected)"),
-        Err(e) => println!(
+        Err(e) => fail(&format!(
             "  ERROR: Token not seen before should be valid, but got error: {}",
             e
-        ),
+        )),
     }
 
     // Test with token seen before (should fail with replay prohibited)
@@ -239,10 +239,17 @@ fn validate_catreplay_claim(token: &common_access_token::Token) {
         .token_seen_before(true);
 
     match token.verify_claims(&options_seen) {
-        Ok(_) => println!("  ERROR: Token seen before should be rejected"),
+        Ok(_) => fail("Token seen before should be rejected"),
         Err(e) => println!(
             "  INVALID (as expected): Token seen before is rejected - Error: {}",
             e
         ),
     }
+}
+
+/// Report an unexpected outcome and exit non-zero, so running the example
+/// (as CI does) checks it.
+fn fail(message: &str) -> ! {
+    eprintln!("UNEXPECTED: {message}");
+    std::process::exit(1);
 }

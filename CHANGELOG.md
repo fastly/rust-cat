@@ -50,6 +50,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted as before.
 - `catv::with_version` is deprecated: recipients reject any version but 1.
   Use `catv::create()`, or leave `catv` out.
+- `verify_claims` rejects a token with a `cnf` (proof-of-possession) claim
+  unless `VerificationOptions::dpop_verified` is set, for every token, not
+  only under `verify_moqt`. CTA-5007-B 4.8.1 requires recipients to reject a
+  `cnf` with a `jkt` member that isn't backed by a verifiable DPoP proof (RFC
+  9449), and this library verifies no proof of possession. Before, outside
+  MoQ, a token bound to a client key was accepted from anyone who held it.
+  The error is `Error::UnverifiedClaim`, or `Error::MoqtDpopRequired` under
+  `verify_moqt` as before. A malformed `cnf` (not a map, no confirmation
+  method, or a `jkt` that isn't a 32-byte thumbprint) is rejected with
+  `Error::InvalidClaimValue`, even when the proof is confirmed.
+- `VerificationOptions::moqt_dpop_verified` (the field and the method) is
+  deprecated in favour of `dpop_verified`, which it's now equivalent to.
 - **Breaking:** the TLS fingerprint claim `cattprint` is now `catnetprint`
   (Network Fingerprint), since its fingerprint types include HTTP, TCP, DHCP
   and SSH fingerprints, not only TLS. Its claim key moves from 324 to -66000.
@@ -63,6 +75,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
+  RFC 9110 9.1) require. Before, both sides were uppercased, so a claim
+  listing `GET` matched a request method `get`. A CATM claim that is empty,
+  has a member that isn't text, or has more than the new `MAX_CATM_METHODS`
+  (64) members is rejected with `Error::InvalidMethodClaim`; before,
+  non-text members were skipped.
+- `verify_claims` checks a `catdpop` claim whenever it's present, as
+  CTA-5007-B 4.8.2 requires of every recipient. A claim that isn't a map, a
+  `crit` that isn't an array of integers or lists -1, 0 or 1, a `crit`
+  listing any setting this crate doesn't understand (anything but `window`
+  and `jti`), or a `window` or `jti` that isn't an unsigned integer is
+  rejected with `Error::InvalidClaimValue`. Before, `catdpop` was never
+  checked, so a critical setting the recipient didn't understand was
+  silently ignored. `window` and `jti` values are never a reason to reject.
+- Under `verify_moqt`, a token with `catreplay` 1 (single-connection use) is
+  rejected with `Error::UnverifiedClaim` unless `verify_catreplay` is set, so
+  that the relay states whether the token was seen on another connection
+  (`token_seen_before`). draft-ietf-moq-c4m-02 §3 says the relay "MUST reject
+  the token on any other connection"; before, the binding went unchecked
+  unless the caller opted in. Outside MoQ, `catreplay` stays opt-in, as
+  CTA-5007-B 4.6.6 allows.
+- CATU regular expressions must use POSIX ERE syntax, which CTA-5007-B
+  4.6.10 specifies, where it differs from the Rust regex syntax they're
+  compiled with. A pattern is rejected (`Error::InvalidUriClaim`) if it has
+  a backslash inside a bracket expression (POSIX reads `[\d]` as a
+  backslash or `d`; Rust read it as any digit), a `[` inside a bracket
+  expression other than a POSIX class, a set operation (`&&`, `--`, `~~`),
+  an escape before a letter, digit or space (`\d`, `\w`, `\s`, `\b`,
+  `\p{..}`, back-references, ...), a `(?` group or flag (`(?i)`,
+  `(?:..)`), or `{,n}`. Before, these compiled with Rust's meaning and could
+  match URIs the issuer didn't intend. Escaped punctuation (`\.`, `\/`)
+  and POSIX classes (`[[:digit:]]`) are unaffected.
+- **Breaking:** `KeyId::String` is written as the byte string of its UTF-8
+  bytes. RFC 9052 3.1 makes `kid` a byte string, and the crate wrote a text
+  string, so its tokens differed from other COSE implementations (and from
+  the JavaScript bindings) for the same key ID. A decoded byte-string `kid`
+  is `KeyId::Binary`, so a key ID set with `KeyId::string` now reads back as
+  `Binary`. To keep lookups working, `KeyId` equality and hashing compare the
+  bytes, whichever the variant: `KeyId::string("k1") ==
+  KeyId::binary(b"k1".to_vec())`. A text `kid` from an older token still
+  decodes, as `KeyId::String`.
 - `verify_with_key(VerifyingKey::HmacSha256(..))` verifies the MAC over the
   COSE_Mac0 structure (context `"MAC0"`, RFC 9052 6.3) only. Before, it also
   accepted a MAC computed over the COSE_Sign1 structure (context
@@ -93,12 +146,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::UnsupportedVersion` or `Error::InvalidClaimValue`. Have the issuers
   emit `catv` 1 or leave it out. Until they do, `skip_catv_check(true)`
   ignores `catv`, which isn't CTA-5007-B conformant.
+- A verifier that accepts tokens with a `cnf` claim now gets
+  `Error::UnverifiedClaim`. Verify the request's proof of possession (for
+  `jkt`, its DPoP proof) and then set `dpop_verified(true)`. MoQ verifiers
+  replace `moqt_dpop_verified(true)` with `dpop_verified(true)`.
 - `cattprint`, `CATTPRINT`, `tprint_params`, `verify_cattprint` and
   `InvalidTLSFingerprintClaim` become `catnetprint`, `CATNETPRINT`,
   `netprint_params`, `verify_catnetprint` and `InvalidNetworkFingerprintClaim`.
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- A verifier using `verify_catm` must pass the request method exactly as
+  received: `GET` and `get` are different methods. Issuers should list
+  methods in the case clients send them (standard methods are uppercase).
+- Issuers must not mark private DPoP settings critical in `catdpop`
+  (`crit`), since this crate rejects any critical setting other than the
+  ones it understands. Non-critical private settings are ignored.
+- A MoQ relay that accepts tokens with `catreplay` 1 now gets
+  `Error::UnverifiedClaim` unless it sets `verify_catreplay(true)` and
+  `token_seen_before(..)`: `true` when the token's `cti` was already
+  accepted on another connection.
+- Issuers whose CATU regexes use Rust- or PCRE-only syntax must rewrite them
+  in POSIX ERE: `[0-9]` for `\d`, `[[:alnum:]_]` for `\w`, and a capturing
+  `(..)` for `(?:..)` (check how any group values line up). POSIX ERE has no
+  case-insensitive flag, so drop `(?i)` and give each letter both cases:
+  `(?i)^/api$` becomes `^/[Aa][Pp][Ii]$`.
+- Code that matches on `KeyId::String(..)` to read a decoded key ID gets
+  `KeyId::Binary` for tokens this version signs. Read it with
+  `header.key_id_text()` or `KeyId::as_text()`, or compare `KeyId` values,
+  which match across variants. Verifiers that pick keys by key ID keep
+  accepting tokens from older issuers, whose text `kid` still decodes.
 - A verifier whose HMAC issuer MACs over the `"Signature1"` structure gets
   `Error::SignatureVerification`. Move the issuer to COSE_Mac0, or verify with
   `token.verify_hmac_allowing_legacy_sign1(key)` meanwhile, which isn't
@@ -112,15 +189,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::skip_audience_check`, an explicit, non-conformant
   opt-out for deployments that have agreed not to enforce `aud`. It's off by
   default, and combining it with an expected audience is rejected as
-  contradictory.
+  contradictory (`Error::InvalidOptions`).
 - `Error::UnverifiedClaim`, for a claim the verifier is required to check but
   wasn't configured for.
+- `Error::InvalidOptions`, for verification options that contradict each
+  other. `verify_claims` checks the options before any claim, so a
+  misconfigured verifier gets this error whatever the token holds.
 - `VerificationOptions::skip_catv_check`, an explicit, non-conformant
   opt-out that ignores `catv`. It's off by default.
 - `Error::UnsupportedVersion`, for a `catv` naming a version other than 1.
+- `VerificationOptions::dpop_verified`, and `cnf_methods` with the CWT
+  confirmation-method labels, including `JKT` (323).
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- CATNIP verification (CTA-5007-B 4.6.9): `VerificationOptions::verify_catnip`,
+  with `client_ip` and `client_asn`. The client must be in one of the
+  claim's IP prefixes or ASNs (`Error::InvalidNetworkClaim` otherwise, or
+  `Error::UnverifiedClaim` when the claim lists ASNs or prefixes that the
+  missing `client_asn` or `client_ip` would be needed to check). Before,
+  CATNIP was never checked. It's opt-in, like the other CAT claim checks.
+- `catnip::parse_strict`, which accepts only what CTA-5007-B 4.6.9 allows
+  in an unencrypted token: RFC 9164 prefixes no longer than /24 (IPv4) or
+  /56 (IPv6), and positive ASNs. Full addresses, ASN ranges (used by
+  draft-ietf-moq-c4m-02's test vectors) and ASN 0 are rejected. `catnip::parse`
+  still decodes them. Also `NetworkIdentifier::contains` and
+  `Error::InvalidNetworkClaim`.
+- `VerificationOptions::allow_unencrypted_precise_catnip` and
+  `catnip::parse_allowing_precise`, an explicit, non-conformant opt-out that
+  accepts CATNIP full addresses and prefixes longer than /24 or /56, for
+  deployments that bind tokens to an exact client address (and for
+  draft-ietf-moq-c4m-02's example tokens, which list one). Off by default.
+- Decoding a CATNIP prefix accepts trailing zero bytes in its address (for
+  example `52([16, h'0a00'])` for 10.0.0.0/16), as long as no bit past the
+  prefix length is set. RFC 9164 has encoders omit them and decoders check
+  for them, but CTA-5007-B's own catnip example includes one, so they're
+  accepted for interoperability. Before, they were rejected. Encoding still
+  omits them.
+- `cat_keys::GEOHASH` (282), the CTA-5009 geohash claim that CTA-5007-B
+  4.6.16 uses.
+- `Token::dpop_settings` and `catdpop::parse`, which return a checked
+  `catdpop` claim's `window` and `jti` mode (`catdpop::DpopSettings`,
+  `catdpop::JtiMode`) for the caller that verifies the DPoP proof, and the
+  setting keys `catdpop::CRIT`, `WINDOW` and `JTI`.
+- `KeyId::as_text` and `Header::key_id_text`, the key ID as text when it's
+  valid UTF-8, and a `Hash` implementation for `KeyId`.
 - `Token::verify_hmac_allowing_legacy_sign1`, an explicit, non-conformant
   opt-in for HMAC tokens MACed over the COSE_Sign1 structure.
 
@@ -231,9 +344,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prefix`, `to_cbor` and `from_cbor`, plus `catnip::from_identifiers` and
   `catnip::parse` for reading a whole claim. `catnip::TAG_IPV4` (52) and
   `catnip::TAG_IPV6` (54) are the RFC 9164 tags. `from_cbor` rejects a prefix
-  that is longer than its address, has host bits set, or whose address ends in
-  a zero byte (RFC 9164 §4.3), the RFC 9164 interface form, and a reversed ASN
-  range. `to_cbor` and `from_identifiers` reject entries that decoding would
+  that is longer than its address or has host bits set, the RFC 9164
+  interface form, and a reversed ASN range. `to_cbor` and `from_identifiers` reject entries that decoding would
   reject: a prefix longer than its address or with host bits set, and a
   reversed ASN range.
 - **Media over QUIC (MoQ)** support for draft-ietf-moq-c4m-02 (only -02;

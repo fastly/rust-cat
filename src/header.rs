@@ -232,6 +232,13 @@ impl fmt::Debug for VerifyingKey<'_> {
 /// This allows the recipient to select the appropriate key for verification without
 /// having to try each key.
 ///
+/// On the wire a `kid` is always a byte string (RFC 9052 3.1), so a
+/// `String` key ID is written as its UTF-8 bytes, and decodes as `Binary`.
+/// The variant only records how the key ID was made: two key IDs with the
+/// same bytes are equal and hash alike, whichever variant they are, so
+/// `KeyId::string("k1") == KeyId::binary(b"k1".to_vec())`. Use
+/// [`KeyId::as_text`] or [`Header::key_id_text`] to read a key ID as text.
+///
 /// # Examples
 ///
 /// Creating a string key identifier:
@@ -249,7 +256,7 @@ impl fmt::Debug for VerifyingKey<'_> {
 ///
 /// let binary_kid = KeyId::binary(vec![0x01, 0x02, 0x03, 0x04]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum KeyId {
     /// Binary key identifier (for binary key identifiers like UUIDs or hashes)
     Binary(Vec<u8>),
@@ -274,6 +281,29 @@ impl KeyId {
             KeyId::Binary(data) => data,
             KeyId::String(data) => data.as_bytes(),
         }
+    }
+
+    /// The key identifier as text, if its bytes are valid UTF-8
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            KeyId::Binary(data) => std::str::from_utf8(data).ok(),
+            KeyId::String(data) => Some(data),
+        }
+    }
+}
+
+/// Key IDs are equal when their bytes are, whichever variant they are.
+impl PartialEq for KeyId {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for KeyId {}
+
+impl std::hash::Hash for KeyId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
     }
 }
 
@@ -461,19 +491,18 @@ impl Header {
     /// use common_access_token::{Header, KeyId};
     ///
     /// let header = Header::new().with_protected_key_id(KeyId::string("my-key-2023"));
-    /// if let Some(KeyId::String(kid)) = header.key_id() {
-    ///     assert_eq!(kid, "my-key-2023");
-    /// }
+    /// assert_eq!(header.key_id_text().as_deref(), Some("my-key-2023"));
+    /// assert_eq!(header.key_id(), Some(KeyId::string("my-key-2023")));
     /// ```
+    ///
+    /// A `KeyId::String` is written as its UTF-8 bytes, since a `kid` is a
+    /// byte string (RFC 9052 3.1).
     pub fn with_protected_key_id(mut self, kid: KeyId) -> Self {
-        match kid {
-            KeyId::Binary(data) => {
-                self.protected.insert(labels::KID, CborValue::Bytes(data));
-            }
-            KeyId::String(data) => {
-                self.protected.insert(labels::KID, CborValue::Text(data));
-            }
-        }
+        let bytes = match kid {
+            KeyId::Binary(data) => data,
+            KeyId::String(data) => data.into_bytes(),
+        };
+        self.protected.insert(labels::KID, CborValue::Bytes(bytes));
         self
     }
 
@@ -488,19 +517,19 @@ impl Header {
     /// use common_access_token::{Header, KeyId};
     ///
     /// let header = Header::new().with_unprotected_key_id(KeyId::string("my-key-2023"));
-    /// if let Some(KeyId::String(kid)) = header.key_id() {
-    ///     assert_eq!(kid, "my-key-2023");
-    /// }
+    /// assert_eq!(header.key_id_text().as_deref(), Some("my-key-2023"));
+    /// assert_eq!(header.key_id(), Some(KeyId::string("my-key-2023")));
     /// ```
+    ///
+    /// A `KeyId::String` is written as its UTF-8 bytes, since a `kid` is a
+    /// byte string (RFC 9052 3.1).
     pub fn with_unprotected_key_id(mut self, kid: KeyId) -> Self {
-        match kid {
-            KeyId::Binary(data) => {
-                self.unprotected.insert(labels::KID, CborValue::Bytes(data));
-            }
-            KeyId::String(data) => {
-                self.unprotected.insert(labels::KID, CborValue::Text(data));
-            }
-        }
+        let bytes = match kid {
+            KeyId::Binary(data) => data,
+            KeyId::String(data) => data.into_bytes(),
+        };
+        self.unprotected
+            .insert(labels::KID, CborValue::Bytes(bytes));
         self
     }
 
@@ -543,13 +572,16 @@ impl Header {
     /// use common_access_token::{Header, KeyId};
     ///
     /// let header = Header::new().with_protected_key_id(KeyId::string("my-key-2023"));
-    /// if let Some(KeyId::String(kid)) = header.key_id() {
-    ///     assert_eq!(kid, "my-key-2023");
-    /// }
+    /// // Written as bytes, so it reads back as Binary, equal to the original.
+    /// assert_eq!(header.key_id(), Some(KeyId::binary(b"my-key-2023".to_vec())));
+    /// assert_eq!(header.key_id(), Some(KeyId::string("my-key-2023")));
     ///
     /// let empty_header = Header::new();
     /// assert_eq!(empty_header.key_id(), None);
     /// ```
+    ///
+    /// A text `kid`, which earlier versions of this crate wrote for
+    /// `KeyId::String`, still decodes, as `KeyId::String`.
     pub fn key_id(&self) -> Option<KeyId> {
         // First check protected header
         if let Some(kid) = self.protected.get(&labels::KID) {
@@ -570,5 +602,14 @@ impl Header {
         }
 
         None
+    }
+
+    /// The key identifier as text, if it's valid UTF-8, from either header
+    ///
+    /// Use it to look up keys by name: a key ID set with `KeyId::string`
+    /// decodes as bytes, and this reads it back as the string.
+    pub fn key_id_text(&self) -> Option<String> {
+        self.key_id()
+            .and_then(|kid| kid.as_text().map(str::to_owned))
     }
 }

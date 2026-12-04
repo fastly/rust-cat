@@ -327,6 +327,10 @@ impl Token {
     pub fn verify_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         let now = options.now.unwrap_or_else(current_timestamp);
 
+        // Report a misconfiguration whatever the token holds, rather than
+        // only for tokens that pass the checks before it.
+        options.validate()?;
+
         // Check the version first: a token from another version of the spec
         // may give the other claims different meanings.
         if !options.skip_catv_check {
@@ -371,11 +375,6 @@ impl Token {
         // audiences and one of them is listed. An empty array lists no
         // recipient and never matches. An absent aud is fine (it's optional
         // for issuers) unless an audience is expected or required.
-        if options.skip_audience_check && !options.expected_audiences.is_empty() {
-            return Err(Error::InvalidClaimValue(
-                "skip_audience_check and expected audiences can't both be set".to_string(),
-            ));
-        }
         match &self.claims.registered.aud {
             None => {
                 if !options.expected_audiences.is_empty() || options.require_aud {
@@ -396,6 +395,30 @@ impl Token {
             }
         }
 
+        // Check proof of possession (RFC 8747, CTA-5007-B 4.8.1). This crate
+        // verifies no confirmation method, so the caller must confirm it has.
+        if let Some(cnf) = self.claims.custom.get(&crate::constants::cwt_keys::CNF) {
+            check_cnf_shape(cnf)?;
+            #[allow(deprecated)]
+            let verified = options.dpop_verified || options.moqt_dpop_verified;
+            if !verified {
+                let message =
+                    "cnf: the token is bound to a key, but no verified proof of possession \
+                     (dpop_verified) was given"
+                        .to_string();
+                return Err(if options.verify_moqt {
+                    // MoQ callers have matched on this variant since 0.5.
+                    Error::MoqtDpopRequired(message)
+                } else {
+                    Error::UnverifiedClaim(message)
+                });
+            }
+        }
+
+        // CTA-5007-B 4.8.2: recipients must support catdpop, and reject it
+        // when it lists a critical setting they don't understand.
+        self.dpop_settings()?;
+
         // Check CAT-specific claims
         if options.verify_catu {
             self.verify_catu_claim(options)?;
@@ -403,6 +426,10 @@ impl Token {
 
         if options.verify_catm {
             self.verify_catm_claim(options)?;
+        }
+
+        if options.verify_catnip {
+            self.verify_catnip_claim(options)?;
         }
 
         if options.verify_catreplay {
@@ -423,20 +450,14 @@ impl Token {
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
     /// provided request and revalidation capability
     fn verify_moqt_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::{cat_keys, cwt_keys, replay_values};
+        use crate::constants::{cat_keys, replay_values};
 
         let request = options.moqt_request.as_ref().ok_or_else(|| {
             Error::InvalidClaimValue("No MoQ request provided for moqt verification".to_string())
         })?;
 
-        // draft-ietf-moq-c4m-02 §4.1: a token bound to a client key with cnf
-        // must not be accepted without a valid DPoP proof. This library does
-        // not verify proofs, so the caller must confirm it has.
-        if self.claims.custom.contains_key(&cwt_keys::CNF) && !options.moqt_dpop_verified {
-            return Err(Error::MoqtDpopRequired(format!(
-                "token has a cnf claim, so {request} needs a verified DPoP proof"
-            )));
-        }
+        // draft-ietf-moq-c4m-02 §4.1 (a cnf-bound token needs a valid DPoP
+        // proof) is enforced for every token in `verify_claims`.
 
         // draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
         // single-connection use, and such a token must carry cti and exp.
@@ -447,6 +468,20 @@ impl Token {
         {
             return Err(Error::InvalidClaimValue(
                 "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
+            ));
+        }
+        // §3 also says the relay "MUST reject the token on any other
+        // connection", so single-connection use can't be left unchecked: the
+        // caller must say whether the token was seen on another connection.
+        if matches!(
+            self.claims.custom.get(&cat_keys::CATREPLAY),
+            Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
+        ) && !options.verify_catreplay
+        {
+            return Err(Error::UnverifiedClaim(
+                "catreplay: under MoQ, catreplay 1 restricts the token to one connection; \
+                 set verify_catreplay and token_seen_before (seen on another connection)"
+                    .to_string(),
             ));
         }
 
@@ -674,6 +709,61 @@ impl Token {
         Ok(())
     }
 
+    /// Verify the CATNIP claim (CTA-5007-B 4.6.9) against the client's IP
+    /// address and ASN
+    fn verify_catnip_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::cat_claims::catnip::{self, NetworkIdentifier};
+        use crate::constants::cat_keys;
+
+        if options.client_ip.is_none() && options.client_asn.is_none() {
+            return Err(Error::InvalidClaimValue(
+                "No client IP or ASN provided for CATNIP verification".to_string(),
+            ));
+        }
+        let Some(claim) = self.claims.custom.get(&cat_keys::CATNIP) else {
+            return Ok(());
+        };
+        let networks = if options.allow_unencrypted_precise_catnip {
+            catnip::parse_allowing_precise(claim)?
+        } else {
+            catnip::parse_strict(claim)?
+        };
+        if networks
+            .iter()
+            .any(|n| n.contains(options.client_ip, options.client_asn))
+        {
+            return Ok(());
+        }
+        // Entries that couldn't be evaluated for lack of context mean the
+        // client might be allowed; that's unverified, not a mismatch.
+        let lists_asns = networks
+            .iter()
+            .any(|n| matches!(n, NetworkIdentifier::Asn(_)));
+        // Addresses only parse with allow_unencrypted_precise_catnip, and
+        // need the client's IP just as prefixes do.
+        let lists_prefixes = networks.iter().any(|n| {
+            matches!(
+                n,
+                NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+            )
+        });
+        if (lists_asns && options.client_asn.is_none())
+            || (lists_prefixes && options.client_ip.is_none())
+        {
+            return Err(Error::UnverifiedClaim(format!(
+                "catnip: the client matches none of the networks checked, and {} wasn't given",
+                if lists_asns && options.client_asn.is_none() {
+                    "client_asn"
+                } else {
+                    "client_ip"
+                }
+            )));
+        }
+        Err(Error::InvalidNetworkClaim(
+            "the client isn't in any network the catnip claim lists".to_string(),
+        ))
+    }
+
     /// Verify the CATM (HTTP method) claim against the provided method
     fn verify_catm_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
@@ -704,15 +794,30 @@ impl Token {
             }
         };
 
-        // Check if the provided method is in the allowed methods list
-        let method_upper = method.to_uppercase();
-        let method_allowed = allowed_methods.iter().any(|m| {
-            if let CborValue::Text(allowed) = m {
-                allowed.to_uppercase() == method_upper
-            } else {
-                false
-            }
-        });
+        // CTA-5007-B 4.6.11: `[ + tstr ]`, compared case-sensitively, and a
+        // token with more members than the recipient processes is invalid.
+        if allowed_methods.is_empty() {
+            return Err(Error::InvalidMethodClaim(
+                "CATM claim lists no methods".to_string(),
+            ));
+        }
+        if allowed_methods.len() > MAX_CATM_METHODS {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM claim lists {} methods; at most {MAX_CATM_METHODS} are processed",
+                allowed_methods.len()
+            )));
+        }
+        if let Some(bad) = allowed_methods
+            .iter()
+            .find(|m| !matches!(m, CborValue::Text(_)))
+        {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM members must be text, got {bad:?}"
+            )));
+        }
+        let method_allowed = allowed_methods
+            .iter()
+            .any(|m| matches!(m, CborValue::Text(allowed) if allowed == method));
 
         if !method_allowed {
             return Err(Error::InvalidMethodClaim(format!(
@@ -858,6 +963,18 @@ impl Token {
     }
 
     // Note: signature_input method removed as we now use mac0_input for HMAC algorithms
+
+    /// The token's DPoP settings (`catdpop`, CTA-5007-B 4.8.2), checked, or
+    /// `None` without the claim. The caller that verifies the DPoP proof
+    /// applies them: it must use the `window` when there is one, and treat
+    /// the proof's `jti` as the mode says.
+    pub fn dpop_settings(&self) -> Result<Option<crate::cat_claims::catdpop::DpopSettings>, Error> {
+        self.claims
+            .custom
+            .get(&crate::constants::cat_keys::CATDPOP)
+            .map(crate::cat_claims::catdpop::parse)
+            .transpose()
+    }
 
     /// Every claim, exactly as encoded, by label
     ///
@@ -1394,6 +1511,17 @@ pub struct VerificationOptions {
     pub skip_catv_check: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
+    /// Verify the CATNIP claim against `client_ip` and `client_asn`
+    pub verify_catnip: bool,
+    /// The client's IP address, for the CATNIP check
+    pub client_ip: Option<std::net::IpAddr>,
+    /// The client's autonomous system number, for the CATNIP check. This
+    /// crate can't look it up.
+    pub client_asn: Option<u32>,
+    /// Accept CATNIP full addresses and over-long prefixes. **Not
+    /// CTA-5007-B conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`].
+    pub allow_unencrypted_precise_catnip: bool,
     /// URI to verify against CATU claim
     ///
     /// Remove the token itself from the URI first, if it's carried there
@@ -1437,7 +1565,9 @@ pub struct VerificationOptions {
     ///
     /// Tokens without a moqt claim are denied. Tokens with a `cnf` claim are
     /// denied unless `moqt_dpop_verified` is set. Tokens with `catreplay` 1
-    /// but no `cti` or no `exp` are rejected.
+    /// but no `cti` or no `exp` are rejected, as are such tokens when
+    /// `verify_catreplay` isn't set to state whether they were seen on
+    /// another connection.
     pub verify_moqt: bool,
     /// MoQ request to verify against the moqt claim
     pub moqt_request: Option<MoqtRequest>,
@@ -1445,11 +1575,16 @@ pub struct VerificationOptions {
     pub moqt_revalidation: MoqtRevalidation,
     /// Labels under which the moqt and moqt-reval claims are read
     pub moqt_claim_labels: MoqtClaimLabels,
-    /// Whether the caller has verified the DPoP proof for this MoQ action
-    ///
-    /// This library does not verify DPoP proofs. Under `verify_moqt`, a token
-    /// with a `cnf` claim is rejected unless this is `true`.
+    /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
+    #[deprecated(
+        since = "0.6.0",
+        note = "use `dpop_verified`, which covers every token"
+    )]
     pub moqt_dpop_verified: bool,
+    /// Whether the caller has verified the proof of possession that the
+    /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
+    /// this is `true`: see [`VerificationOptions::dpop_verified`].
+    pub dpop_verified: bool,
 }
 
 impl Default for VerificationOptions {
@@ -1461,9 +1596,20 @@ impl Default for VerificationOptions {
 }
 
 impl VerificationOptions {
+    /// Reject options that contradict each other
+    fn validate(&self) -> Result<(), Error> {
+        if self.skip_audience_check && !self.expected_audiences.is_empty() {
+            return Err(Error::InvalidOptions(
+                "skip_audience_check and expected audiences can't both be set".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
+        #[allow(deprecated)]
         Self {
             verify_exp: true,
             require_exp: false,
@@ -1476,6 +1622,10 @@ impl VerificationOptions {
             skip_audience_check: false,
             skip_catv_check: false,
             verify_catu: false,
+            verify_catnip: false,
+            client_ip: None,
+            client_asn: None,
+            allow_unencrypted_precise_catnip: false,
             uri: None,
             verify_catm: false,
             http_method: None,
@@ -1490,6 +1640,7 @@ impl VerificationOptions {
             moqt_revalidation: MoqtRevalidation::Unsupported,
             moqt_claim_labels: MoqtClaimLabels::default(),
             moqt_dpop_verified: false,
+            dpop_verified: false,
         }
     }
 
@@ -1579,7 +1730,7 @@ impl VerificationOptions {
     /// The `aud` value is still validated when the token is decoded, and
     /// [`VerificationOptions::require_aud`] still requires it to be present.
     /// Setting this together with an expected audience is rejected as
-    /// contradictory.
+    /// contradictory, with `Error::InvalidOptions`.
     pub fn skip_audience_check(mut self, skip: bool) -> Self {
         self.skip_audience_check = skip;
         self
@@ -1600,6 +1751,51 @@ impl VerificationOptions {
     /// otherwise follow version 1.
     pub fn skip_catv_check(mut self, skip: bool) -> Self {
         self.skip_catv_check = skip;
+        self
+    }
+
+    /// Set whether to verify the CATNIP claim (CTA-5007-B 4.6.9)
+    ///
+    /// The token is accepted if `client_ip` is in one of its IP prefixes or
+    /// `client_asn` is one of its ASNs, and rejected with
+    /// `Error::InvalidNetworkClaim` otherwise. Pass at least one of them. If
+    /// the client matches nothing checked, but the claim lists ASNs and no
+    /// `client_asn` was given (or prefixes and no `client_ip`), it's rejected
+    /// with `Error::UnverifiedClaim`. The claim must follow CTA-5007-B: full
+    /// addresses, IPv4 prefixes longer than /24 and IPv6 prefixes longer than
+    /// /56 make the token invalid, as do ASN ranges and ASN 0 (see
+    /// [`catnip::parse_strict`](crate::cat_claims::catnip::parse_strict)).
+    pub fn verify_catnip(mut self, verify: bool) -> Self {
+        self.verify_catnip = verify;
+        self
+    }
+
+    /// Set the client's IP address for the CATNIP check
+    pub fn client_ip(mut self, ip: std::net::IpAddr) -> Self {
+        self.client_ip = Some(ip);
+        self
+    }
+
+    /// Set the client's autonomous system number for the CATNIP check
+    pub fn client_asn(mut self, asn: u32) -> Self {
+        self.client_asn = Some(asn);
+        self
+    }
+
+    /// Accept CATNIP entries that are a full IP address, or a prefix longer
+    /// than /24 (IPv4) or /56 (IPv6), and match them normally.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.9 says such entries make
+    /// the request invalid in an unencrypted token, which keeps precise
+    /// client addresses out of tokens that often travel in URLs and logs;
+    /// this crate has no encrypted CWTs, so by default they're rejected with
+    /// `Error::InvalidNetworkClaim`. They only narrow which clients the token
+    /// allows, so accepting them doesn't widen access. Use this for
+    /// deployments that bind tokens to an exact client address, or for
+    /// draft-ietf-moq-c4m-02's example tokens, which list a full address.
+    /// ASN ranges and ASN 0 are still rejected.
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_precise_catnip = allow;
         self
     }
 
@@ -1708,15 +1904,47 @@ impl VerificationOptions {
         self
     }
 
-    /// Confirm that the DPoP proof accompanying this MoQ action was verified
+    /// Confirm that the proof of possession the token's `cnf` claim requires
+    /// was verified.
     ///
-    /// Under draft-ietf-moq-c4m-02 §4.1, a relay must not accept a token that
-    /// has a `cnf` claim unless the action comes with a valid DPoP proof. This
-    /// library does not verify DPoP proofs, so it rejects such tokens unless
-    /// the caller sets this. Set it only after you have performed every check
-    /// in §4.3.
+    /// A token with a `cnf` claim is bound to a key, and is only valid when
+    /// the request proves possession of it. CTA-5007-B 4.8.1 says "A recipient
+    /// MUST reject a "cnf" claim in a CAT that has a "jkt" member that is not
+    /// associated with a verifiable DPoP proof" (RFC 9449), and
+    /// draft-ietf-moq-c4m-02 4.1 requires the same of MoQ relays. This library
+    /// verifies no proof of possession, so `verify_claims` rejects every token
+    /// with a `cnf` claim unless this is set: with `Error::UnverifiedClaim`,
+    /// or `Error::MoqtDpopRequired` under [`VerificationOptions::verify_moqt`].
+    ///
+    /// Set it only after verifying the proof for the confirmation method the
+    /// token names: for `jkt` ([`cnf_methods::JKT`]), a DPoP proof whose
+    /// key's JWK SHA-256 thumbprint equals the `jkt` value, with every check
+    /// RFC 9449 4.3 (and, for MoQ, draft-ietf-moq-c4m-02 4.3) requires. A
+    /// malformed `cnf` is rejected with `Error::InvalidClaimValue` either way.
+    ///
+    /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
+    pub fn dpop_verified(mut self, verified: bool) -> Self {
+        self.dpop_verified = verified;
+        // The deprecated field is ORed in, so clear it: dpop_verified(false)
+        // must revoke a confirmation however it was given.
+        #[allow(deprecated)]
+        {
+            self.moqt_dpop_verified = false;
+        }
+        self
+    }
+
+    /// Former MoQ-only name of [`VerificationOptions::dpop_verified`]
+    #[deprecated(
+        since = "0.6.0",
+        note = "use `dpop_verified`, which covers every token"
+    )]
+    #[allow(deprecated)]
     pub fn moqt_dpop_verified(mut self, verified: bool) -> Self {
+        // Writes its own field, so assigning the field afterwards still
+        // controls the outcome, and clears the new one, which is ORed in.
         self.moqt_dpop_verified = verified;
+        self.dpop_verified = false;
         self
     }
 }
@@ -2280,6 +2508,40 @@ fn normalize_percent_encoding(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
+/// Check the shape of a `cnf` claim (RFC 8747, CTA-5007-B 4.8.1): a map
+/// naming a confirmation method, with a `jkt` a 32-byte SHA-256 thumbprint.
+fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
+    use crate::constants::cnf_methods;
+    let CborValue::Map(methods) = cnf else {
+        return Err(Error::InvalidClaimValue(
+            "cnf: expected a map of confirmation methods".to_string(),
+        ));
+    };
+    // RFC 8747 3.1: the claim represents a proof-of-possession key.
+    if methods.is_empty() {
+        return Err(Error::InvalidClaimValue(
+            "cnf: names no confirmation method".to_string(),
+        ));
+    }
+    // CTA-5007-B 4.8.1: jkt is a SHA-256 thumbprint.
+    match methods.get(&cnf_methods::JKT) {
+        None => Ok(()),
+        Some(CborValue::Bytes(jkt)) if jkt.len() == 32 => Ok(()),
+        Some(other) => Err(Error::InvalidClaimValue(format!(
+            "cnf: jkt must be a 32-byte SHA-256 thumbprint, got {other:?}"
+        ))),
+    }
+}
+
+/// The most `catm` members this crate processes. CTA-5007-B 4.6.11 requires
+/// recipients to process at least 50, and a token with more members than the
+/// recipient processes is invalid.
+pub const MAX_CATM_METHODS: usize = 64;
+const _: () = assert!(
+    MAX_CATM_METHODS >= 50,
+    "CTA-5007-B 4.6.11 requires at least 50"
+);
+
 /// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
 /// The value must be the unsigned integer 1; another unsigned integer is a
 /// version this crate doesn't support, and any other value is malformed.
@@ -2324,6 +2586,11 @@ fn verify_regex_match(
             "Malformed CATU regex group value for {component_name}: expected text or null, got {bad:?}"
         )));
     }
+    check_posix_ere(pattern).map_err(|reason| {
+        Error::InvalidUriClaim(format!(
+            "Unsupported CATU regex syntax in '{pattern}': {reason}"
+        ))
+    })?;
     let regex = Regex::new(pattern)
         .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
     // captures_len counts the implicit group 0, the whole match.
@@ -2347,6 +2614,103 @@ fn verify_regex_match(
         )));
     }
     Ok(())
+}
+
+/// Reject CATU regex syntax that POSIX ERE (the syntax CTA-5007-B 4.6.10
+/// specifies) and the Rust regex engine read differently, so a pattern
+/// never matches URIs its issuer didn't intend.
+///
+/// Accepted: literals; `.` `^` `$` `|` `(` `)` `*` `+` `?` and `{m}`
+/// `{m,}` `{m,n}`; a backslash before ASCII punctuation (`\.` `\/` `\*`),
+/// which both read as that character; and bracket expressions (`[a-z]`,
+/// `[^0-9]`, a leading `]` as a literal) with the POSIX character classes
+/// such as `[[:digit:]]`.
+///
+/// Rejected, although the Rust engine would compile them:
+/// - a backslash inside a bracket expression, which POSIX reads literally
+///   (`[\d]` is a backslash or a `d`) and Rust as an escape;
+/// - a `[` inside a bracket expression other than a `[:class:]`, which
+///   POSIX reads literally and Rust as a nested class, and the set
+///   operators `&&` `--` `~~`; collating elements `[.x.]` and equivalence
+///   classes `[=x=]`, which Rust doesn't support;
+/// - a backslash before a letter, digit, space or non-ASCII character:
+///   `\d` `\w` `\s` `\b` `\p{..}` `\x..` `\A` `\z` `\Q` and the like,
+///   which aren't POSIX ERE, and back-references;
+/// - `(?` groups and flags (`(?i)`, `(?:..)`, named groups);
+/// - `{,n}`.
+fn check_posix_ere(pattern: &str) -> Result<(), String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => match chars.get(i + 1) {
+                Some(c) if c.is_ascii_punctuation() => i += 2,
+                Some(c) => return Err(format!("the escape \\{c} isn't POSIX ERE")),
+                None => return Err("a trailing backslash".to_string()),
+            },
+            '(' if chars.get(i + 1) == Some(&'?') => {
+                return Err("(? groups and flags aren't POSIX ERE".to_string())
+            }
+            '{' if chars.get(i + 1) == Some(&',') => return Err("{,n} isn't POSIX ERE".to_string()),
+            '[' => i = check_posix_bracket(&chars, i)?,
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Checks the bracket expression starting at `chars[start]` (a `[`) and
+/// returns the index just past its closing `]`.
+fn check_posix_bracket(chars: &[char], start: usize) -> Result<usize, String> {
+    const CLASSES: [&str; 12] = [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ];
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'^') {
+        i += 1;
+    }
+    // A `]` first in the list is a literal, in both dialects.
+    if chars.get(i) == Some(&']') {
+        i += 1;
+    }
+    loop {
+        let next = chars.get(i + 1).copied();
+        match chars.get(i) {
+            None => return Err("an unterminated bracket expression".to_string()),
+            Some(']') => return Ok(i + 1),
+            Some('\\') => {
+                return Err(
+                    "a backslash in a bracket expression is literal in POSIX ERE".to_string(),
+                )
+            }
+            Some('[') => match next {
+                Some(':') => {
+                    let name_start = i + 2;
+                    let end = (name_start..chars.len().saturating_sub(1))
+                        .find(|&j| chars[j] == ':' && chars[j + 1] == ']')
+                        .ok_or("an unterminated [: character class")?;
+                    let name: String = chars[name_start..end].iter().collect();
+                    if !CLASSES.contains(&name.as_str()) {
+                        return Err(format!("[:{name}:] isn't a POSIX character class"));
+                    }
+                    i = end + 2;
+                }
+                Some('.') | Some('=') => {
+                    return Err(
+                        "collating elements and equivalence classes aren't supported".to_string(),
+                    )
+                }
+                _ => return Err("a [ in a bracket expression is literal in POSIX ERE".to_string()),
+            },
+            Some(&c @ ('&' | '-' | '~')) if next == Some(c) => {
+                return Err(format!(
+                    "{c}{c} in a bracket expression is a set operation, not POSIX ERE"
+                ))
+            }
+            Some(_) => i += 1,
+        }
+    }
 }
 
 /// Maximum nesting depth of maps and arrays accepted when decoding.
