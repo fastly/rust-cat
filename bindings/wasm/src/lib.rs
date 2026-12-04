@@ -108,7 +108,8 @@ export interface TokenSpec {
    * that's bytes or names a byte-string claim; catalpn 1 to 50 distinct
    * byte strings; catgeoalt an altitude and a non-negative deviation; cattpk
    * a DER SubjectPublicKeyInfo; catifdata text or an array of text; and
-   * catgeocoord is refused, as it must be encrypted (all `InvalidClaimValue`);
+   * catgeocoord is refused, as it must be encrypted, unless
+   * `allowUnencryptedCatgeocoord` is set (all `InvalidClaimValue`);
    * catdpop must list no critical setting and have unsigned `window` and `jti`
    * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
    * prefixes up to /56 or positive ASNs, not full addresses
@@ -145,6 +146,13 @@ export interface TokenSpec {
    * are still refused.
    */
   allowUnencryptedPreciseCatnip?: boolean;
+  /**
+   * Sign a `catgeocoord` claim, which is otherwise refused. **Not CTA-5007-B
+   * conformant**: 4.6.15 requires it to be conveyed encrypted, and these
+   * tokens aren't, so only recipients that have agreed the exception accept
+   * it.
+   */
+  allowUnencryptedCatgeocoord?: boolean;
 }
 
 /** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
@@ -450,6 +458,7 @@ pub fn sign_token(
             "moqtReval",
             "moqtLabels",
             "allowUnencryptedPreciseCatnip",
+            "allowUnencryptedCatgeocoord",
         ],
     )?;
 
@@ -559,6 +568,9 @@ pub fn sign_token(
     // can sign malformed claims for negative tests, signToken never does.
     if let Some(allow) = spec.boolean("allowUnencryptedPreciseCatnip")? {
         builder = builder.allow_unencrypted_precise_catnip(allow);
+    }
+    if let Some(allow) = spec.boolean("allowUnencryptedCatgeocoord")? {
+        builder = builder.allow_unencrypted_catgeocoord(allow);
     }
     builder
         .validate_claims()

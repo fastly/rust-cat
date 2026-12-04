@@ -176,7 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `catalpn::create` (§4.6.12): 1 to 50 distinct ALPN protocol IDs.
   - `catgeocoord::create` (§4.6.15): WGS84 locations. The claim MUST be
     conveyed encrypted and this crate's tokens aren't, so `validate_claims`
-    refuses it.
+    refuses it unless `TokenBuilder::allow_unencrypted_catgeocoord(true)` is
+    set, which isn't conformant.
   - `catgeoalt::create` (§4.6.17): an altitude and a non-negative deviation.
   - `cattpk::create` (§4.6.18): a DER SubjectPublicKeyInfo, parsed to check.
   - `catifdata::text`, `list` and `template` (§4.7.3): text for the token a

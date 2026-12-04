@@ -147,7 +147,7 @@ fn validate_claims_checks_a_catpor_reference() {
         CborValue::Array(vec![
             CborValue::Float(0.5),
             CborValue::Bytes(vec![1]),
-            CborValue::Integer(-1),
+            CborValue::Float(-0.0),
         ]),
     ] {
         assert!(
@@ -380,4 +380,82 @@ fn catifdata_in_a_catif_template_matches_4_9_1_2() {
     )]);
     assert!(message(bad)
         .contains("catifdata: in a catif token, items are text, integers or claim sets"));
+}
+
+#[test]
+fn catgeocoord_signs_only_with_the_non_conformant_opt_in() {
+    let claim = catgeocoord::create([Location::new(39.9526, -75.1652, 5000)]).unwrap();
+    let builder = || {
+        TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(cat_keys::CATGEOCOORD, claim.clone())
+            .validate_claims()
+    };
+    assert!(builder().sign(KEY).is_err());
+    assert!(builder()
+        .allow_unencrypted_catgeocoord(false)
+        .sign(KEY)
+        .is_err());
+    builder()
+        .allow_unencrypted_catgeocoord(true)
+        .sign(KEY)
+        .unwrap();
+    // The shape is still checked.
+    assert!(TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(
+            cat_keys::CATGEOCOORD,
+            CborValue::Array(vec![CborValue::Array(vec![
+                CborValue::Integer(91),
+                CborValue::Integer(0),
+                CborValue::Integer(1),
+            ])]),
+        )
+        .validate_claims()
+        .allow_unencrypted_catgeocoord(true)
+        .sign(KEY)
+        .is_err());
+    // A catgeocoord in a catif token template is refused whatever the outer
+    // builder allows: the recipient signs that token.
+    let catif = catif::create([(
+        cwt_keys::EXP,
+        catif::Action::new(307).header(
+            "Location",
+            vec![catif::Part::token([(cat_keys::CATGEOCOORD, claim.clone())])],
+        ),
+    )]);
+    assert!(message(catif).contains("encrypted claim"));
+}
+
+#[test]
+fn a_catpor_expiration_is_a_numeric_date() {
+    // As for exp (CTA-5007-B 4.5): negative dates are valid, negative zero
+    // and non-finite floats aren't.
+    let por = |exp: CborValue| {
+        CborValue::Array(vec![CborValue::Float(0.5), CborValue::Bytes(vec![1]), exp])
+    };
+    for ok in [
+        CborValue::Integer(-1),
+        CborValue::Integer(0),
+        CborValue::Float(-1.5),
+        CborValue::Float(0.0),
+        CborValue::Float(1_700_000_000.5),
+    ] {
+        sign_validated(vec![(cat_keys::CATPOR, por(ok.clone()))])
+            .unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+    }
+    for bad in [
+        CborValue::Float(-0.0),
+        CborValue::Float(f64::NAN),
+        CborValue::Float(f64::INFINITY),
+        CborValue::Text("soon".into()),
+    ] {
+        assert!(
+            matches!(
+                sign_validated(vec![(cat_keys::CATPOR, por(bad.clone()))]),
+                Err(Error::InvalidClaimValue(m)) if m.starts_with("catpor: the expiration must be a NumericDate")
+            ),
+            "{bad:?}"
+        );
+    }
 }

@@ -624,6 +624,15 @@ test("CAT claims are validated as verifiers check them before signing", () => {
   ]) {
     throwsCat(() => sign({ claims: new Map([[label, value]]) }), "InvalidClaimValue");
   }
+  // catgeocoord signs only with the non-conformant opt-in.
+  const geo = new Map([[ClaimKey.Catgeocoord, [[39.95, -75.16, 5000]]]]);
+  sign({ claims: geo, allowUnencryptedCatgeocoord: true });
+  throwsCat(() => sign({ claims: geo, allowUnencryptedCatgeocoord: false }), "InvalidClaimValue");
+  throwsCat(
+    () => sign({ claims: new Map([[ClaimKey.Catgeocoord, [[91, 0, 1]]]]), allowUnencryptedCatgeocoord: true }),
+    "InvalidClaimValue",
+  );
+  assert.throws(() => sign({ claims: geo, allowUnencryptedCatgeocoord: "yes" }), TypeError);
   decodeToken(
     sign({
       cti: Uint8Array.of(9),

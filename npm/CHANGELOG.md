@@ -82,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `signToken` also checks `catpor`, `catalpn`, `catgeoalt`, `cattpk` and
   `catifdata` in `spec.claims` as the crate's builders do, and refuses
   `catgeocoord`, which CTA-5007-B requires to be encrypted
-  (`InvalidClaimValue`).
+  (`InvalidClaimValue`), unless `allowUnencryptedCatgeocoord` is set, which
+  isn't conformant.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

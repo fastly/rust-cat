@@ -1863,7 +1863,13 @@ pub mod catif {
             .map(|(label, value)| (label.clone(), value.clone()))
             .collect();
         crate::claims::Claims::try_from_map(&filled)
-            .and_then(|claims| claims.validate(&[crate::constants::moqt_keys::MOQT], false, true))
+            .and_then(|claims| {
+                claims.validate(&crate::claims::ValidateOptions {
+                    moqt_labels: &[crate::constants::moqt_keys::MOQT],
+                    in_catif_template: true,
+                    ..Default::default()
+                })
+            })
             .map_err(|e| format!("the token in header {name} has an invalid claim: {e}"))
     }
 
@@ -2170,9 +2176,12 @@ pub mod catpor {
                 )))
             }
         };
+        // A NumericDate, as for exp (CTA-5007-B 4.5): an integer, negative
+        // ones included, or a finite float other than negative zero
         if let Some(expiration) = parts.get(2) {
-            match read_number(expiration) {
-                Some(e) if e >= 0.0 && e.is_finite() => {}
+            match expiration {
+                CborValue::Integer(_) => {}
+                CborValue::Float(f) if f.is_finite() && !(*f == 0.0 && f.is_sign_negative()) => {}
                 _ => {
                     return Err(invalid(format!(
                         "the expiration must be a NumericDate, got {expiration:?}"
@@ -2273,8 +2282,9 @@ pub mod catalpn {
 /// that is not conveyed within an encrypted claim to be invalid". This
 /// crate's tokens aren't encrypted, so
 /// [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
-/// (and the JavaScript `signToken`) refuse a token that carries one. This
-/// builds the claim value for a token encrypted by other means.
+/// (and the JavaScript `signToken`) refuse a token that carries one, unless
+/// [`TokenBuilder::allow_unencrypted_catgeocoord`](crate::TokenBuilder::allow_unencrypted_catgeocoord)
+/// (`allowUnencryptedCatgeocoord`) is set, which isn't conformant.
 ///
 /// ```
 /// use common_access_token::catgeocoord::{self, Location};
@@ -2376,12 +2386,17 @@ pub mod catgeocoord {
     }
 
     /// The sign-time check: CTA-5007-B 4.6.15 makes an unencrypted
-    /// catgeocoord invalid, and this crate's tokens aren't encrypted
-    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+    /// catgeocoord invalid, and this crate's tokens aren't encrypted, so it's
+    /// refused unless `allow_unencrypted` (not conformant)
+    pub(crate) fn validate(value: &CborValue, allow_unencrypted: bool) -> Result<(), Error> {
         validate_shape(value)?;
+        if allow_unencrypted {
+            return Ok(());
+        }
         Err(Error::InvalidClaimValue(
             "catgeocoord must be conveyed in an encrypted claim (CTA-5007-B 4.6.15), and this \
-             crate's tokens aren't encrypted"
+             crate's tokens aren't encrypted; TokenBuilder::allow_unencrypted_catgeocoord is \
+             the non-conformant opt-out"
                 .to_string(),
         ))
     }

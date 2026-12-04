@@ -966,19 +966,17 @@ impl Claims {
 
     /// Checks the CAT claims that [`TokenBuilder::validate_claims`] covers,
     /// with the checks their builders and verifiers apply, and, when a label
-    /// in `moqt_labels` holds a claim (so the token is for MoQ), the MoQ
-    /// single-connection rule. `allow_precise_catnip` accepts full addresses
-    /// and longer prefixes in `catnip`, as
-    /// [`TokenBuilder::allow_unencrypted_precise_catnip`] does.
+    /// in `options.moqt_labels` holds a claim (so the token is for MoQ), the
+    /// MoQ single-connection rule
     ///
     /// [`TokenBuilder::validate_claims`]: crate::TokenBuilder::validate_claims
-    /// [`TokenBuilder::allow_unencrypted_precise_catnip`]: crate::TokenBuilder::allow_unencrypted_precise_catnip
-    pub(crate) fn validate(
-        &self,
-        moqt_labels: &[i32],
-        allow_precise_catnip: bool,
-        in_catif_template: bool,
-    ) -> Result<(), Error> {
+    pub(crate) fn validate(&self, options: &ValidateOptions<'_>) -> Result<(), Error> {
+        let ValidateOptions {
+            moqt_labels,
+            allow_precise_catnip,
+            allow_unencrypted_catgeocoord,
+            in_catif_template,
+        } = *options;
         use crate::cat_claims::{
             catalpn, catdpop, catgeoalt, catgeocoord, cath, catif, catifdata, catm, catnip, catpor,
             catr, catreplay, cattpk,
@@ -999,7 +997,9 @@ impl Claims {
                 cat_keys::CATH => cath::validate(value)?,
                 cat_keys::CATIF => catif::validate(value)?,
                 cat_keys::CATALPN => catalpn::validate(value)?,
-                cat_keys::CATGEOCOORD => catgeocoord::validate(value)?,
+                cat_keys::CATGEOCOORD => {
+                    catgeocoord::validate(value, allow_unencrypted_catgeocoord)?
+                }
                 cat_keys::CATGEOALT => catgeoalt::validate(value)?,
                 cat_keys::CATTPK => cattpk::validate(value)?,
                 cat_keys::CATIFDATA => catifdata::validate(value, in_catif_template)?,
@@ -1056,6 +1056,22 @@ fn invalid(key: i32, reason: &str) -> Error {
         Some(name) => format!("{name} {reason}"),
         None => format!("claim {key} {reason}"),
     })
+}
+
+/// What [`Claims::validate`] allows beyond the default, strict checks
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ValidateOptions<'a> {
+    /// Labels a `moqt` claim may be under, besides the default
+    pub moqt_labels: &'a [i32],
+    /// Accept full addresses and longer prefixes in `catnip`, as
+    /// `TokenBuilder::allow_unencrypted_precise_catnip` does
+    pub allow_precise_catnip: bool,
+    /// Accept `catgeocoord` in an unencrypted token, as
+    /// `TokenBuilder::allow_unencrypted_catgeocoord` does
+    pub allow_unencrypted_catgeocoord: bool,
+    /// The claims are a `catif` token template, whose `catifdata` can also
+    /// hold replacers and claim sets
+    pub in_catif_template: bool,
 }
 
 fn text_claim(map: &ClaimsMap, key: i32) -> Result<Option<String>, Error> {
