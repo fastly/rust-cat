@@ -254,33 +254,6 @@ fn test_catnip_rejects_invalid_input() {
                 ]),
             ),
         ),
-        (
-            "IPv4 prefix address with a trailing zero byte",
-            tag(
-                52,
-                CborValue::Array(vec![
-                    CborValue::Integer(8),
-                    CborValue::Bytes(vec![10, 0, 0, 0]),
-                ]),
-            ),
-        ),
-        (
-            "IPv4 /0 prefix address of a single zero byte",
-            tag(
-                52,
-                CborValue::Array(vec![CborValue::Integer(0), CborValue::Bytes(vec![0])]),
-            ),
-        ),
-        (
-            "IPv6 prefix address with a trailing zero byte",
-            tag(
-                54,
-                CborValue::Array(vec![
-                    CborValue::Integer(32),
-                    CborValue::Bytes(vec![0x20, 0x01, 0x0d, 0xb8, 0x00]),
-                ]),
-            ),
-        ),
         ("unknown tag", tag(99, CborValue::Bytes(vec![1, 2, 3, 4]))),
         ("negative ASN", CborValue::Integer(-1)),
         (
@@ -328,5 +301,33 @@ fn test_catnip_encoding_rejects_entries_decoding_would_reject() {
     for id in &valid {
         let cbor = id.to_cbor().unwrap();
         assert_eq!(&NetworkIdentifier::from_cbor(&cbor).unwrap(), id);
+    }
+}
+
+#[test]
+fn catnip_prefix_trailing_zero_bytes_are_accepted() {
+    // RFC 9164 has encoders omit them; they're accepted for interoperability
+    // with CTA-5007-B's own example, and decode to the canonical prefix.
+    let tag = |t: u64, len: i64, bytes: Vec<u8>| {
+        CborValue::Tag(
+            t,
+            Box::new(CborValue::Array(vec![
+                CborValue::Integer(len),
+                CborValue::Bytes(bytes),
+            ])),
+        )
+    };
+    for (value, expected) in [
+        (tag(52, 8, vec![10, 0, 0, 0]), "10.0.0.0/8"),
+        (tag(52, 0, vec![0]), "0.0.0.0/0"),
+        (
+            tag(54, 32, vec![0x20, 0x01, 0x0d, 0xb8, 0x00]),
+            "2001:db8::/32",
+        ),
+    ] {
+        let id = NetworkIdentifier::from_cbor(&value).unwrap();
+        assert_eq!(id, NetworkIdentifier::parse(expected).unwrap());
+        // Re-encoding writes the canonical form.
+        assert_ne!(id.to_cbor().unwrap(), value);
     }
 }

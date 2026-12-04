@@ -956,7 +956,7 @@ fn test_moqt_subscribe_tracks_is_namespace_scoped() {
 }
 
 #[test]
-fn test_moqt_catreplay_single_connection_requires_cti_and_exp() {
+fn test_moqt_catreplay_single_connection_requires_cti_exp_and_a_stated_binding() {
     let scope = || MoqtClaim::new(vec![MoqtScope::new([Subscribe])]);
     let request = || track(Subscribe, &["a"], "t");
     let build = |cti: bool, exp: bool| {
@@ -977,11 +977,21 @@ fn test_moqt_catreplay_single_connection_requires_cti_and_exp() {
         Token::from_bytes(&token.to_bytes().unwrap()).unwrap()
     };
 
-    assert!(build(true, true).verify_claims(&options(request())).is_ok());
+    // The relay must say whether the token was seen on another connection.
+    assert!(matches!(
+        build(true, true).verify_claims(&options(request())),
+        Err(Error::UnverifiedClaim(m)) if m.starts_with("catreplay")
+    ));
+    let first_use = || {
+        options(request())
+            .verify_catreplay(true)
+            .token_seen_before(false)
+    };
+    assert!(build(true, true).verify_claims(&first_use()).is_ok());
     for (cti, exp) in [(false, true), (true, false), (false, false)] {
         assert!(
             matches!(
-                build(cti, exp).verify_claims(&options(request())),
+                build(cti, exp).verify_claims(&first_use()),
                 Err(Error::InvalidClaimValue(_))
             ),
             "cti={cti} exp={exp} should be rejected"
@@ -1042,11 +1052,11 @@ fn test_moqt_cnf_requires_dpop_confirmation() {
         Err(Error::MoqtDpopRequired(_))
     ));
     assert!(token
-        .verify_claims(&options(request()).moqt_dpop_verified(true))
+        .verify_claims(&options(request()).dpop_verified(true))
         .is_ok());
     // Confirming DPoP does not bypass the scope check
     assert!(matches!(
-        token.verify_claims(&options(track(Publish, &["a"], "t")).moqt_dpop_verified(true)),
+        token.verify_claims(&options(track(Publish, &["a"], "t")).dpop_verified(true)),
         Err(Error::MoqtNotAuthorized(_))
     ));
 }
@@ -1123,7 +1133,7 @@ fn test_moqt_draft02_dpop_example_token() {
         token.verify_claims(&at(live())),
         Err(Error::MoqtDpopRequired(_))
     ));
-    let proven = |request| at(request).moqt_dpop_verified(true);
+    let proven = |request| at(request).dpop_verified(true);
     assert!(token.verify_claims(&proven(live())).is_ok());
     assert!(token
         .verify_claims(&proven(track(
@@ -1593,7 +1603,7 @@ fn test_draft02_cbor_geographic_claims() {
     let payload = "a419011a6639713879796b19013c8262555362434119013d8183fb4042e32fec56d5d0\
                    fbc05e9ad77318fc50186419013e820a05";
     let token = decode_cbor_vector(payload);
-    assert_eq!(token.get_custom_string(282), Some("9q8yyk"));
+    assert_eq!(token.get_custom_string(cat_keys::GEOHASH), Some("9q8yyk"));
     assert_eq!(
         token.get_custom_claim(cat_keys::CATGEOISO3166),
         Some(&arr(vec![text("US"), text("CA")]))
@@ -1727,7 +1737,7 @@ fn test_moqt_draft02_dpop_vectors_require_proof() {
         // claim
         assert!(
             matches!(
-                token.verify_claims(&at().moqt_dpop_verified(true)),
+                token.verify_claims(&at().dpop_verified(true)),
                 Err(Error::MoqtNotAuthorized(_))
             ),
             "{id}"
