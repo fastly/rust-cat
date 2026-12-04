@@ -39,6 +39,10 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 - an HMAC computed over the COSE_Sign1 structure;
 - a `catnip` claim with a full address or a prefix longer than /24 or /56;
 - a CATU regex using syntax that isn't POSIX ERE;
+- a `catm` claim whose methods differ from the request's only in case, or
+  that is empty or has a member that isn't text;
+- a `catdpop` claim of the wrong shape, or whose `crit` lists a setting this
+  crate doesn't understand;
 - under MoQ, `catreplay` 1 without `verify_catreplay` and `token_seen_before`.
 
 ### Changed

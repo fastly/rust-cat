@@ -240,11 +240,17 @@ Tokens that fail to decode, sign or verify throw an `Error` with
 lists them all). Bad arguments throw a `TypeError`.
 
 ```js
+// CTA-5007-B §4.6.10: if the token came in the URL, remove it without
+// re-encoding the rest of the URL. TOKEN_PARAM is whatever name your issuers
+// use; the spec's examples use "CAT". A path-style parameter (;CAT=...) needs
+// the same treatment.
+const TOKEN_PARAM = "CAT";
+const uri = request.url.replace(
+  new RegExp(`([?&])${TOKEN_PARAM}=[^&#]*(&|(?=#)|$)`),
+  (_, before, after) => (after === "&" ? before : ""),
+);
 try {
-  // If the token came in the URL, remove it before checking the URI.
-  const url = new URL(request.url);
-  url.searchParams.delete("cat");
-  verifyToken(bytes, "ES256", publicKey, { uri: url.href, method: request.method });
+  verifyToken(bytes, "ES256", publicKey, { uri, method: request.method });
 } catch (e) {
   if (e.name === "CatError" && e.code === "Expired") {
     // ask for a new token
