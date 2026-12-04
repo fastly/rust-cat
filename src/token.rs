@@ -2407,8 +2407,23 @@ pub(crate) fn encode_map(map: &HeaderMap) -> Result<Vec<u8>, Error> {
     Ok(buf)
 }
 
-/// Encode a CBOR value directly to the encoder
-fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
+/// The error for a value nested deeper than the decoder accepts
+fn nesting_error() -> Error {
+    Error::InvalidFormat(format!(
+        "CBOR nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}"
+    ))
+}
+
+/// Encode a CBOR value directly to the encoder. `depth` is the nesting depth
+/// of the container holding it, counted as the decoder counts it (see
+/// [`MAX_NESTING_DEPTH`]), so a value nested too deeply to decode fails here
+/// instead of producing a token that can't be read back, and the encoder
+/// never recurses past the limit.
+fn encode_cbor_value(
+    value: &CborValue,
+    enc: &mut Encoder<&mut Vec<u8>>,
+    depth: usize,
+) -> Result<(), Error> {
     match value {
         CborValue::Integer(i) => {
             enc.i64(*i)?;
@@ -2420,14 +2435,15 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
             enc.str(s)?;
         }
         CborValue::Map(nested_map) => {
-            // Create a nested encoder for the map
-            encode_map_direct(nested_map, enc)?;
+            encode_map_at(nested_map, enc, depth + 1)?;
         }
         CborValue::Array(arr) => {
-            // Create a nested encoder for the array
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
             enc.array(arr.len() as u64)?;
             for item in arr {
-                encode_cbor_value(item, enc)?;
+                encode_cbor_value(item, enc, depth + 1)?;
             }
         }
         CborValue::Null => {
@@ -2440,8 +2456,12 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
             encode_float(*f, enc)?;
         }
         CborValue::Tag(tag, inner) => {
+            // A tag counts as a level, as when decoding
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
             enc.tag(minicbor::data::Tag::new(*tag))?;
-            encode_cbor_value(inner, enc)?;
+            encode_cbor_value(inner, enc, depth + 1)?;
         }
     }
     Ok(())
@@ -2461,11 +2481,23 @@ fn encode_float(f: f64, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
 }
 
 fn encode_map_direct(map: &HeaderMap, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
+    encode_map_at(map, enc, 0)
+}
+
+/// Encode a map at nesting `depth` (see [`MAX_NESTING_DEPTH`])
+fn encode_map_at(
+    map: &HeaderMap,
+    enc: &mut Encoder<&mut Vec<u8>>,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
     enc.map(map.len() as u64)?;
 
     for (key, value) in map {
         enc.i32(*key)?;
-        encode_cbor_value(value, enc)?;
+        encode_cbor_value(value, enc, depth)?;
     }
 
     Ok(())
