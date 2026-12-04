@@ -5,6 +5,9 @@
 
 /// CAT-specific claim keys
 pub mod cat_keys {
+    /// Geohash (geohash) claim key: a geohash string or an array of them,
+    /// defined by CTA-5009 and used by CTA-5007-B 4.6.16
+    pub const GEOHASH: i32 = 282;
     /// Common Access Token Replay (catreplay) claim key
     pub const CATREPLAY: i32 = 308;
     /// Common Access Token Probability of Rejection (catpor) claim key

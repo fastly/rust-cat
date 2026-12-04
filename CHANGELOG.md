@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
+  RFC 9110 9.1) require. Before, both sides were uppercased, so a claim
+  listing `GET` matched a request method `get`. A CATM claim that is empty,
+  has a member that isn't text, or has more than the new `MAX_CATM_METHODS`
+  (64) members is rejected with `Error::InvalidMethodClaim`; before,
+  non-text members were skipped.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -107,6 +114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- A verifier using `verify_catm` must pass the request method exactly as
+  received: `GET` and `get` are different methods. Issuers should list
+  methods in the case clients send them (standard methods are uppercase).
 
 ### Added
 
@@ -116,9 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::skip_audience_check`, an explicit, non-conformant
   opt-out for deployments that have agreed not to enforce `aud`. It's off by
   default, and combining it with an expected audience is rejected as
-  contradictory.
+  contradictory (`Error::InvalidOptions`).
 - `Error::UnverifiedClaim`, for a claim the verifier is required to check but
   wasn't configured for.
+- `Error::InvalidOptions`, for verification options that contradict each
+  other. `verify_claims` checks the options before any claim, so a
+  misconfigured verifier gets this error whatever the token holds.
 - `VerificationOptions::skip_catv_check`, an explicit, non-conformant
   opt-out that ignores `catv`. It's off by default.
 - `Error::UnsupportedVersion`, for a `catv` naming a version other than 1.
@@ -127,6 +140,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::catnetprint_label`, the key under which the
   `catnetprint` claim is read, for deployments that agree on another key or
   adopt a registered one before this crate's default changes.
+- CATNIP verification (CTA-5007-B 4.6.9): `VerificationOptions::verify_catnip`,
+  with `client_ip` and `client_asn`. The client must be in one of the
+  claim's IP prefixes or ASNs (`Error::InvalidNetworkClaim` otherwise, or
+  `Error::UnverifiedClaim` when the claim lists ASNs or prefixes that the
+  missing `client_asn` or `client_ip` would be needed to check). Before,
+  CATNIP was never checked. It's opt-in, like the other CAT claim checks.
+- `catnip::parse_strict`, which accepts only what CTA-5007-B 4.6.9 allows
+  in an unencrypted token: RFC 9164 prefixes no longer than /24 (IPv4) or
+  /56 (IPv6), and positive ASNs. Full addresses, ASN ranges (used by
+  draft-ietf-moq-c4m-02's test vectors) and ASN 0 are rejected. `catnip::parse`
+  still decodes them. Also `NetworkIdentifier::contains` and
+  `Error::InvalidNetworkClaim`.
+- `VerificationOptions::allow_unencrypted_precise_catnip` and
+  `catnip::parse_allowing_precise`, an explicit, non-conformant opt-out that
+  accepts CATNIP full addresses and prefixes longer than /24 or /56, for
+  deployments that bind tokens to an exact client address (and for
+  draft-ietf-moq-c4m-02's example tokens, which list one). Off by default.
+- Decoding a CATNIP prefix accepts trailing zero bytes in its address (for
+  example `52([16, h'0a00'])` for 10.0.0.0/16), as long as no bit past the
+  prefix length is set. RFC 9164 has encoders omit them and decoders check
+  for them, but CTA-5007-B's own catnip example includes one, so they're
+  accepted for interoperability. Before, they were rejected. Encoding still
+  omits them.
+- `cat_keys::GEOHASH` (282), the CTA-5009 geohash claim that CTA-5007-B
+  4.6.16 uses.
 
 ### Fixed
 
@@ -235,9 +273,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prefix`, `to_cbor` and `from_cbor`, plus `catnip::from_identifiers` and
   `catnip::parse` for reading a whole claim. `catnip::TAG_IPV4` (52) and
   `catnip::TAG_IPV6` (54) are the RFC 9164 tags. `from_cbor` rejects a prefix
-  that is longer than its address, has host bits set, or whose address ends in
-  a zero byte (RFC 9164 §4.3), the RFC 9164 interface form, and a reversed ASN
-  range. `to_cbor` and `from_identifiers` reject entries that decoding would
+  that is longer than its address or has host bits set, the RFC 9164
+  interface form, and a reversed ASN range. `to_cbor` and `from_identifiers` reject entries that decoding would
   reject: a prefix longer than its address or with host bits set, and a
   reversed ASN range.
 - **Media over QUIC (MoQ)** support for draft-ietf-moq-c4m-02 (only -02;

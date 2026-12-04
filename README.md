@@ -428,6 +428,10 @@ The CATR module provides several renewal types:
 ### CATM (Common Access Token Methods)
 
 The CATM claim limits the HTTP methods that can be used with the token.
+Methods are compared exactly, as CTA-5007-B §4.6.11 and HTTP (RFC 9110 §9.1)
+require, so a claim listing `GET` doesn't match a request method `get`. The
+claim must be a non-empty array of text, and a claim with more than
+`MAX_CATM_METHODS` (64) members makes the token invalid.
 
 ```rust
 use common_access_token::{cat_keys, catm, TokenBuilder};
@@ -440,6 +444,44 @@ let token_builder = TokenBuilder::new()
     // ... other token configuration ...
     .custom_array(cat_keys::CATM, catm::create(allowed_methods));
 ```
+
+### CATNIP (Common Access Token Network IP)
+
+The CATNIP claim limits the client networks that can use the token: RFC 9164
+IP prefixes and autonomous system numbers. With `verify_catnip(true)`, the
+token is accepted if the client's IP is in one of its prefixes or its ASN is
+listed. This crate can't look up ASNs, so pass the client's ASN if you know it.
+
+```rust
+use common_access_token::{cat_claims::catnip, cat_keys, TokenBuilder, VerificationOptions};
+
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .custom_array(cat_keys::CATNIP, catnip::create(vec!["203.0.113.0/24", "64512"]).unwrap());
+
+let options = VerificationOptions::new()
+    .verify_catnip(true)
+    .client_ip("203.0.113.7".parse().unwrap())
+    .client_asn(64512);
+```
+
+A client in none of the listed networks is rejected with `InvalidNetworkClaim`.
+If it matches nothing that could be checked, but the claim lists ASNs and no
+`client_asn` was given (or prefixes and no `client_ip`), it's rejected with
+`UnverifiedClaim`. As CTA-5007-B §4.6.9 requires of an unencrypted token, a
+claim listing a full IP address, an IPv4 prefix longer than /24, an IPv6 prefix
+longer than /56, an ASN range or ASN 0 makes the token invalid
+(`InvalidNetworkClaim`). `catnip::parse` still decodes those forms, for
+inspection.
+
+That rule keeps precise client addresses out of tokens that often travel in
+URLs and logs; it doesn't affect security, since a precise entry only narrows
+which clients a token allows. A deployment that binds tokens to an exact
+client address can opt out with `allow_unencrypted_precise_catnip(true)`, which
+accepts full addresses and longer prefixes and matches them normally. Like
+`skip_audience_check`, that isn't CTA-5007-B conformant. A prefix whose address bytes end in zero bytes, which RFC 9164
+has encoders omit, is accepted as long as no bit past the prefix length is set,
+for interoperability with CTA-5007-B's own example.
 
 ### CATV (Common Access Token Version)
 
@@ -461,6 +503,7 @@ let token_builder = TokenBuilder::new()
 
 The `cat_keys` module provides constants for all CAT-specific claim keys:
 
+- `GEOHASH` - Geohash (geohash) claim key, defined by CTA-5009
 - `CATREPLAY` - Common Access Token Replay (catreplay) claim key
 - `CATPOR` - Common Access Token Probability of Rejection (catpor) claim key
 - `CATV` - Common Access Token Version (catv) claim key

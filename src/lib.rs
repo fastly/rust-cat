@@ -175,7 +175,11 @@ mod tests;
 #[cfg(test)]
 mod tests_audience;
 #[cfg(test)]
+mod tests_catm;
+#[cfg(test)]
 mod tests_catnetprint;
+#[cfg(test)]
+mod tests_catnip;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]
