@@ -134,6 +134,12 @@ pub enum Error {
     #[error("Unsupported CAT version: {0}")]
     UnsupportedVersion(u64),
 
+    /// The verification options contradict each other, such as
+    /// `skip_audience_check` together with an expected audience. Reported
+    /// before any claim is checked, so it doesn't depend on the token.
+    #[error("Invalid verification options: {0}")]
+    InvalidOptions(String),
+
     /// Other error
     #[error("Other error: {0}")]
     Other(String),

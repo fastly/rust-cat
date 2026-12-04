@@ -110,9 +110,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VerificationOptions::skip_audience_check`, an explicit, non-conformant
   opt-out for deployments that have agreed not to enforce `aud`. It's off by
   default, and combining it with an expected audience is rejected as
-  contradictory.
+  contradictory (`Error::InvalidOptions`).
 - `Error::UnverifiedClaim`, for a claim the verifier is required to check but
   wasn't configured for.
+- `Error::InvalidOptions`, for verification options that contradict each
+  other. `verify_claims` checks the options before any claim, so a
+  misconfigured verifier gets this error whatever the token holds.
 - `VerificationOptions::skip_catv_check`, an explicit, non-conformant
   opt-out that ignores `catv`. It's off by default.
 - `Error::UnsupportedVersion`, for a `catv` naming a version other than 1.

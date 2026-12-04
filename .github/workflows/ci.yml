@@ -20,6 +20,21 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Run examples
+      # Run every example, not just build it: each exits non-zero when an
+      # outcome it demonstrates doesn't happen. Discovered from cargo
+      # metadata, so new examples are covered.
+      run: |
+        set -euo pipefail
+        examples=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "common-access-token")
+                     | .targets[] | select(.kind | index("example")) | .name')
+        test -n "$examples"
+        for example in $examples; do
+          echo "::group::example $example"
+          cargo run --example "$example"
+          echo "::endgroup::"
+        done
 
   msrv:
     # Verify the crate actually builds with the MSRV declared in Cargo.toml.
@@ -35,3 +50,18 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Run examples
+      # Run every example, not just build it: each exits non-zero when an
+      # outcome it demonstrates doesn't happen. Discovered from cargo
+      # metadata, so new examples are covered.
+      run: |
+        set -euo pipefail
+        examples=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "common-access-token")
+                     | .targets[] | select(.kind | index("example")) | .name')
+        test -n "$examples"
+        for example in $examples; do
+          echo "::group::example $example"
+          cargo run --example "$example"
+          echo "::endgroup::"
+        done
