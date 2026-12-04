@@ -50,6 +50,7 @@ WebAssembly module before its exports are used.
 | `cti` | `Uint8Array` | |
 | `claims` | `Map` or object | other claims by label (usually an integer), such as the CAT claims; checked as verifiers check them (see below) |
 | `catu` | object | the URI restriction, by component name (see [URI restrictions](#uri-restrictions-catu)) |
+| `catifResponse` | `boolean` | this token is one issued in response to a `catif` claim, so it may carry `catifdata`, which is otherwise refused (CTA-5007-B §4.7.3) |
 | `allowUnencryptedCatgeocoord` | `boolean` | sign a `catgeocoord` claim — **not CTA-5007-B conformant**, as it must be encrypted (§4.6.15) |
 | `allowUnencryptedPreciseGeohash` | `boolean` | sign `geohash` claims with geohashes longer than 4 characters — **not CTA-5007-B conformant**, as they must be encrypted (§4.6.16) |
 | `allowUnencryptedPreciseCatnip` | `boolean` | sign `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token; only verifiers with the same option accept it |

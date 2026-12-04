@@ -326,13 +326,37 @@ fn catifdata_in_a_recipient_s_token_holds_text() {
             "https://content.example.net/some/content".into()
         )])
     );
-    sign_validated(vec![(cat_keys::CATIFDATA, one)]).unwrap();
-    sign_validated(vec![(cat_keys::CATIFDATA, many)]).unwrap();
-    sign_validated(vec![(
-        cat_keys::CATIFDATA,
-        catifdata::list(Vec::<String>::new()),
-    )])
-    .unwrap();
+    // Signed as a response to a catif claim, the only place outside a
+    // template that 4.7.3 allows it
+    let response = |value: CborValue| {
+        TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(cat_keys::CATIFDATA, value)
+            .validate_claims()
+            .catif_response(true)
+            .sign(KEY)
+            .map(drop)
+    };
+    response(one.clone()).unwrap();
+    response(many.clone()).unwrap();
+    response(catifdata::list(Vec::<String>::new())).unwrap();
+    // In any other token it's refused (4.7.3: issuers "MUST NOT" use it).
+    for value in [one, many] {
+        match sign_validated(vec![(cat_keys::CATIFDATA, value)]) {
+            Err(Error::InvalidClaimValue(m)) => assert_eq!(
+                m,
+                "catifdata: CTA-5007-B 4.7.3 allows it only in the context of a catif claim; \
+                 set TokenBuilder::catif_response for a token issued in response to one"
+            ),
+            other => panic!("expected InvalidClaimValue, got {other:?}"),
+        }
+    }
+    // Without validate_claims it signs, as any hand-built claim does.
+    TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(cat_keys::CATIFDATA, catifdata::text("x"))
+        .sign(KEY)
+        .unwrap();
     // Outside a catif template, replacers and claim sets aren't allowed.
     for bad in [
         CborValue::Array(vec![CborValue::Integer(1)]),
@@ -340,7 +364,7 @@ fn catifdata_in_a_recipient_s_token_holds_text() {
         CborValue::Bytes(vec![1]),
     ] {
         assert!(
-            matches!(sign_validated(vec![(cat_keys::CATIFDATA, bad.clone())]), Err(Error::InvalidClaimValue(m)) if m.starts_with("catifdata: ")),
+            matches!(response(bad.clone()), Err(Error::InvalidClaimValue(m)) if m.starts_with("catifdata: ")),
             "{bad:?}"
         );
     }

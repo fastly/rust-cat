@@ -107,7 +107,8 @@ export interface TokenSpec {
    * headers (`InvalidClaimValue`); catpor a probability from 0 to 1 and an id
    * that's bytes or names a byte-string claim; catalpn 1 to 50 distinct
    * byte strings; catgeoalt an altitude and a non-negative deviation; cattpk
-   * a DER SubjectPublicKeyInfo; catifdata text or an array of text; and
+   * a DER SubjectPublicKeyInfo; catifdata text or an array of text, and only
+   * with `catifResponse`; and
    * catgeocoord is refused, as it must be encrypted, unless
    * `allowUnencryptedCatgeocoord` is set (all `InvalidClaimValue`);
    * catdpop must list no critical setting and have unsigned `window` and `jti`
@@ -160,6 +161,13 @@ export interface TokenSpec {
    * `allowUnencryptedPreciseGeohash` accept it.
    */
   allowUnencryptedPreciseGeohash?: boolean;
+  /**
+   * This token is one issued in response to a `catif` claim (such as the
+   * token in a catif redirect), so it may carry `catifdata`. CTA-5007-B 4.7.3
+   * forbids `catifdata` in any other token, so `signToken` otherwise refuses
+   * it.
+   */
+  catifResponse?: boolean;
 }
 
 /** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
@@ -500,6 +508,7 @@ pub fn sign_token(
             "allowUnencryptedPreciseCatnip",
             "allowUnencryptedCatgeocoord",
             "allowUnencryptedPreciseGeohash",
+            "catifResponse",
         ],
     )?;
 
@@ -615,6 +624,9 @@ pub fn sign_token(
     }
     if let Some(allow) = spec.boolean("allowUnencryptedPreciseGeohash")? {
         builder = builder.allow_unencrypted_precise_geohash(allow);
+    }
+    if let Some(is_response) = spec.boolean("catifResponse")? {
+        builder = builder.catif_response(is_response);
     }
     builder
         .validate_claims()
