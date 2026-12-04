@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::tests::build_mac0_token_bytes;
 use crate::{
-    header::Algorithm, token::TokenBuilder, CborValue, Header, KeyId, Token, VerifyingKey,
+    header::Algorithm, token::TokenBuilder, CborValue, Header, KeyId, MapKey, Token, VerifyingKey,
 };
 
 const KEY: &[u8] = b"test-key-for-hmac-sha256-algorithm";
@@ -16,11 +16,11 @@ fn a_string_key_id_is_written_as_bytes() {
         .with_protected_key_id(KeyId::string("k1"))
         .with_unprotected_key_id(KeyId::string("k2"));
     assert_eq!(
-        header.protected.get(&4),
+        header.protected.get(&MapKey::from(4)),
         Some(&CborValue::Bytes(b"k1".to_vec()))
     );
     assert_eq!(
-        header.unprotected.get(&4),
+        header.unprotected.get(&MapKey::from(4)),
         Some(&CborValue::Bytes(b"k2".to_vec()))
     );
 }

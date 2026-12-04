@@ -14,6 +14,7 @@ use common_access_token::{CatuClaim, UriComponent, UriMatch};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
+use crate::cbor::js_string;
 use crate::error::{cat_error, type_error, Result};
 use crate::fields::Fields;
 
@@ -58,7 +59,8 @@ pub fn parse_claim(value: &JsValue, path: &str) -> Result<CatuClaim> {
         };
         for (spec, path) in specs {
             let m = parse_match(&spec, &path)?;
-            // CatuClaim::with would replace it, silently dropping a match.
+            // CatuClaim::with refuses it too, but with a CatError; this
+            // is a TypeError naming the spec's path.
             if claim
                 .matches(component)
                 .iter()
@@ -69,7 +71,7 @@ pub fn parse_claim(value: &JsValue, path: &str) -> Result<CatuClaim> {
                     m.type_name()
                 )));
             }
-            claim = claim.with(component, m);
+            claim = claim.with(component, m).map_err(cat_error)?;
         }
     }
     CatuClaim::from_cbor(&claim.to_cbor()).map_err(cat_error)
@@ -103,9 +105,10 @@ fn parse_match(value: &JsValue, path: &str) -> Result<UriMatch> {
         )));
     }
     let kind_path = fields.path(kind);
+    // js_string refuses a lone surrogate rather than signing U+FFFD in its
+    // place.
     let text = || {
-        value
-            .as_string()
+        js_string(&value, &kind_path)?
             .ok_or_else(|| type_error(&format!("{kind_path}: must be a string")))
     };
     let bytes = || {
@@ -146,10 +149,10 @@ fn parse_groups(value: &JsValue, path: &str) -> Result<Vec<Option<String>>> {
             if group.is_null() {
                 Ok(None)
             } else {
-                group
-                    .as_string()
+                let group_path = format!("{path}[{i}]");
+                js_string(&group, &group_path)?
                     .map(Some)
-                    .ok_or_else(|| type_error(&format!("{path}[{i}]: must be a string or null")))
+                    .ok_or_else(|| type_error(&format!("{group_path}: must be a string or null")))
             }
         })
         .collect()

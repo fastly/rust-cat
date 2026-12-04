@@ -15,7 +15,7 @@ fn text(s: &str) -> CborValue {
 }
 
 fn map(entries: Vec<(i32, CborValue)>) -> CborValue {
-    CborValue::Map(entries.into_iter().collect())
+    CborValue::map(entries)
 }
 
 /// A token whose CATU claim is the raw `claim`
@@ -134,7 +134,7 @@ fn match_types_have_codes_and_names() {
 fn every_match_on_every_component_encodes_as_the_raw_builders_do() {
     for &component in UriComponent::ALL {
         for (m, raw) in every_match() {
-            let claim = CatuClaim::new().with(component, m.clone());
+            let claim = CatuClaim::new().with(component, m.clone()).unwrap();
             let expected = catu::create(BTreeMap::from([(component.code(), raw)]));
             assert_eq!(claim.to_cbor(), expected, "{component} {}", m.type_name());
             assert_eq!(CatuClaim::from_cbor(&expected).unwrap(), claim);
@@ -152,7 +152,7 @@ fn a_claim_with_every_match_round_trips_through_a_token() {
     let mut claim = CatuClaim::new();
     for &component in UriComponent::ALL {
         for (m, _) in every_match() {
-            claim = claim.with(component, m);
+            claim = claim.with(component, m).unwrap();
         }
     }
     let token = TokenBuilder::new()
@@ -178,35 +178,48 @@ fn a_claim_with_every_match_round_trips_through_a_token() {
 }
 
 #[test]
-fn a_match_of_the_same_type_replaces_the_earlier_one() {
+fn a_second_match_of_the_same_type_is_refused() {
     let claim = CatuClaim::new()
-        .with(UriComponent::Path, UriMatch::Prefix("/a".into()))
+        .with(UriComponent::Path, UriMatch::Prefix("/tenant-a/".into()))
+        .unwrap()
         .with(UriComponent::Path, UriMatch::Suffix(".ts".into()))
-        .with(UriComponent::Path, UriMatch::Prefix("/b".into()));
+        .unwrap();
+    // Replacing the first prefix would widen the claim to every path.
+    assert!(matches!(
+        claim.clone().with(UriComponent::Path, UriMatch::Prefix("/".into())),
+        Err(Error::InvalidUriClaim(m))
+            if m == "CATU component path already has a prefix match; it can hold one of each type"
+    ));
     assert_eq!(
         claim.matches(UriComponent::Path),
         [
-            UriMatch::Prefix("/b".into()),
+            UriMatch::Prefix("/tenant-a/".into()),
             UriMatch::Suffix(".ts".into())
         ]
     );
-    assert!(claim.matches(UriComponent::Host).is_empty());
+    // The same type on another component is fine.
+    claim
+        .with(UriComponent::Host, UriMatch::Prefix("cdn.".into()))
+        .unwrap();
 }
 
 #[test]
 fn every_match_on_every_component_must_hold() {
     let claim = CatuClaim::new()
         .with(UriComponent::Scheme, UriMatch::Exact("https".into()))
-        .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))
-        .with(UriComponent::Path, UriMatch::Prefix("/videos/".into()))
-        .with(UriComponent::Path, UriMatch::Contains("/hd/".into()))
-        .with(
-            UriComponent::Filename,
-            UriMatch::Regex {
-                pattern: "^seg-[0-9]+\\.ts$".into(),
-                groups: vec![],
-            },
-        );
+        .and_then(|c| c.with(UriComponent::Host, UriMatch::Suffix(".example.com".into())))
+        .and_then(|c| c.with(UriComponent::Path, UriMatch::Prefix("/videos/".into())))
+        .and_then(|c| c.with(UriComponent::Path, UriMatch::Contains("/hd/".into())))
+        .and_then(|c| {
+            c.with(
+                UriComponent::Filename,
+                UriMatch::Regex {
+                    pattern: "^seg-[0-9]+\\.ts$".into(),
+                    groups: vec![],
+                },
+            )
+        })
+        .unwrap();
     let token = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)
         .catu(claim)
@@ -381,13 +394,19 @@ fn regular_expressions_are_checked_when_verifying() {
             vec![None, None],
             "has 1 groups but the CATU claim lists 2 group values",
         ),
-        ("^/users/(", vec![], "Invalid regex pattern: ^/users/("),
+        (
+            "^/users/(",
+            vec![],
+            "Invalid regex pattern, or over this crate's resource limits: ^/users/(",
+        ),
     ] {
         let m = UriMatch::Regex {
             pattern: pattern.into(),
             groups: groups.clone(),
         };
-        let claim = CatuClaim::new().with(UriComponent::Path, m.clone());
+        let claim = CatuClaim::new()
+            .with(UriComponent::Path, m.clone())
+            .unwrap();
         let parsed = CatuClaim::from_cbor(&claim.to_cbor()).unwrap();
         assert_eq!(parsed.matches(UriComponent::Path), [m]);
         let token = TokenBuilder::new()
@@ -417,8 +436,9 @@ fn the_typed_builder_matches_the_raw_one() {
         .catu(
             CatuClaim::new()
                 .with(UriComponent::Scheme, UriMatch::Exact("https".into()))
-                .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))
-                .with(UriComponent::Path, UriMatch::Prefix("/api".into())),
+                .and_then(|c| c.with(UriComponent::Host, UriMatch::Suffix(".example.com".into())))
+                .and_then(|c| c.with(UriComponent::Path, UriMatch::Prefix("/api".into())))
+                .unwrap(),
         )
         .sign(KEY)
         .unwrap();
@@ -452,21 +472,18 @@ fn an_unrestricted_component_re_encodes_as_an_empty_map() {
     // {3: {}, 1: {0: "a"}}
     let claim = CatuClaim::new()
         .with_unrestricted(UriComponent::Path)
-        .with(UriComponent::Host, UriMatch::Exact("a".into()));
+        .with(UriComponent::Host, UriMatch::Exact("a".into()))
+        .unwrap();
     let cbor = claim.to_cbor();
     assert_eq!(
         cbor,
-        CborValue::Map(BTreeMap::from([
-            (
-                1,
-                CborValue::Map(BTreeMap::from([(0, CborValue::Text("a".into()))]))
-            ),
-            (3, CborValue::Map(BTreeMap::new())),
-        ]))
+        map(vec![(1, map(vec![(0, text("a"))])), (3, map(vec![]))])
     );
     assert_eq!(CatuClaim::from_cbor(&cbor).unwrap(), claim);
     assert!(claim.matches(UriComponent::Path).is_empty());
     // Matches added to it still apply.
-    let both = claim.with(UriComponent::Path, UriMatch::Prefix("/a".into()));
+    let both = claim
+        .with(UriComponent::Path, UriMatch::Prefix("/a".into()))
+        .unwrap();
     assert_eq!(both.matches(UriComponent::Path).len(), 1);
 }

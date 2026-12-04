@@ -4,7 +4,7 @@ use crate::claims::{Claims, ClaimsMap, RegisteredClaims};
 use crate::constants::netprint_params;
 use crate::error::Error;
 use crate::header::{
-    labels, Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey,
+    labels, Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, MapKey, VerifyingKey,
 };
 use crate::utils::{
     compute_es256, compute_hmac_sha256, compute_ps256, current_timestamp, verify_es256,
@@ -12,7 +12,6 @@ use crate::utils::{
 };
 use crate::FingerprintType;
 use minicbor::{Decoder, Encoder};
-use std::collections::BTreeMap;
 
 use crate::catu_claim::{CatuClaim, UriComponent, UriMatch};
 use crate::moqt::{parse_moqt_reval, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation};
@@ -343,7 +342,11 @@ impl Token {
         // Check the version first: a token from another version of the spec
         // may give the other claims different meanings.
         if !options.skip_catv_check {
-            check_catv(self.claims.custom.get(&crate::constants::cat_keys::CATV))?;
+            check_catv(
+                self.claims
+                    .custom
+                    .get(&MapKey::from(crate::constants::cat_keys::CATV)),
+            )?;
         }
 
         // Check expiration
@@ -406,7 +409,11 @@ impl Token {
 
         // Check proof of possession (RFC 8747, CTA-5007-B 4.8.1). This crate
         // verifies no confirmation method, so the caller must confirm it has.
-        if let Some(cnf) = self.claims.custom.get(&crate::constants::cwt_keys::CNF) {
+        if let Some(cnf) = self
+            .claims
+            .custom
+            .get(&MapKey::from(crate::constants::cwt_keys::CNF))
+        {
             check_cnf_shape(cnf)?;
             #[allow(deprecated)]
             let verified = options.dpop_verified || options.moqt_dpop_verified;
@@ -443,7 +450,7 @@ impl Token {
                     cat_keys::CATNIP => self.verify_catnip_claim(options)?,
                     _ => self.verify_catnetprint_claim(options)?,
                 }
-            } else if self.claims.custom.contains_key(&claim.label)
+            } else if self.claims.custom.contains_key(&MapKey::from(claim.label))
                 && !claim.exempt
                 && !options.not_relevant.contains(&claim.key)
             {
@@ -481,7 +488,7 @@ impl Token {
         // draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
         // single-connection use, and such a token must carry cti and exp.
         if matches!(
-            self.claims.custom.get(&cat_keys::CATREPLAY),
+            self.claims.custom.get(&MapKey::from(cat_keys::CATREPLAY)),
             Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
         ) && (self.claims.registered.cti.is_none() || self.claims.registered.exp.is_none())
         {
@@ -493,7 +500,7 @@ impl Token {
         // connection", so single-connection use can't be left unchecked: the
         // caller must say whether the token was seen on another connection.
         if matches!(
-            self.claims.custom.get(&cat_keys::CATREPLAY),
+            self.claims.custom.get(&MapKey::from(cat_keys::CATREPLAY)),
             Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
         ) && !options.verify_catreplay
         {
@@ -605,7 +612,7 @@ impl Token {
                 "No client IP or ASN provided for CATNIP verification".to_string(),
             ));
         }
-        let Some(claim) = self.claims.custom.get(&cat_keys::CATNIP) else {
+        let Some(claim) = self.claims.custom.get(&MapKey::from(cat_keys::CATNIP)) else {
             return Ok(());
         };
         let networks = if options.allow_unencrypted_precise_catnip {
@@ -664,7 +671,7 @@ impl Token {
         };
 
         // Check if token has CATM claim
-        let catm_claim = match self.claims.custom.get(&cat_keys::CATM) {
+        let catm_claim = match self.claims.custom.get(&MapKey::from(cat_keys::CATM)) {
             Some(claim) => claim,
             None => return Ok(()), // No CATM claim, so nothing to verify
         };
@@ -727,7 +734,7 @@ impl Token {
         use crate::constants::{cat_keys, replay_values};
 
         // Check if token has CATREPLAY claim
-        let catreplay_claim = match self.claims.custom.get(&cat_keys::CATREPLAY) {
+        let catreplay_claim = match self.claims.custom.get(&MapKey::from(cat_keys::CATREPLAY)) {
             Some(claim) => claim,
             None => return Ok(()), // No CATREPLAY claim, so nothing to verify
         };
@@ -793,7 +800,11 @@ impl Token {
         };
 
         // Check if token has CATNETPRINT claim
-        let catnetprint_claim = match self.claims.custom.get(&options.catnetprint_label) {
+        let catnetprint_claim = match self
+            .claims
+            .custom
+            .get(&MapKey::from(options.catnetprint_label))
+        {
             Some(claim) => claim,
             None => return Ok(()), // No CATNETPRINT claim, so nothing to verify
         };
@@ -809,7 +820,8 @@ impl Token {
         };
 
         // Check if the provided Fingerprint Type matches
-        let claim_fingerprint_type = catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE);
+        let claim_fingerprint_type =
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE));
         if let Some(CborValue::Integer(claim_type)) = claim_fingerprint_type {
             if *claim_type != (*fingerprint_type as i64) {
                 // Convert claim_type (i64) to FingerprintType for human-readable name
@@ -830,7 +842,8 @@ impl Token {
 
         // Check if the provided Fingerprint Value matches
         let fingerprint_value_lower = fingerprint_value.to_lowercase();
-        let claim_fingerprint_value = catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE);
+        let claim_fingerprint_value =
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE));
         if let Some(CborValue::Text(claim_value)) = claim_fingerprint_value {
             if claim_value.to_lowercase() != fingerprint_value_lower {
                 return Err(Error::InvalidNetworkFingerprintClaim(format!(
@@ -856,7 +869,7 @@ impl Token {
     pub fn dpop_settings(&self) -> Result<Option<crate::cat_claims::catdpop::DpopSettings>, Error> {
         self.claims
             .custom
-            .get(&crate::constants::cat_keys::CATDPOP)
+            .get(&MapKey::from(crate::constants::cat_keys::CATDPOP))
             .map(crate::cat_claims::catdpop::parse)
             .transpose()
     }
@@ -903,7 +916,10 @@ impl Token {
     pub(crate) fn get_payload_bytes(&self) -> Result<Vec<u8>, Error> {
         // Encoding is deferred to the fallback arm so the common
         // decoded-and-unmutated path (e.g. during verify/to_bytes) avoids a
-        // wasted re-encode, matching the sibling `protected_bytes`.
+        // wasted re-encode, matching the sibling `protected_bytes`. The
+        // public `claims` may have been given a value nested too deeply
+        // since, so check that before `to_map` clones it.
+        check_claims_nesting(&self.claims)?;
         match (
             &self.original_payload_bytes,
             &self.baseline_payload_projection,
@@ -1209,8 +1225,8 @@ impl Token {
     /// assert_eq!(token.get_custom_string(100), Some("custom-value"));
     /// assert_eq!(token.get_custom_string(999), None);
     /// ```
-    pub fn get_custom_string(&self, key: i32) -> Option<&str> {
-        match self.claims.custom.get(&key) {
+    pub fn get_custom_string(&self, key: impl Into<MapKey>) -> Option<&str> {
+        match self.claims.custom.get(&key.into()) {
             Some(CborValue::Text(s)) => Some(s.as_str()),
             _ => None,
         }
@@ -1235,8 +1251,8 @@ impl Token {
     /// assert_eq!(token.get_custom_int(100), Some(42));
     /// assert_eq!(token.get_custom_int(999), None);
     /// ```
-    pub fn get_custom_int(&self, key: i32) -> Option<i64> {
-        match self.claims.custom.get(&key) {
+    pub fn get_custom_int(&self, key: impl Into<MapKey>) -> Option<i64> {
+        match self.claims.custom.get(&key.into()) {
             Some(CborValue::Integer(i)) => Some(*i),
             _ => None,
         }
@@ -1262,8 +1278,8 @@ impl Token {
     /// assert_eq!(token.get_custom_binary(100), Some(data.as_slice()));
     /// assert_eq!(token.get_custom_binary(999), None);
     /// ```
-    pub fn get_custom_binary(&self, key: i32) -> Option<&[u8]> {
-        match self.claims.custom.get(&key) {
+    pub fn get_custom_binary(&self, key: impl Into<MapKey>) -> Option<&[u8]> {
+        match self.claims.custom.get(&key.into()) {
             Some(CborValue::Bytes(b)) => Some(b.as_slice()),
             _ => None,
         }
@@ -1289,8 +1305,8 @@ impl Token {
     ///     assert_eq!(s, "value");
     /// }
     /// ```
-    pub fn get_custom_claim(&self, key: i32) -> Option<&CborValue> {
-        self.claims.custom.get(&key)
+    pub fn get_custom_claim(&self, key: impl Into<MapKey>) -> Option<&CborValue> {
+        self.claims.custom.get(&key.into())
     }
 
     /// Check if a custom claim exists
@@ -1310,8 +1326,8 @@ impl Token {
     /// assert!(token.has_custom_claim(100));
     /// assert!(!token.has_custom_claim(999));
     /// ```
-    pub fn has_custom_claim(&self, key: i32) -> bool {
-        self.claims.custom.contains_key(&key)
+    pub fn has_custom_claim(&self, key: impl Into<MapKey>) -> bool {
+        self.claims.custom.contains_key(&key.into())
     }
 
     /// Parse the CATU (URI) claim, if present
@@ -1337,7 +1353,7 @@ impl Token {
     pub fn moqt_claim_at(&self, label: i32) -> Result<Option<MoqtClaim>, Error> {
         self.claims
             .custom
-            .get(&label)
+            .get(&MapKey::from(label))
             .map(MoqtClaim::from_cbor)
             .transpose()
     }
@@ -1355,7 +1371,7 @@ impl Token {
 
     /// Read a moqt-reval claim stored under `label` instead of the default label
     pub fn moqt_reval_at(&self, label: i32) -> Result<Option<f64>, Error> {
-        match self.claims.custom.get(&label) {
+        match self.claims.custom.get(&MapKey::from(label)) {
             Some(value) => parse_moqt_reval(value),
             None => Ok(None),
         }
@@ -2015,38 +2031,44 @@ impl TokenBuilder {
     }
 
     /// Add a custom claim with a string value
-    pub fn custom_string<S: Into<String>>(mut self, key: i32, value: S) -> Self {
+    pub fn custom_string<S: Into<String>>(mut self, key: impl Into<MapKey>, value: S) -> Self {
         self.claims = self.claims.with_custom_string(key, value);
         self
     }
 
     /// Add a custom claim with a binary value
-    pub fn custom_binary<B: Into<Vec<u8>>>(mut self, key: i32, value: B) -> Self {
+    pub fn custom_binary<B: Into<Vec<u8>>>(mut self, key: impl Into<MapKey>, value: B) -> Self {
         self.claims = self.claims.with_custom_binary(key, value);
         self
     }
 
     /// Add a custom claim with an integer value
-    pub fn custom_int(mut self, key: i32, value: i64) -> Self {
+    pub fn custom_int(mut self, key: impl Into<MapKey>, value: i64) -> Self {
         self.claims = self.claims.with_custom_int(key, value);
         self
     }
 
     /// Add a custom claim with a nested map value
-    pub fn custom_map(mut self, key: i32, value: BTreeMap<i32, CborValue>) -> Self {
+    pub fn custom_map<K: Into<MapKey>>(
+        mut self,
+        key: impl Into<MapKey>,
+        value: impl IntoIterator<Item = (K, CborValue)>,
+    ) -> Self {
         self.claims = self.claims.with_custom_map(key, value);
         self
     }
 
     /// Add a custom claim with a CborValue directly
-    pub fn custom_cbor(mut self, key: i32, value: CborValue) -> Self {
-        self.claims.custom.insert(key, value);
+    pub fn custom_cbor(mut self, key: impl Into<MapKey>, value: CborValue) -> Self {
+        self.claims.custom.insert(key.into(), value);
         self
     }
 
     /// Add a custom claim with an array value
-    pub fn custom_array(mut self, key: i32, value: Vec<CborValue>) -> Self {
-        self.claims.custom.insert(key, CborValue::Array(value));
+    pub fn custom_array(mut self, key: impl Into<MapKey>, value: Vec<CborValue>) -> Self {
+        self.claims
+            .custom
+            .insert(key.into(), CborValue::Array(value));
         self
     }
 
@@ -2059,14 +2081,14 @@ impl TokenBuilder {
     pub fn moqt(mut self, claim: MoqtClaim) -> Self {
         self.claims
             .custom
-            .insert(crate::constants::moqt_keys::MOQT, claim.to_cbor());
+            .insert(crate::constants::moqt_keys::MOQT.into(), claim.to_cbor());
         self
     }
 
     /// Set the MoQ Transport revalidation interval (moqt-reval) in seconds
     pub fn moqt_reval(mut self, seconds: u64) -> Self {
         self.claims.custom.insert(
-            crate::constants::moqt_keys::MOQT_REVAL,
+            crate::constants::moqt_keys::MOQT_REVAL.into(),
             CborValue::Integer(i64::try_from(seconds).unwrap_or(i64::MAX)),
         );
         self
@@ -2209,6 +2231,10 @@ impl TokenBuilder {
         // `custom_cbor` entry overrides a registered claim with the same key,
         // and a malformed registered claim, which `from_bytes` would reject,
         // fails here instead of being signed.
+        //
+        // Check the nesting depth first, since `to_map` clones every value
+        // recursively and the encoder's own check comes after that clone.
+        check_claims_nesting(&self.claims)?;
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
         let payload_bytes = encode_map(&map)?;
@@ -2289,8 +2315,86 @@ pub(crate) fn encode_map(map: &HeaderMap) -> Result<Vec<u8>, Error> {
     Ok(buf)
 }
 
-/// Encode a CBOR value directly to the encoder
-fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
+/// The error for a value nested deeper than the decoder accepts
+fn nesting_error() -> Error {
+    Error::InvalidFormat(format!(
+        "CBOR nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}"
+    ))
+}
+
+/// Fails if a custom claim is nested deeper than the decoder accepts
+///
+/// Registered claims are scalars or arrays of text. This walks borrowed
+/// values and stops at the limit, so it can run before anything that clones
+/// or encodes the claims, which recurse once per level of the whole value.
+fn check_claims_nesting(claims: &Claims) -> Result<(), Error> {
+    check_map_nesting(&claims.custom, 0)
+}
+
+/// Fails if `map`, at nesting `depth`, or anything in it is nested deeper
+/// than the decoder accepts, counting levels as [`encode_map_at`] does
+fn check_map_nesting(map: &HeaderMap, depth: usize) -> Result<(), Error> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
+    map.iter().try_for_each(|(key, value)| {
+        check_key_nesting(key, depth)?;
+        check_value_nesting(value, depth)
+    })
+}
+
+/// Fails if `key`, in a map at nesting `depth`, is an array key the encoder
+/// would refuse ([`encode_map_key`]): one at the depth limit, or one holding
+/// another array. A key can only be one array deep, so this doesn't recurse.
+fn check_key_nesting(key: &MapKey, depth: usize) -> Result<(), Error> {
+    let MapKey::Array(keys) = key else {
+        return Ok(());
+    };
+    if depth + 1 >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
+    if keys.iter().any(|k| matches!(k, MapKey::Array(_))) {
+        return Err(Error::InvalidFormat(
+            "unsupported map key type: nested array".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Fails if `value`, held by a container at nesting `depth`, is nested
+/// deeper than the decoder accepts, counting levels as
+/// [`encode_cbor_value`] does
+fn check_value_nesting(value: &CborValue, depth: usize) -> Result<(), Error> {
+    match value {
+        CborValue::Map(map) => check_map_nesting(map, depth + 1),
+        CborValue::Array(items) => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            items
+                .iter()
+                .try_for_each(|item| check_value_nesting(item, depth + 1))
+        }
+        CborValue::Tag(_, inner) => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            check_value_nesting(inner, depth + 1)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Encode a CBOR value directly to the encoder. `depth` is the nesting depth
+/// of the container holding it, counted as the decoder counts it (see
+/// [`MAX_NESTING_DEPTH`]), so a value nested too deeply to decode fails here
+/// instead of producing a token that can't be read back, and the encoder
+/// never recurses past the limit.
+fn encode_cbor_value(
+    value: &CborValue,
+    enc: &mut Encoder<&mut Vec<u8>>,
+    depth: usize,
+) -> Result<(), Error> {
     match value {
         CborValue::Integer(i) => {
             enc.i64(*i)?;
@@ -2302,14 +2406,15 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
             enc.str(s)?;
         }
         CborValue::Map(nested_map) => {
-            // Create a nested encoder for the map
-            encode_map_direct(nested_map, enc)?;
+            encode_map_at(nested_map, enc, depth + 1)?;
         }
         CborValue::Array(arr) => {
-            // Create a nested encoder for the array
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
             enc.array(arr.len() as u64)?;
             for item in arr {
-                encode_cbor_value(item, enc)?;
+                encode_cbor_value(item, enc, depth + 1)?;
             }
         }
         CborValue::Null => {
@@ -2321,9 +2426,39 @@ fn encode_cbor_value(value: &CborValue, enc: &mut Encoder<&mut Vec<u8>>) -> Resu
         CborValue::Float(f) => {
             encode_float(*f, enc)?;
         }
+        CborValue::Undefined => {
+            enc.undefined()?;
+        }
+        CborValue::Simple(n) => match n {
+            0..=19 | 32..=255 => {
+                enc.simple(*n)?;
+            }
+            // The assigned values, in their one-byte forms
+            20 => {
+                enc.bool(false)?;
+            }
+            21 => {
+                enc.bool(true)?;
+            }
+            22 => {
+                enc.null()?;
+            }
+            23 => {
+                enc.undefined()?;
+            }
+            _ => {
+                return Err(Error::InvalidFormat(format!(
+                    "invalid CBOR simple value {n}"
+                )))
+            }
+        },
         CborValue::Tag(tag, inner) => {
+            // A tag counts as a level, as when decoding
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
             enc.tag(minicbor::data::Tag::new(*tag))?;
-            encode_cbor_value(inner, enc)?;
+            encode_cbor_value(inner, enc, depth + 1)?;
         }
     }
     Ok(())
@@ -2343,11 +2478,54 @@ fn encode_float(f: f64, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
 }
 
 fn encode_map_direct(map: &HeaderMap, enc: &mut Encoder<&mut Vec<u8>>) -> Result<(), Error> {
+    encode_map_at(map, enc, 0)
+}
+
+/// Encode a map key, counting a key array as a nesting level
+fn encode_map_key(
+    key: &MapKey,
+    enc: &mut Encoder<&mut Vec<u8>>,
+    depth: usize,
+) -> Result<(), Error> {
+    match key {
+        MapKey::Int(i) => {
+            enc.i64(*i)?;
+        }
+        MapKey::Text(s) => {
+            enc.str(s)?;
+        }
+        MapKey::Array(keys) => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            enc.array(keys.len() as u64)?;
+            for k in keys {
+                if matches!(k, MapKey::Array(_)) {
+                    return Err(Error::InvalidFormat(
+                        "unsupported map key type: nested array".to_string(),
+                    ));
+                }
+                encode_map_key(k, enc, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Encode a map at nesting `depth` (see [`MAX_NESTING_DEPTH`])
+fn encode_map_at(
+    map: &HeaderMap,
+    enc: &mut Encoder<&mut Vec<u8>>,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
     enc.map(map.len() as u64)?;
 
     for (key, value) in map {
-        enc.i32(*key)?;
-        encode_cbor_value(value, enc)?;
+        encode_map_key(key, enc, depth)?;
+        encode_cbor_value(value, enc, depth)?;
     }
 
     Ok(())
@@ -2355,7 +2533,7 @@ fn encode_map_direct(map: &HeaderMap, enc: &mut Encoder<&mut Vec<u8>>) -> Result
 
 /// Decode a map that must fill `bytes` exactly (a bstr-wrapped protected
 /// header or payload); trailing data inside the bstr is rejected.
-fn decode_map(bytes: &[u8]) -> Result<HeaderMap, Error> {
+pub(crate) fn decode_map(bytes: &[u8]) -> Result<HeaderMap, Error> {
     let mut dec = Decoder::new(bytes);
     let map = decode_map_direct(&mut dec)?;
     if dec.position() != bytes.len() {
@@ -2391,12 +2569,12 @@ const UNDERSTOOD_HEADER_PARAMETERS: [i32; 2] = [labels::ALG, labels::KID];
 /// be one this library understands and present in the protected header.
 /// Unknown or unprotected critical parameters are rejected.
 fn check_critical_headers(header: &Header) -> Result<(), Error> {
-    if header.unprotected.contains_key(&labels::CRIT) {
+    if header.unprotected.contains_key(&MapKey::from(labels::CRIT)) {
         return Err(Error::UnsupportedCriticalHeader(
             "crit must be in the protected header".to_string(),
         ));
     }
-    let crit = match header.protected.get(&labels::CRIT) {
+    let crit = match header.protected.get(&MapKey::from(labels::CRIT)) {
         None => return Ok(()),
         Some(CborValue::Array(crit)) if !crit.is_empty() => crit,
         Some(_) => {
@@ -2410,8 +2588,7 @@ fn check_critical_headers(header: &Header) -> Result<(), Error> {
             CborValue::Integer(l)
                 if i32::try_from(*l).is_ok_and(|l| UNDERSTOOD_HEADER_PARAMETERS.contains(&l)) =>
             {
-                // The guard checked that `l` fits in an i32
-                if !header.protected.contains_key(&(*l as i32)) {
+                if !header.protected.contains_key(&MapKey::Int(*l)) {
                     return Err(Error::UnsupportedCriticalHeader(format!(
                         "critical header parameter {l} must be in the protected header"
                     )));
@@ -2557,7 +2734,7 @@ fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
         ));
     }
     // CTA-5007-B 4.8.1: jkt is a SHA-256 thumbprint.
-    match methods.get(&cnf_methods::JKT) {
+    match methods.get(&MapKey::from(cnf_methods::JKT)) {
         None => Ok(()),
         Some(CborValue::Bytes(jkt)) if jkt.len() == 32 => Ok(()),
         Some(other) => Err(Error::InvalidClaimValue(format!(
@@ -2680,15 +2857,12 @@ fn verify_regex_match(
     groups: &[Option<String>],
     component_name: &str,
 ) -> Result<(), Error> {
-    use regex_lite::Regex;
-
     check_posix_ere(pattern).map_err(|reason| {
         Error::InvalidUriClaim(format!(
             "Unsupported CATU regex syntax in '{pattern}': {reason}"
         ))
     })?;
-    let regex = Regex::new(pattern)
-        .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
+    let regex = compile_catu_regex(pattern)?;
     // captures_len counts the implicit group 0, the whole match.
     let group_count = regex.captures_len() - 1;
     if groups.len() > group_count {
@@ -2710,6 +2884,40 @@ fn verify_regex_match(
         )));
     }
     Ok(())
+}
+
+/// The longest CATU regular expression, in bytes, that this crate compiles
+///
+/// CTA-5007-B 4.6.10 requires recipients to limit the computation a regex
+/// claim can consume. This is a cheap first check; the compiled-size and
+/// nesting limits below bound the work a pattern can cause.
+pub const MAX_CATU_REGEX_LEN: usize = 1024;
+
+/// The largest compiled size, in bytes, of a CATU regular expression
+///
+/// Matching takes time proportional to the compiled size times the length of
+/// the URI component, so this bounds the work a single pattern can cause.
+pub const MAX_CATU_REGEX_SIZE: usize = 64 * 1024;
+
+/// The deepest nesting of groups and repetitions in a CATU regular expression
+pub const MAX_CATU_REGEX_NEST: u32 = 32;
+
+/// Compile a CATU pattern within this crate's resource limits
+fn compile_catu_regex(pattern: &str) -> Result<regex_lite::Regex, Error> {
+    if pattern.len() > MAX_CATU_REGEX_LEN {
+        return Err(Error::InvalidUriClaim(format!(
+            "CATU regex pattern is longer than {MAX_CATU_REGEX_LEN} bytes"
+        )));
+    }
+    regex_lite::RegexBuilder::new(pattern)
+        .size_limit(MAX_CATU_REGEX_SIZE)
+        .nest_limit(MAX_CATU_REGEX_NEST)
+        .build()
+        .map_err(|_| {
+            Error::InvalidUriClaim(format!(
+                "Invalid regex pattern, or over this crate's resource limits: {pattern}"
+            ))
+        })
 }
 
 /// Reject CATU regex syntax that POSIX ERE (the syntax CTA-5007-B 4.6.10
@@ -2863,6 +3071,28 @@ fn decode_value(dec: &mut Decoder<'_>, depth: usize) -> Result<CborValue, Error>
             CborValue::Null
         }
         Type::Bool => CborValue::Bool(dec.bool()?),
+        Type::Undefined => {
+            dec.undefined()?;
+            CborValue::Undefined
+        }
+        // Unassigned simple values (0-19, 32-255); 20-23 decode as Bool,
+        // Null and Undefined above
+        Type::Simple => match (dec.input()[dec.position()], dec.simple()?) {
+            // RFC 8949 §3.3: values below 32 take the one-byte form, so a
+            // two-byte f8 encoding of one isn't well-formed. The initial
+            // byte is read before simple() consumes the value.
+            (0xf8, n) if n < 32 => {
+                return Err(Error::InvalidFormat(format!(
+                    "simple value {n} encoded in two bytes isn't well-formed CBOR"
+                )))
+            }
+            (_, n @ (0..=19 | 32..=255)) => CborValue::Simple(n),
+            (_, n) => {
+                return Err(Error::InvalidFormat(format!(
+                    "invalid CBOR simple value {n}"
+                )))
+            }
+        },
         // Floating-point value (any width widens losslessly to f64)
         Type::F16 | Type::F32 | Type::F64 => CborValue::Float(dec.f64()?),
         Type::Tag => {
@@ -2908,6 +3138,43 @@ fn decode_array(dec: &mut Decoder<'_>, depth: usize) -> Result<Vec<CborValue>, E
     Ok(array)
 }
 
+/// Decode a map key: an integer, text, or an array of integers and text (a
+/// `catif` label set). Any other key type is rejected rather than coerced.
+/// A key array counts as a nesting level.
+fn decode_map_key(dec: &mut Decoder<'_>, depth: usize) -> Result<MapKey, Error> {
+    use minicbor::data::Type;
+
+    match dec.datatype()? {
+        Type::U8 | Type::U16 | Type::U32 | Type::U64 => {
+            Ok(MapKey::Int(unsigned_to_i64(dec.u64()?)?))
+        }
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => Ok(MapKey::Int(dec.i64()?)),
+        Type::String => Ok(MapKey::Text(dec.str()?.to_string())),
+        Type::Array => {
+            if depth + 1 >= MAX_NESTING_DEPTH {
+                return Err(nesting_error());
+            }
+            let len = dec.array()?;
+            let len = container_len(dec, len, 1, "array")?;
+            let mut keys = Vec::with_capacity(len.min(MAX_PREALLOCATED_ITEMS));
+            for _ in 0..len {
+                match dec.datatype()? {
+                    Type::Array => {
+                        return Err(Error::InvalidFormat(
+                            "unsupported map key type: nested array".to_string(),
+                        ))
+                    }
+                    _ => keys.push(decode_map_key(dec, depth + 1)?),
+                }
+            }
+            Ok(MapKey::Array(keys))
+        }
+        other => Err(Error::InvalidFormat(format!(
+            "unsupported map key type: {other:?}"
+        ))),
+    }
+}
+
 fn decode_map_direct(dec: &mut Decoder<'_>) -> Result<HeaderMap, Error> {
     decode_map_nested(dec, 0)
 }
@@ -2925,16 +3192,17 @@ fn decode_map_nested(dec: &mut Decoder<'_>, depth: usize) -> Result<HeaderMap, E
     let mut map = HeaderMap::new();
 
     for _ in 0..map_len {
-        let key = dec.i32()?;
+        let key = decode_map_key(dec, depth)?;
         let value = decode_value(dec, depth)?;
 
         // A map with duplicate keys is not valid CBOR (RFC 8949 §5.6), and
         // COSE header labels must be unique (RFC 9052 §3). Keeping the last
         // value would let a parser that keeps the first one read a different
         // claim set (another `exp` or `alg`) from the same signed bytes.
-        if map.insert(key, value).is_some() {
+        if map.contains_key(&key) {
             return Err(Error::InvalidFormat(format!("duplicate map key {key}")));
         }
+        map.insert(key, value);
     }
 
     Ok(map)
@@ -2976,7 +3244,7 @@ mod hardening_tests {
     }
 
     fn hs256_header() -> HeaderMap {
-        HeaderMap::from([(labels::ALG, CborValue::Integer(5))])
+        HeaderMap::from([(labels::ALG.into(), CborValue::Integer(5))])
     }
 
     fn empty_payload() -> Vec<u8> {
@@ -3016,7 +3284,7 @@ mod hardening_tests {
     #[test]
     fn test_out_of_range_alg_does_not_alias_hmac() {
         // 2^32 + 5 truncates to 5 (HMAC 256/256) under an `as i32` cast
-        let protected = HeaderMap::from([(labels::ALG, CborValue::Integer((1 << 32) + 5))]);
+        let protected = HeaderMap::from([(labels::ALG.into(), CborValue::Integer((1 << 32) + 5))]);
         let bytes = mac0(&protected, &HeaderMap::new(), &empty_payload());
         let token = Token::from_bytes(&bytes).unwrap();
         assert_eq!(token.header.algorithm(), None);
@@ -3054,10 +3322,10 @@ mod hardening_tests {
     fn test_critical_parameters_must_be_protected() {
         let mut protected = hs256_header();
         protected.insert(
-            labels::CRIT,
+            labels::CRIT.into(),
             CborValue::Array(vec![CborValue::Integer(labels::KID as i64)]),
         );
-        let kid = HeaderMap::from([(labels::KID, CborValue::Bytes(b"key-1".to_vec()))]);
+        let kid = HeaderMap::from([(labels::KID.into(), CborValue::Bytes(b"key-1".to_vec()))]);
         let bytes = mac0(&protected, &kid, &empty_payload());
         assert!(matches!(
             Token::from_bytes(&bytes),
@@ -3073,8 +3341,8 @@ mod hardening_tests {
         // RFC 9052 §3: a label must not appear in both headers
         let kid = || CborValue::Bytes(b"key-1".to_vec());
         let mut protected = hs256_header();
-        protected.insert(labels::KID, kid());
-        let unprotected = HeaderMap::from([(labels::KID, kid())]);
+        protected.insert(labels::KID.into(), kid());
+        let unprotected = HeaderMap::from([(labels::KID.into(), kid())]);
         assert!(matches!(
             Token::from_bytes(&mac0(&protected, &unprotected, &empty_payload())),
             Err(Error::InvalidFormat(_))
@@ -3086,7 +3354,7 @@ mod hardening_tests {
             Err(Error::InvalidFormat(_))
         ));
         // Different labels in each header are fine
-        let unprotected = HeaderMap::from([(labels::KID, kid())]);
+        let unprotected = HeaderMap::from([(labels::KID.into(), kid())]);
         assert!(verify(&mac0(&hs256_header(), &unprotected, &empty_payload())).is_ok());
 
         // The builder refuses to sign such a token
@@ -3102,7 +3370,7 @@ mod hardening_tests {
     fn test_understood_critical_parameters_are_accepted() {
         let mut protected = hs256_header();
         protected.insert(
-            labels::CRIT,
+            labels::CRIT.into(),
             CborValue::Array(vec![CborValue::Integer(labels::ALG as i64)]),
         );
         assert!(verify(&mac0(&protected, &HeaderMap::new(), &empty_payload())).is_ok());
@@ -3112,8 +3380,8 @@ mod hardening_tests {
     fn test_unknown_critical_parameter_is_rejected() {
         for label in [CborValue::Integer(99), CborValue::Text("ext".into())] {
             let mut protected = hs256_header();
-            protected.insert(99, CborValue::Integer(1));
-            protected.insert(labels::CRIT, CborValue::Array(vec![label]));
+            protected.insert(99.into(), CborValue::Integer(1));
+            protected.insert(labels::CRIT.into(), CborValue::Array(vec![label]));
             let bytes = mac0(&protected, &HeaderMap::new(), &empty_payload());
             assert!(matches!(
                 Token::from_bytes(&bytes),
@@ -3131,7 +3399,7 @@ mod hardening_tests {
         ];
         for crit in malformed {
             let mut protected = hs256_header();
-            protected.insert(labels::CRIT, crit);
+            protected.insert(labels::CRIT.into(), crit);
             let bytes = mac0(&protected, &HeaderMap::new(), &empty_payload());
             assert!(matches!(
                 Token::from_bytes(&bytes),
@@ -3140,7 +3408,7 @@ mod hardening_tests {
         }
 
         let unprotected = HeaderMap::from([(
-            labels::CRIT,
+            labels::CRIT.into(),
             CborValue::Array(vec![CborValue::Integer(labels::ALG as i64)]),
         )]);
         let bytes = mac0(&hs256_header(), &unprotected, &empty_payload());
@@ -3329,13 +3597,13 @@ mod decode_limit_tests {
             .algorithm(Algorithm::HmacSha256)
             .custom_cbor(
                 crate::constants::cat_keys::CATU,
-                CborValue::Map(BTreeMap::from([(
+                CborValue::map([(
                     crate::constants::uri_components::PATH,
-                    CborValue::Map(BTreeMap::from([(
+                    CborValue::map([(
                         crate::constants::match_types::PREFIX,
                         CborValue::Text("/videos/".into()),
-                    )])),
-                )])),
+                    )]),
+                )]),
             )
             .sign(b"key")
             .unwrap();

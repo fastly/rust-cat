@@ -27,10 +27,10 @@
 //! };
 //!
 //! let claim = CatuClaim::new()
-//!     .with(UriComponent::Scheme, UriMatch::Exact("https".into()))
-//!     .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))
-//!     .with(UriComponent::Path, UriMatch::Prefix("/videos/".into()))
-//!     .with(UriComponent::Extension, UriMatch::Exact(".m3u8".into()));
+//!     .with(UriComponent::Scheme, UriMatch::Exact("https".into()))?
+//!     .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))?
+//!     .with(UriComponent::Path, UriMatch::Prefix("/videos/".into()))?
+//!     .with(UriComponent::Extension, UriMatch::Exact(".m3u8".into()))?;
 //!
 //! let key = b"my-secret-key-for-hmac-sha256-algorithm";
 //! let token = TokenBuilder::new()
@@ -47,11 +47,12 @@
 //! assert!(token
 //!     .verify_claims(&options("https://cdn.example.com/videos/a.ts"))
 //!     .is_err());
+//! # Ok::<(), common_access_token::Error>(())
 //! ```
 
 use crate::constants::{match_types, uri_components};
 use crate::error::Error;
-use crate::header::CborValue;
+use crate::header::{CborValue, MapKey};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -330,15 +331,23 @@ impl CatuClaim {
     /// Adds a match on `component`
     ///
     /// The component must satisfy every match added to it. It holds at most
-    /// one match of each type, since match types are CBOR map keys, so a
-    /// match of a type the component already has replaces the earlier one.
-    pub fn with(mut self, component: UriComponent, m: UriMatch) -> Self {
+    /// one match of each type, since match types are CBOR map keys, so adding
+    /// a second match of a type the component already has fails with
+    /// [`Error::InvalidUriClaim`]. Replacing the first would silently drop a
+    /// restriction the caller wrote, and the token would allow more than
+    /// intended.
+    pub fn with(mut self, component: UriComponent, m: UriMatch) -> Result<Self, Error> {
         let matches = self.components.entry(component).or_default();
         match matches.binary_search_by_key(&m.match_type(), UriMatch::match_type) {
-            Ok(i) => matches[i] = m,
-            Err(i) => matches.insert(i, m),
+            Ok(_) => Err(invalid(format!(
+                "CATU component {component} already has a {} match; it can hold one of each type",
+                m.type_name()
+            ))),
+            Err(i) => {
+                matches.insert(i, m);
+                Ok(self)
+            }
         }
-        self
     }
 
     /// Lists `component` with no match of its own: an empty match map, which
@@ -419,13 +428,14 @@ impl CatuClaim {
 
 /// The integer a CATU map key holds, if it holds one. This and [`int_map`]
 /// are the only places that depend on the map key type.
-fn int_key(key: &i32) -> Option<i32> {
-    Some(*key)
+fn int_key(key: &MapKey) -> Option<i32> {
+    // try_from, not `as`: a key like 2^32 + 3 mustn't read as path (3).
+    key.as_int().and_then(|i| i32::try_from(i).ok())
 }
 
 /// A CBOR map with integer keys
 fn int_map(entries: impl IntoIterator<Item = (i32, CborValue)>) -> CborValue {
-    CborValue::Map(entries.into_iter().collect())
+    CborValue::map(entries)
 }
 
 fn invalid(message: String) -> Error {

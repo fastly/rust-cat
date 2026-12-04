@@ -8,8 +8,8 @@
 //! invalid claim key; these tokens use key 0 for them.
 
 use crate::{
-    cat_keys, catr, cwt_keys, header::Algorithm, CborValue, Error, Token, VerificationOptions,
-    VerifyingKey,
+    cat_keys, catr, cwt_keys, header::Algorithm, CborValue, Error, MapKey, Token,
+    VerificationOptions, VerifyingKey,
 };
 use ct_codecs::{Base64, Base64UrlSafe, Base64UrlSafeNoPadding, Decoder, Hex};
 use std::collections::BTreeMap;
@@ -112,7 +112,7 @@ fn text(s: &str) -> CborValue {
 }
 
 fn map(entries: Vec<(i32, CborValue)>) -> CborValue {
-    CborValue::Map(entries.into_iter().collect::<BTreeMap<_, _>>())
+    CborValue::map(entries.into_iter().collect::<BTreeMap<_, _>>())
 }
 
 /// A catu claim value with a single `{component: {match_type: value}}`
@@ -485,8 +485,8 @@ fn a12_catr_and_composite_claim() {
         panic!("catr is a map");
     };
     assert_eq!(
-        params.keys().copied().collect::<Vec<_>>(),
-        vec![0, 1, 2, 3, 5]
+        params.keys().cloned().collect::<Vec<_>>(),
+        [0, 1, 2, 3, 5].map(MapKey::Int)
     );
 
     let uri = "https://cdn.example.com/FU1BpBusguM/content.mpd";
@@ -580,10 +580,16 @@ fn s4_9_1_2_malformed_catu_is_rejected() {
 fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
     use crate::{CatuClaim, UriComponent, UriMatch};
 
-    let path_prefix =
-        |prefix: &str| CatuClaim::new().with(UriComponent::Path, UriMatch::Prefix(prefix.into()));
-    let extension =
-        |ext: &str| CatuClaim::new().with(UriComponent::Extension, UriMatch::Exact(ext.into()));
+    let path_prefix = |prefix: &str| {
+        CatuClaim::new()
+            .with(UriComponent::Path, UriMatch::Prefix(prefix.into()))
+            .unwrap()
+    };
+    let extension = |ext: &str| {
+        CatuClaim::new()
+            .with(UriComponent::Extension, UriMatch::Exact(ext.into()))
+            .unwrap()
+    };
     let [(_, a3_es256), (_, a3_ps256), (_, a3_hmac)] = a3_tokens();
     let mut tokens = vec![
         ("A.3 ES256", a3_es256, path_prefix("/b04c80bf74ff02b4/")),
@@ -610,16 +616,17 @@ fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
         // alternatives (A.8, A.11, A.12), with its typed re-encoding: the
         // payload re-encodes to the signed bytes.
         let mut claims = token.claims.to_map();
-        claims.insert(cat_keys::CATU, claim.to_cbor());
-        if let Some(CborValue::Array(alternatives)) = claims.get_mut(&0) {
+        claims.insert(cat_keys::CATU.into(), claim.to_cbor());
+        if let Some(CborValue::Array(alternatives)) = claims.get_mut(&MapKey::from(0)) {
             assert_eq!(alternatives.len(), 2, "{name}: two alternatives");
             for (alternative, ext) in alternatives.iter_mut().zip([".mpd", ".mp4"]) {
                 let CborValue::Map(alternative) = alternative else {
                     panic!("{name}: an alternative is a map");
                 };
-                let catu = CatuClaim::from_cbor(&alternative[&cat_keys::CATU]).unwrap();
+                let catu =
+                    CatuClaim::from_cbor(&alternative[&MapKey::from(cat_keys::CATU)]).unwrap();
                 assert_eq!(catu, extension(ext), "{name}");
-                alternative.insert(cat_keys::CATU, catu.to_cbor());
+                alternative.insert(cat_keys::CATU.into(), catu.to_cbor());
             }
         }
         assert_eq!(
@@ -646,22 +653,60 @@ fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
 }
 
 #[test]
-fn a2_catif_with_text_header_names_fails_to_decode() {
-    // FIXME(spec-vector): A.2's token is valid per the CTA-5007-B CDDL, but
-    // the crate can't decode it. Its catif claim (322), both at the top level
-    // and inside the composite claim at key 0, maps exp to [status, {header
-    // name: value}], and the header names ("Location") are text map keys,
-    // which claim values don't support yet: only integer map keys decode. The
-    // whole token is refused (fail-closed). Once text keys are supported,
-    // this should decode, verify with the derived P-256 key, and expose the
-    // catif and catr claims.
+fn a2_catif_with_text_header_names() {
+    // A.2's catif claim (322), both at the top level and inside the
+    // composite claim at key 0, maps exp to [status, {header name: value}].
+    // The header names ("Location") are text map keys, as CTA-5007-B §4.9.1
+    // specifies; before 0.7.0 the whole token was refused.
     //
     // Separately (spec erratum, not part of the token): the base64
     // "return=" value in A.2's example redirect decodes with a trailing
     // newline after the URL.
-    let bytes = b64url(A2);
+    let token = es256_token(&b64url(A2));
+    assert_kid_abc123(&token);
+    assert_eq!(
+        token.claims.registered.iss.as_deref(),
+        Some("cdn.example.net")
+    );
+    assert_eq!(token.expiration(), Some(1_700_000_271));
+
+    let redirect = CborValue::map([(
+        MapKey::from(cwt_keys::EXP),
+        CborValue::Array(vec![
+            CborValue::Integer(307),
+            CborValue::map([(
+                "Location",
+                CborValue::Array(vec![
+                    text("https://brand.example.com/auth?return="),
+                    CborValue::Integer(0),
+                ]),
+            )]),
+        ]),
+    )]);
+    let catif = token.get_custom_claim(cat_keys::CATIF).unwrap();
+    assert_eq!(catif, &redirect);
+    let location = catif.get(cwt_keys::EXP).unwrap();
+    let CborValue::Array(response) = location else {
+        panic!("catif's exp entry is an array");
+    };
     assert!(matches!(
-        Token::from_bytes(&bytes),
-        Err(Error::CborDecode(_))
+        response[1].get("Location"),
+        Some(CborValue::Array(parts)) if parts.len() == 2
     ));
+
+    // The composite claim at key 0 holds the same catif beside its own exp
+    let CborValue::Array(composite) = token.get_custom_claim(0).unwrap() else {
+        panic!("key 0 is an array of claim sets");
+    };
+    assert_eq!(composite.len(), 1);
+    assert_eq!(composite[0].get(cat_keys::CATIF), Some(&redirect));
+    assert_eq!(
+        composite[0].get(cwt_keys::EXP),
+        Some(&CborValue::Integer(1_700_003_600))
+    );
+
+    // Re-encoding keeps the signed bytes: the text keys round-trip
+    let payload = token.get_payload_bytes().unwrap();
+    let reencoded = crate::token::encode_map(&token.claims_map().unwrap()).unwrap();
+    assert_eq!(payload, reencoded);
 }

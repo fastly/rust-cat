@@ -46,10 +46,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
   Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
   `Buffer` is one); anything else throws a `TypeError`, rather than being
-  copied as zero bytes. An empty `audience` array, and `requireExp` with
+  copied as zero bytes. A string with a lone surrogate, which has no UTF-8
+  form, throws a `TypeError` rather than being signed with U+FFFD in its
+  place. An empty `audience` array, and `requireExp` with
   `verifyExp: false`, throw a `TypeError` rather than silently disabling the
-  check. Map types are keyed `number | string`; string `Map` keys are
-  reserved for text keys and rejected until those are supported.
+  check. Map keys (`MapKey`) are integers, text or arrays of those
+  (RFC 8392, RFC 9052; CTA-5007-B §4.6.13 and §4.9.1): a `Map`'s `string` keys are text, and a plain
+  object's canonical integer keys (`/^(0|-?[1-9][0-9]*)$/`, within
+  ±`Number.MAX_SAFE_INTEGER`) are integers and its other keys text. Decoded
+  array keys are frozen arrays. `Token.claim` takes any `MapKey`. CBOR's
+  `undefined` and other simple values are `{ simple: n }` (undefined is 23).
   `Token.audience` is the `aud` claim as encoded (a string or an array) and
   `Token.audiences` is every audience in either form. `Token.payload()`
   returns every claim as encoded, and CBOR booleans map to
@@ -57,4 +63,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   string), and `Token.keyIdText` reads a key ID back as text. One package
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
-  0.6.0, including the `js` feature.
+  0.7.0, including the `js` feature.
