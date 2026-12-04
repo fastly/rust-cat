@@ -19,7 +19,7 @@ fn with_catdpop(value: CborValue) -> Token {
 }
 
 fn settings(entries: &[(i32, CborValue)]) -> CborValue {
-    CborValue::Map(entries.iter().cloned().collect::<BTreeMap<_, _>>())
+    CborValue::map(entries.iter().cloned().collect::<BTreeMap<_, _>>())
 }
 
 fn int(v: i64) -> CborValue {

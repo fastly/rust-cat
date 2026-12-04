@@ -25,7 +25,7 @@ fn one_match(component: i32, match_type: i32, value: CborValue) -> CborValue {
     let mut matches = BTreeMap::new();
     matches.insert(match_type, value);
     let mut components = BTreeMap::new();
-    components.insert(component, CborValue::Map(matches));
+    components.insert(component.into(), CborValue::map(matches));
     CborValue::Map(components)
 }
 

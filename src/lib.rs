@@ -159,7 +159,9 @@ pub use constants::{
     uri_components, FingerprintType,
 };
 pub use error::Error;
-pub use header::{Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey};
+pub use header::{
+    Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, MapKey, VerifyingKey,
+};
 pub use token::{Token, TokenBuilder, VerificationOptions};
 pub use utils::current_timestamp;
 
@@ -206,6 +208,8 @@ mod tests_encode_depth;
 mod tests_hmac_context;
 #[cfg(test)]
 mod tests_kid;
+#[cfg(test)]
+mod tests_map_keys;
 #[cfg(test)]
 mod tests_moqt;
 #[cfg(test)]

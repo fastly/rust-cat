@@ -4,7 +4,7 @@ use crate::{
     cat_keys, catm, catnetprint, catr, catreplay, catu,
     claims::RegisteredClaims,
     constants::{uri_components, FingerprintType},
-    header::{Algorithm, AlgorithmClass, CborValue, KeyId, VerifyingKey},
+    header::{Algorithm, AlgorithmClass, CborValue, KeyId, MapKey, VerifyingKey},
     token::{Token, TokenBuilder, VerificationOptions},
     utils::current_timestamp,
 };
@@ -74,15 +74,15 @@ fn test_token_creation_and_verification() {
 
     // Check that custom claims exist
     assert!(
-        decoded_token.claims.custom.contains_key(&100),
+        decoded_token.claims.custom.contains_key(&MapKey::from(100)),
         "Custom string claim not found"
     );
     assert!(
-        decoded_token.claims.custom.contains_key(&101),
+        decoded_token.claims.custom.contains_key(&MapKey::from(101)),
         "Custom binary claim not found"
     );
     assert!(
-        decoded_token.claims.custom.contains_key(&102),
+        decoded_token.claims.custom.contains_key(&MapKey::from(102)),
         "Custom int claim not found"
     );
 }
@@ -297,28 +297,28 @@ fn test_nested_map_claims() {
 
     // Verify the nested map claim exists
     assert!(
-        decoded_token.claims.custom.contains_key(&200),
+        decoded_token.claims.custom.contains_key(&MapKey::from(200)),
         "Nested map claim not found"
     );
 
     // Verify the nested map claim has the correct type
-    if let Some(CborValue::Map(map)) = decoded_token.claims.custom.get(&200) {
+    if let Some(CborValue::Map(map)) = decoded_token.claims.custom.get(&MapKey::from(200)) {
         assert_eq!(map.len(), 3, "Nested map should have 3 entries");
 
         // Check nested map values
-        if let Some(CborValue::Text(text)) = map.get(&1) {
+        if let Some(CborValue::Text(text)) = map.get(&MapKey::from(1)) {
             assert_eq!(text, "nested-text");
         } else {
             panic!("Expected text value in nested map");
         }
 
-        if let Some(CborValue::Integer(num)) = map.get(&2) {
+        if let Some(CborValue::Integer(num)) = map.get(&MapKey::from(2)) {
             assert_eq!(*num, 42);
         } else {
             panic!("Expected integer value in nested map");
         }
 
-        if let Some(CborValue::Bytes(bytes)) = map.get(&3) {
+        if let Some(CborValue::Bytes(bytes)) = map.get(&MapKey::from(3)) {
             assert_eq!(bytes, &[1, 2, 3, 4]);
         } else {
             panic!("Expected bytes value in nested map");
@@ -358,10 +358,10 @@ fn test_specific_token_verification() {
     assert!(token.claims.registered.exp.is_some());
 
     // Check custom claims - specifically the nested maps at key 312
-    if let Some(CborValue::Map(map_312)) = token.claims.custom.get(&312) {
+    if let Some(CborValue::Map(map_312)) = token.claims.custom.get(&MapKey::from(312)) {
         // Check path in map 5
-        if let Some(CborValue::Map(map_5)) = map_312.get(&5) {
-            if let Some(CborValue::Text(path)) = map_5.get(&2) {
+        if let Some(CborValue::Map(map_5)) = map_312.get(&MapKey::from(5)) {
+            if let Some(CborValue::Text(path)) = map_5.get(&MapKey::from(2)) {
                 assert_eq!(path, "/e059/7811/1640/47e1-9930-2a4341ea8b10");
             } else {
                 panic!("Expected path in map 5 not found or has wrong type");
@@ -371,8 +371,8 @@ fn test_specific_token_verification() {
         }
 
         // Check path in map 6
-        if let Some(CborValue::Map(map_6)) = map_312.get(&6) {
-            if let Some(CborValue::Text(path)) = map_6.get(&1) {
+        if let Some(CborValue::Map(map_6)) = map_312.get(&MapKey::from(6)) {
+            if let Some(CborValue::Text(path)) = map_6.get(&MapKey::from(1)) {
                 assert_eq!(path, "/1bd1e26e-3407-4805-b806-13216b34d4bf");
             } else {
                 panic!("Expected path in map 6 not found or has wrong type");
@@ -565,25 +565,31 @@ fn test_catr_token() {
     assert!(token.verify_claims(&options).is_ok());
 
     // Extract and verify the CATR claim
-    if let Some(CborValue::Map(catr_map)) = token.claims.custom.get(&cat_keys::CATR) {
+    if let Some(CborValue::Map(catr_map)) = token.claims.custom.get(&MapKey::from(cat_keys::CATR)) {
         use crate::constants::renewal_params;
 
         // Check renewal type
-        if let Some(CborValue::Integer(renewal_type)) = catr_map.get(&renewal_params::TYPE) {
+        if let Some(CborValue::Integer(renewal_type)) =
+            catr_map.get(&MapKey::from(renewal_params::TYPE))
+        {
             assert_eq!(*renewal_type, 0); // Automatic renewal
         } else {
             panic!("Missing or invalid renewal type");
         }
 
         // Check expiration extension
-        if let Some(CborValue::Integer(exp_add)) = catr_map.get(&renewal_params::EXPADD) {
+        if let Some(CborValue::Integer(exp_add)) =
+            catr_map.get(&MapKey::from(renewal_params::EXPADD))
+        {
             assert_eq!(*exp_add, 3600);
         } else {
             panic!("Missing or invalid expiration extension");
         }
 
         // Check deadline
-        if let Some(CborValue::Integer(deadline)) = catr_map.get(&renewal_params::DEADLINE) {
+        if let Some(CborValue::Integer(deadline)) =
+            catr_map.get(&MapKey::from(renewal_params::DEADLINE))
+        {
             assert_eq!(*deadline, now as i64 + 3000);
         } else {
             panic!("Missing or invalid deadline");
@@ -1535,12 +1541,16 @@ fn test_catnetprint_token() {
         .expect("Failed to sign token");
 
     // Extract and verify the CATNETPRINT claim
-    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+    if let Some(CborValue::Map(catnetprint_map)) = token
+        .claims
+        .custom
+        .get(&MapKey::from(cat_keys::CATNETPRINT))
+    {
         use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE))
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1549,7 +1559,7 @@ fn test_catnetprint_token() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE))
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
@@ -1590,12 +1600,16 @@ fn test_catnetprint_token_fingerprint_type_not_match() {
         .expect("Failed to sign token");
 
     // Extract and verify the CATNETPRINT claim
-    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+    if let Some(CborValue::Map(catnetprint_map)) = token
+        .claims
+        .custom
+        .get(&MapKey::from(cat_keys::CATNETPRINT))
+    {
         use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE))
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1604,7 +1618,7 @@ fn test_catnetprint_token_fingerprint_type_not_match() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE))
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
@@ -1658,12 +1672,16 @@ fn test_catnetprint_token_fingerprint_value_not_match() {
         .expect("Failed to sign token");
 
     // Extract and verify the CATNETPRINT claim
-    if let Some(CborValue::Map(catnetprint_map)) = token.claims.custom.get(&cat_keys::CATNETPRINT) {
+    if let Some(CborValue::Map(catnetprint_map)) = token
+        .claims
+        .custom
+        .get(&MapKey::from(cat_keys::CATNETPRINT))
+    {
         use crate::constants::netprint_params;
 
         // Check fingerprint type
         if let Some(CborValue::Integer(fingerprint_type)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_TYPE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE))
         {
             assert_eq!(*fingerprint_type, test_fingerprint_type as i64);
         } else {
@@ -1672,7 +1690,7 @@ fn test_catnetprint_token_fingerprint_value_not_match() {
 
         // Check fingerprint value
         if let Some(CborValue::Text(fingerprint_value)) =
-            catnetprint_map.get(&netprint_params::FINGERPRINT_VALUE)
+            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE))
         {
             assert_eq!(*fingerprint_value, test_fingerprint_value);
         } else {
@@ -1743,25 +1761,25 @@ fn test_signed_integer_cbor_types() {
         .expect("Failed to verify signature");
 
     // Check that negative integer claims were preserved correctly
-    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&200) {
+    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&MapKey::from(200)) {
         assert_eq!(*val, -100, "I8 value should be preserved");
     } else {
         panic!("Custom claim 200 not found or has wrong type");
     }
 
-    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&201) {
+    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&MapKey::from(201)) {
         assert_eq!(*val, -1000, "I16 value should be preserved");
     } else {
         panic!("Custom claim 201 not found or has wrong type");
     }
 
-    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&202) {
+    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&MapKey::from(202)) {
         assert_eq!(*val, -100000, "I32 value should be preserved");
     } else {
         panic!("Custom claim 202 not found or has wrong type");
     }
 
-    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&203) {
+    if let Some(CborValue::Integer(val)) = decoded_token.claims.custom.get(&MapKey::from(203)) {
         assert_eq!(*val, -10000000000i64, "I64 value should be preserved");
     } else {
         panic!("Custom claim 203 not found or has wrong type");
@@ -1796,20 +1814,20 @@ fn test_signed_integer_in_nested_structures() {
         .expect("Failed to decode token with nested signed integers");
 
     // Verify the nested map values
-    if let Some(CborValue::Map(map)) = decoded_token.claims.custom.get(&300) {
-        if let Some(CborValue::Integer(val)) = map.get(&1) {
+    if let Some(CborValue::Map(map)) = decoded_token.claims.custom.get(&MapKey::from(300)) {
+        if let Some(CborValue::Integer(val)) = map.get(&MapKey::from(1)) {
             assert_eq!(*val, -50);
         } else {
             panic!("Expected integer at key 1");
         }
 
-        if let Some(CborValue::Integer(val)) = map.get(&2) {
+        if let Some(CborValue::Integer(val)) = map.get(&MapKey::from(2)) {
             assert_eq!(*val, -500);
         } else {
             panic!("Expected integer at key 2");
         }
 
-        if let Some(CborValue::Integer(val)) = map.get(&3) {
+        if let Some(CborValue::Integer(val)) = map.get(&MapKey::from(3)) {
             assert_eq!(*val, -50000);
         } else {
             panic!("Expected integer at key 3");

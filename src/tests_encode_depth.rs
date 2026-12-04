@@ -15,7 +15,7 @@ fn nested(levels: usize, mixed: bool) -> CborValue {
     for i in 0..levels {
         value = match (mixed, i % 3) {
             (true, 1) => CborValue::Tag(1000, Box::new(value)),
-            (true, 2) => CborValue::Map(BTreeMap::from([(0, value)])),
+            (true, 2) => CborValue::map(BTreeMap::from([(0, value)])),
             _ => CborValue::Array(vec![value]),
         };
     }
@@ -67,7 +67,10 @@ fn deep_header_values_are_refused_too() {
         .algorithm(Algorithm::HmacSha256)
         .sign(KEY)
         .unwrap();
-    token.header.unprotected.insert(99, nested(32, false));
+    token
+        .header
+        .unprotected
+        .insert(99.into(), nested(32, false));
     assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(_))));
 }
 
@@ -76,9 +79,9 @@ fn deep_claims_added_after_signing_are_refused() {
     // `Token::claims` is public, so `to_bytes` checks the depth again before
     // cloning the claims to compare them with what was signed.
     let mut token = sign(CborValue::Integer(1)).unwrap();
-    token.claims.custom.insert(901, nested(32, true));
+    token.claims.custom.insert(901.into(), nested(32, true));
     assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(m)) if m.contains("nesting")));
-    token.claims.custom.insert(901, nested(31, true));
+    token.claims.custom.insert(901.into(), nested(31, true));
     let decoded = Token::from_bytes(&token.to_bytes().unwrap()).expect("31 levels decode");
     assert_eq!(decoded.get_custom_claim(901), Some(&nested(31, true)));
 }
