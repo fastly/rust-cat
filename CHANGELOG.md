@@ -63,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
 
+- CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
+  RFC 9110 9.1) require. Before, both sides were uppercased, so a claim
+  listing `GET` matched a request method `get`. A CATM claim that is empty,
+  has a member that isn't text, or has more than the new `MAX_CATM_METHODS`
+  (64) members is rejected with `Error::InvalidMethodClaim`; before,
+  non-text members were skipped.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -91,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Issuers and verifiers must upgrade together, since the claim's key changes
   from 324 to -66000. A deployment that needs another key can read it with
   `VerificationOptions::catnetprint_label`.
+- A verifier using `verify_catm` must pass the request method exactly as
+  received: `GET` and `get` are different methods. Issuers should list
+  methods in the case clients send them (standard methods are uppercase).
 
 ### Added
 
