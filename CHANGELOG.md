@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for them, but CTA-5007-B's own catnip example includes one, so they're
   accepted for interoperability. Before, they were rejected. Encoding still
   omits them.
+- `cat_keys::GEOHASH` (282), the CTA-5009 geohash claim that CTA-5007-B
+  4.6.16 uses.
 
 ### Fixed
 
