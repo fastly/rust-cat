@@ -977,8 +977,12 @@ impl Claims {
         &self,
         moqt_labels: &[i32],
         allow_precise_catnip: bool,
+        in_catif_template: bool,
     ) -> Result<(), Error> {
-        use crate::cat_claims::{catdpop, cath, catif, catm, catnip, catr, catreplay};
+        use crate::cat_claims::{
+            catalpn, catdpop, catgeoalt, catgeocoord, cath, catif, catifdata, catm, catnip, catpor,
+            catr, catreplay, cattpk,
+        };
         use crate::constants::cat_keys;
         for (key, value) in &self.custom {
             // The CAT claims have integer labels; a text or array label is
@@ -994,6 +998,29 @@ impl Claims {
                 cat_keys::CATR => catr::validate(value)?,
                 cat_keys::CATH => cath::validate(value)?,
                 cat_keys::CATIF => catif::validate(value)?,
+                cat_keys::CATALPN => catalpn::validate(value)?,
+                cat_keys::CATGEOCOORD => catgeocoord::validate(value)?,
+                cat_keys::CATGEOALT => catgeoalt::validate(value)?,
+                cat_keys::CATTPK => cattpk::validate(value)?,
+                cat_keys::CATIFDATA => catifdata::validate(value, in_catif_template)?,
+                cat_keys::CATPOR => {
+                    // 4.6.7: a referenced claim that's missing or isn't a
+                    // byte string makes the token not well-formed.
+                    if let Some(label) = catpor::validate(value)? {
+                        let is_bytes = match label.as_int() {
+                            Some(l) if l == i64::from(crate::constants::cwt_keys::CTI) => {
+                                self.registered.cti.is_some()
+                            }
+                            _ => matches!(self.custom.get(&label), Some(CborValue::Bytes(_))),
+                        };
+                        if !is_bytes {
+                            return Err(catpor::invalid(format!(
+                                "the id refers to claim {label}, which the token doesn't hold as \
+                                 a byte string"
+                            )));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

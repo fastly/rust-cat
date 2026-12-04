@@ -104,7 +104,11 @@ export interface TokenSpec {
    * catr a renewal map CTA-5007-B 4.9.2 allows (`InvalidRenewalClaim`);
    * catif well-formed actions with a status from 100 to 599, valid header
    * names and values, and fewer than 50 array elements in each action's
-   * headers (`InvalidClaimValue`);
+   * headers (`InvalidClaimValue`); catpor a probability from 0 to 1 and an id
+   * that's bytes or names a byte-string claim; catalpn 1 to 50 distinct
+   * byte strings; catgeoalt an altitude and a non-negative deviation; cattpk
+   * a DER SubjectPublicKeyInfo; catifdata text or an array of text; and
+   * catgeocoord is refused, as it must be encrypted (all `InvalidClaimValue`);
    * catdpop must list no critical setting and have unsigned `window` and `jti`
    * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
    * prefixes up to /56 or positive ASNs, not full addresses

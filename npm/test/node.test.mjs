@@ -610,6 +610,32 @@ test("CAT claims are validated as verifiers check them before signing", () => {
     );
   }
 
+  // The MAY claims' shapes: catpor, catalpn, catgeocoord (never signed: it
+  // must be encrypted), catgeoalt, cattpk and catifdata.
+  for (const [label, value] of [
+    [ClaimKey.Catpor, [2, Uint8Array.of(1)]],
+    [ClaimKey.Catpor, [0.5, 7]], // refers to a cti the token doesn't have
+    [ClaimKey.Catalpn, [new TextEncoder().encode("h2"), new TextEncoder().encode("h2")]],
+    [ClaimKey.Catalpn, []],
+    [ClaimKey.Catgeocoord, [[39.95, -75.16, 5000]]],
+    [ClaimKey.Catgeoalt, [100, -1]],
+    [ClaimKey.Cattpk, Uint8Array.of(1, 2, 3)],
+    [ClaimKey.Catifdata, [1]],
+  ]) {
+    throwsCat(() => sign({ claims: new Map([[label, value]]) }), "InvalidClaimValue");
+  }
+  decodeToken(
+    sign({
+      cti: Uint8Array.of(9),
+      claims: new Map([
+        [ClaimKey.Catpor, [0.00005, 7, 1700000000]],
+        [ClaimKey.Catalpn, [new TextEncoder().encode("h2")]],
+        [ClaimKey.Catgeoalt, [-12.5, 30]],
+        [ClaimKey.Catifdata, ["https://content.example.net/some/content"]],
+      ]),
+    }),
+  );
+
   // Valid claims still sign.
   const token = decodeToken(
     sign({

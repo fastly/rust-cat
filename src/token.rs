@@ -2456,7 +2456,7 @@ impl TokenBuilder {
         if self.validate_claims {
             let mut moqt_labels = self.moqt_labels;
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
-            claims.validate(&moqt_labels, self.allow_precise_catnip)?;
+            claims.validate(&moqt_labels, self.allow_precise_catnip, false)?;
         }
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();
