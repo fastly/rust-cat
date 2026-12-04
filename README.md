@@ -513,7 +513,26 @@ let token_builder = TokenBuilder::new()
     .custom_cbor(cat_keys::CATU, catu::create(catu_components));
 ```
 
-The CATU module provides several match types:
+The typed `CatuClaim` builds the same claim, and reads one back from a token. A component can hold several matches of different types, which must all hold:
+
+```rust
+use common_access_token::{CatuClaim, TokenBuilder, UriComponent, UriMatch};
+
+let claim = CatuClaim::new()
+    .with(UriComponent::Scheme, UriMatch::Exact("https".into()))
+    .with(UriComponent::Host, UriMatch::Suffix(".example.com".into()))
+    .with(UriComponent::Path, UriMatch::Prefix("/content".into()))
+    .with(UriComponent::Path, UriMatch::Suffix(".m3u8".into()));
+
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .catu(claim);
+
+// Reading it back: Ok(None) without the claim, an error if it's malformed
+// let claim = token.catu_claim()?;
+```
+
+The CATU module provides several match types (`UriMatch` has one variant for each):
 
 - `exact_match` - exact text match
 - `prefix_match` - prefix match

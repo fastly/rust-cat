@@ -577,6 +577,74 @@ fn s4_9_1_2_malformed_catu_is_rejected() {
 }
 
 #[test]
+fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
+    use crate::{CatuClaim, UriComponent, UriMatch};
+
+    let path_prefix =
+        |prefix: &str| CatuClaim::new().with(UriComponent::Path, UriMatch::Prefix(prefix.into()));
+    let extension =
+        |ext: &str| CatuClaim::new().with(UriComponent::Extension, UriMatch::Exact(ext.into()));
+    let [(_, a3_es256), (_, a3_ps256), (_, a3_hmac)] = a3_tokens();
+    let mut tokens = vec![
+        ("A.3 ES256", a3_es256, path_prefix("/b04c80bf74ff02b4/")),
+        ("A.3 PS256", a3_ps256, path_prefix("/b04c80bf74ff02b4/")),
+        ("A.3 HMAC", a3_hmac, path_prefix("/b04c80bf74ff02b4/")),
+    ];
+    for (name, token, prefix) in [
+        ("A.6", A6, "/path/to/content/"),
+        ("A.7", A7, "/path/to/content/"),
+        ("A.8", A8, "/FU1BpBusguM/"),
+        ("A.11", A11, "/FU1BpBusguM/"),
+        ("A.12", A12, "/FU1BpBusguM/"),
+    ] {
+        tokens.push((name, es256_token(&b64url(token)), path_prefix(prefix)));
+    }
+    let a13 = Base64UrlSafe::decode_to_vec(A13_PADDED, None).unwrap();
+    tokens.push(("A.13", es256_token(&a13), path_prefix("/b04c80bf74ff02/")));
+
+    for (name, token, expected) in tokens {
+        let claim = token.catu_claim().unwrap().expect(name);
+        assert_eq!(claim, expected, "{name}");
+
+        // Replace every catu claim, including those in the composite claim's
+        // alternatives (A.8, A.11, A.12), with its typed re-encoding: the
+        // payload re-encodes to the signed bytes.
+        let mut claims = token.claims.to_map();
+        claims.insert(cat_keys::CATU, claim.to_cbor());
+        if let Some(CborValue::Array(alternatives)) = claims.get_mut(&0) {
+            for (alternative, ext) in alternatives.iter_mut().zip([".mpd", ".mp4"]) {
+                let CborValue::Map(alternative) = alternative else {
+                    panic!("{name}: an alternative is a map");
+                };
+                let catu = CatuClaim::from_cbor(&alternative[&cat_keys::CATU]).unwrap();
+                assert_eq!(catu, extension(ext), "{name}");
+                alternative.insert(cat_keys::CATU, catu.to_cbor());
+            }
+        }
+        assert_eq!(
+            crate::token::encode_map(&claims).unwrap(),
+            token.get_payload_bytes().unwrap(),
+            "{name}"
+        );
+    }
+
+    // A.10's path restriction, under the wrong key (see
+    // a10_path_restriction_is_under_the_wrong_key), is a well-formed claim.
+    let a10 = es256_token(&b64url(A10));
+    assert_eq!(
+        CatuClaim::from_cbor(a10.get_custom_claim(270).unwrap()).unwrap(),
+        path_prefix("/FU1BpBusguM/")
+    );
+
+    // 4.9.1.2's malformed claim is rejected as verification rejects it.
+    let token = es256_token(&b64url(S4_9_1_2));
+    assert!(matches!(
+        token.catu_claim(),
+        Err(Error::InvalidUriClaim(msg)) if msg == "Match conditions for host is not a map"
+    ));
+}
+
+#[test]
 fn a2_catif_with_text_header_names_fails_to_decode() {
     // FIXME(spec-vector): A.2's token is valid per the CTA-5007-B CDDL, but
     // the crate can't decode it. Its catif claim (322), both at the top level

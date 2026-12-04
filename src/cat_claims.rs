@@ -176,6 +176,12 @@ pub mod catnetprint {
 }
 
 /// Helper functions for creating CATU (Common Access Token URI) claims
+///
+/// These build the raw CBOR value. [`CatuClaim`](crate::CatuClaim) is a
+/// typed alternative that also reads claims back: build one with
+/// [`CatuClaim::with`](crate::CatuClaim::with), add it with
+/// [`TokenBuilder::catu`](crate::TokenBuilder::catu), and parse one with
+/// [`Token::catu_claim`](crate::Token::catu_claim).
 pub mod catu {
     use super::*;
     use crate::constants::match_types;

@@ -138,6 +138,7 @@
 //! ```
 
 pub mod cat_claims;
+pub mod catu_claim;
 pub mod claims;
 pub mod constants;
 pub mod error;
@@ -152,6 +153,7 @@ mod tests_clock;
 pub use cat_claims::{
     catdpop, catgeoiso3166, catm, catnetprint, catnip, catr, catreplay, catu, catv,
 };
+pub use catu_claim::{CatuClaim, UriComponent, UriMatch};
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
     cat_keys, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
@@ -190,6 +192,8 @@ mod tests_catnetprint;
 mod tests_catnip;
 #[cfg(test)]
 mod tests_catu;
+#[cfg(test)]
+mod tests_catu_claim;
 #[cfg(test)]
 mod tests_catv;
 #[cfg(test)]

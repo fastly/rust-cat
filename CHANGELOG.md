@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A typed `catu` (URI) claim, `CatuClaim`, with `UriComponent` (`code`,
+  `from_code`, `as_str`, `FromStr`, `Display`) and `UriMatch` (`Exact`,
+  `Prefix`, `Suffix`, `Contains`, `Regex`, `Sha256`, `Sha512_256`, with
+  `match_type` and `type_name`). Build one with `CatuClaim::new().with(..)`
+  and set it with `TokenBuilder::catu`; read one back with
+  `Token::catu_claim`. `CatuClaim::from_cbor` applies the verifier's shape
+  rules with its messages, and `to_cbor` encodes as the `catu::*` builders
+  do, which still work. A component holds at most one match of each type, so
+  `with` replaces a match of a type the component already has.
+
+### Changed
+
+- `verify_claims` parses the `catu` claim with `CatuClaim::from_cbor` before
+  evaluating any match, so a malformed claim is reported as malformed even
+  when an earlier component also fails to match. Before, verification stopped
+  at the first failure in claim order. Which tokens are accepted is
+  unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
+
 ## [0.6.0] - 2026-12-04
 
 ### Security

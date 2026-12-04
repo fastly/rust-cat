@@ -14,6 +14,7 @@ use crate::FingerprintType;
 use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
 
+use crate::catu_claim::{CatuClaim, UriComponent, UriMatch};
 use crate::moqt::{parse_moqt_reval, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation};
 
 /// Common Access Token structure
@@ -535,7 +536,6 @@ impl Token {
 
     /// Verify the CATU (URI) claim against the provided URI
     fn verify_catu_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::{cat_keys, uri_components};
         use url::Url;
 
         // Get the URI to verify against
@@ -568,160 +568,27 @@ impl Token {
         let query = normalize_percent_encoding(parsed_uri.query().unwrap_or(""));
         let parts = PathParts::new(&path);
 
-        // Check if token has CATU claim
-        let catu_claim = match self.claims.custom.get(&cat_keys::CATU) {
-            Some(claim) => claim,
-            None => return Ok(()), // No CATU claim, so nothing to verify
-        };
-
-        // CATU claim should be a map
-        let component_map = match catu_claim {
-            CborValue::Map(map) => map,
-            _ => {
-                return Err(Error::InvalidUriClaim(
-                    "CATU claim is not a map".to_string(),
-                ))
-            }
+        // No CATU claim, so nothing to verify. Parsing rejects a claim of the
+        // wrong shape, including an unknown component or match type, which
+        // skipping would let through URIs the issuer meant to restrict.
+        let Some(claim) = self.catu_claim()? else {
+            return Ok(());
         };
 
         // Verify each component in the CATU claim
-        for (component_key, component_value) in component_map {
-            let (component, name) = match *component_key {
-                uri_components::SCHEME => (parsed_uri.scheme().to_string(), "scheme"),
-                uri_components::HOST => (host.clone(), "host"),
-                uri_components::PORT => (
-                    parsed_uri.port().map(|p| p.to_string()).unwrap_or_default(),
-                    "port",
-                ),
-                uri_components::PATH => (path.clone(), "path"),
-                uri_components::QUERY => (query.clone(), "query"),
-                uri_components::PARENT_PATH => (parts.parent_path.to_string(), "parent_path"),
-                uri_components::FILENAME => (parts.filename.to_string(), "filename"),
-                uri_components::STEM => (parts.stem.to_string(), "stem"),
-                uri_components::EXTENSION => (parts.extension.to_string(), "extension"),
-                // CTA-5007-B 4.6.10 defines components 0-8 only. Skipping an
-                // unknown one would accept a URI the issuer meant to restrict.
-                other => {
-                    return Err(Error::InvalidUriClaim(format!(
-                        "Unsupported CATU URI component {other}"
-                    )))
-                }
+        for (component, matches) in claim.components() {
+            let value = match component {
+                UriComponent::Scheme => parsed_uri.scheme().to_string(),
+                UriComponent::Host => host.clone(),
+                UriComponent::Port => parsed_uri.port().map(|p| p.to_string()).unwrap_or_default(),
+                UriComponent::Path => path.clone(),
+                UriComponent::Query => query.clone(),
+                UriComponent::ParentPath => parts.parent_path.to_string(),
+                UriComponent::Filename => parts.filename.to_string(),
+                UriComponent::Stem => parts.stem.to_string(),
+                UriComponent::Extension => parts.extension.to_string(),
             };
-            self.verify_uri_component(&component, component_value, name)?;
-        }
-
-        Ok(())
-    }
-
-    /// Verify a URI component against match conditions
-    ///
-    /// Per CTA-5007-B 4.6.10, every match must hold, a match type this library
-    /// doesn't support rejects the claim, and so does a match value of the
-    /// wrong type. Skipping either would accept URIs the issuer restricted.
-    fn verify_uri_component(
-        &self,
-        component: &String,
-        match_conditions: &CborValue,
-        component_name: &str,
-    ) -> Result<(), Error> {
-        use crate::constants::match_types;
-        use hmac_sha256::Hash as Sha256Hash;
-        use rsa::sha2::{Digest, Sha512_256};
-
-        // Match conditions should be a map
-        let match_map = match match_conditions {
-            CborValue::Map(map) => map,
-            _ => {
-                return Err(Error::InvalidUriClaim(format!(
-                    "Match conditions for {component_name} is not a map"
-                )))
-            }
-        };
-
-        for (match_type, match_value) in match_map {
-            let malformed = || {
-                Error::InvalidUriClaim(format!(
-                    "Malformed CATU match type {match_type} for {component_name}"
-                ))
-            };
-            let text = || match match_value {
-                CborValue::Text(text) => Ok(text),
-                _ => Err(malformed()),
-            };
-            let bytes = || match match_value {
-                CborValue::Bytes(bytes) => Ok(bytes),
-                _ => Err(malformed()),
-            };
-            match *match_type {
-                match_types::EXACT => {
-                    let text = text()?;
-                    if component != text {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' does not exactly match required value '{text}'"
-                        )));
-                    }
-                }
-                match_types::PREFIX => {
-                    let prefix = text()?;
-                    if !component.starts_with(prefix.as_str()) {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' does not start with required prefix '{prefix}'"
-                        )));
-                    }
-                }
-                match_types::SUFFIX => {
-                    let suffix = text()?;
-                    if !component.ends_with(suffix.as_str()) {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' does not end with required suffix '{suffix}'"
-                        )));
-                    }
-                }
-                match_types::CONTAINS => {
-                    let contained = text()?;
-                    if !component.contains(contained.as_str()) {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' does not contain required text '{contained}'"
-                        )));
-                    }
-                }
-                match_types::REGEX => {
-                    let Some((CborValue::Text(pattern), groups)) = (match match_value {
-                        CborValue::Array(array) => array.split_first(),
-                        _ => None,
-                    }) else {
-                        return Err(malformed());
-                    };
-                    verify_regex_match(component, pattern, groups, component_name)?;
-                }
-                match_types::SHA256 => {
-                    let expected_hash = bytes()?;
-                    let hash = Sha256Hash::hash(component.as_bytes());
-
-                    if !ct_codecs::verify(&hash, expected_hash.as_slice()) {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' SHA-256 hash does not match expected value"
-                        )));
-                    }
-                }
-                match_types::SHA512_256 => {
-                    let expected_hash = bytes()?;
-                    // SHA-512/256 (FIPS 180-4 6.7) has its own initial hash
-                    // values; it isn't SHA-512 truncated to 32 bytes.
-                    let hash = Sha512_256::digest(component.as_bytes());
-
-                    if !ct_codecs::verify(&hash[..], &expected_hash[..]) {
-                        return Err(Error::InvalidUriClaim(format!(
-                            "URI component {component_name} '{component}' SHA-512/256 hash does not match expected value"
-                        )));
-                    }
-                }
-                other => {
-                    return Err(Error::InvalidUriClaim(format!(
-                        "Unsupported CATU match type {other} for {component_name}"
-                    )))
-                }
-            }
+            verify_uri_component(&value, matches, component.as_str())?;
         }
 
         Ok(())
@@ -1445,6 +1312,16 @@ impl Token {
     /// ```
     pub fn has_custom_claim(&self, key: i32) -> bool {
         self.claims.custom.contains_key(&key)
+    }
+
+    /// Parse the CATU (URI) claim, if present
+    ///
+    /// Fails with [`Error::InvalidUriClaim`] if the claim is malformed, as
+    /// [`Token::verify_claims`] does (see [`CatuClaim::from_cbor`]).
+    pub fn catu_claim(&self) -> Result<Option<CatuClaim>, Error> {
+        self.get_custom_claim(crate::constants::cat_keys::CATU)
+            .map(CatuClaim::from_cbor)
+            .transpose()
     }
 
     /// Parse the MoQ Transport scope (moqt) claim, if present
@@ -2173,6 +2050,11 @@ impl TokenBuilder {
         self
     }
 
+    /// Set the CATU (URI) claim
+    pub fn catu(self, claim: CatuClaim) -> Self {
+        self.custom_cbor(crate::constants::cat_keys::CATU, claim.to_cbor())
+    }
+
     /// Set the MoQ Transport scope (moqt) claim
     pub fn moqt(mut self, claim: MoqtClaim) -> Self {
         self.claims
@@ -2708,6 +2590,77 @@ fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     }
 }
 
+/// Verify a URI component against its matches
+///
+/// Per CTA-5007-B 4.6.10, every match must hold. The claim's shape (known
+/// match types, values of the right type) was checked when it was parsed.
+fn verify_uri_component(
+    component: &str,
+    matches: &[UriMatch],
+    component_name: &str,
+) -> Result<(), Error> {
+    use hmac_sha256::Hash as Sha256Hash;
+    use rsa::sha2::{Digest, Sha512_256};
+
+    for m in matches {
+        match m {
+            UriMatch::Exact(text) => {
+                if component != text.as_str() {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' does not exactly match required value '{text}'"
+                    )));
+                }
+            }
+            UriMatch::Prefix(prefix) => {
+                if !component.starts_with(prefix.as_str()) {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' does not start with required prefix '{prefix}'"
+                    )));
+                }
+            }
+            UriMatch::Suffix(suffix) => {
+                if !component.ends_with(suffix.as_str()) {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' does not end with required suffix '{suffix}'"
+                    )));
+                }
+            }
+            UriMatch::Contains(contained) => {
+                if !component.contains(contained.as_str()) {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' does not contain required text '{contained}'"
+                    )));
+                }
+            }
+            UriMatch::Regex { pattern, groups } => {
+                verify_regex_match(component, pattern, groups, component_name)?;
+            }
+            UriMatch::Sha256(expected_hash) => {
+                let hash = Sha256Hash::hash(component.as_bytes());
+
+                if !ct_codecs::verify(&hash, expected_hash.as_slice()) {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' SHA-256 hash does not match expected value"
+                    )));
+                }
+            }
+            UriMatch::Sha512_256(expected_hash) => {
+                // SHA-512/256 (FIPS 180-4 6.7) has its own initial hash
+                // values; it isn't SHA-512 truncated to 32 bytes.
+                let hash = Sha512_256::digest(component.as_bytes());
+
+                if !ct_codecs::verify(&hash[..], &expected_hash[..]) {
+                    return Err(Error::InvalidUriClaim(format!(
+                        "URI component {component_name} '{component}' SHA-512/256 hash does not match expected value"
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Check a CATU regular-expression match (CTA-5007-B 4.6.10).
 ///
 /// The pattern is unanchored and case-sensitive. The entries after it name
@@ -2724,19 +2677,11 @@ fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
 fn verify_regex_match(
     component: &str,
     pattern: &str,
-    groups: &[CborValue],
+    groups: &[Option<String>],
     component_name: &str,
 ) -> Result<(), Error> {
     use regex_lite::Regex;
 
-    if let Some(bad) = groups
-        .iter()
-        .find(|g| !matches!(g, CborValue::Null | CborValue::Text(_)))
-    {
-        return Err(Error::InvalidUriClaim(format!(
-            "Malformed CATU regex group value for {component_name}: expected text or null, got {bad:?}"
-        )));
-    }
     check_posix_ere(pattern).map_err(|reason| {
         Error::InvalidUriClaim(format!(
             "Unsupported CATU regex syntax in '{pattern}': {reason}"
@@ -2752,7 +2697,7 @@ fn verify_regex_match(
             groups.len()
         )));
     }
-    if let Some(index) = groups.iter().position(|g| matches!(g, CborValue::Text(_))) {
+    if let Some(index) = groups.iter().position(Option::is_some) {
         return Err(Error::InvalidUriClaim(format!(
             "Unsupported CATU regex group constraint on group {} for {component_name}: \
              POSIX capture semantics aren't implemented",
