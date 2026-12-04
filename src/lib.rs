@@ -151,7 +151,8 @@ pub mod utils;
 mod tests_clock;
 
 pub use cat_claims::{
-    catdpop, catgeoiso3166, cath, catif, catm, catnetprint, catnip, catr, catreplay, catu, catv,
+    catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
+    catnetprint, catnip, catpor, catr, catreplay, cattpk, catu, catv,
 };
 pub use catu_claim::{CatuClaim, UriComponent, UriMatch};
 pub use claims::{Audience, Claims, RegisteredClaims};
@@ -218,6 +219,8 @@ mod tests_hmac_context;
 mod tests_kid;
 #[cfg(test)]
 mod tests_map_keys;
+#[cfg(test)]
+mod tests_may_claims;
 #[cfg(test)]
 mod tests_moqt;
 #[cfg(test)]

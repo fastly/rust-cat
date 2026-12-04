@@ -79,6 +79,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control characters in header text or the kid, fewer than 50 array elements
   in one action's headers, nulls only for `iss` and `iat`, and valid claims in
   embedded token claim sets), and throws `InvalidClaimValue` otherwise.
+- `signToken` also checks `catpor`, `catalpn`, `catgeoalt`, `cattpk` and
+  `catifdata` in `spec.claims` as the crate's builders do (`catifdata` only
+  with `catifResponse: true`, for a token issued in response to a `catif`
+  claim), and refuses
+  `catgeocoord`, which CTA-5007-B requires to be encrypted
+  (`InvalidClaimValue`), unless `allowUnencryptedCatgeocoord` is set, which
+  isn't conformant.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

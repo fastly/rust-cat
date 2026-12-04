@@ -2088,6 +2088,10 @@ pub struct TokenBuilder {
     moqt_labels: Vec<i32>,
     /// Set by `allow_unencrypted_precise_catnip`
     allow_precise_catnip: bool,
+    /// Set by `allow_unencrypted_catgeocoord`
+    allow_unencrypted_catgeocoord: bool,
+    /// Set by `catif_response`
+    catif_response: bool,
 }
 
 impl TokenBuilder {
@@ -2223,6 +2227,39 @@ impl TokenBuilder {
     /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
     pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
         self.allow_precise_catnip = allow;
+        self
+    }
+
+    /// With [`TokenBuilder::validate_claims`], accept a `catgeocoord` claim,
+    /// which is otherwise refused
+    ///
+    /// **Not CTA-5007-B conformant.** 4.6.15 says issuers "MUST convey
+    /// "catgeocoord" claims within an encrypted claim", and recipients MUST
+    /// treat a request with an unencrypted one as invalid, to keep the
+    /// client's location out of tokens that are often visible in URLs and
+    /// logs. This crate's tokens aren't encrypted, so only recipients that
+    /// have agreed the exception with their issuers accept the token. The
+    /// claim's shape is still checked. Off by default.
+    ///
+    /// A `catgeocoord` in a [`catif`](crate::cat_claims::catif) token
+    /// template is still refused: the recipient signs that token.
+    pub fn allow_unencrypted_catgeocoord(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_catgeocoord = allow;
+        self
+    }
+
+    /// Say this token is one a recipient issues in response to a `catif`
+    /// claim, such as the token embedded in a redirect, so that
+    /// [`TokenBuilder::validate_claims`] accepts a `catifdata` claim in it
+    ///
+    /// CTA-5007-B 4.7.3 says issuers "MUST NOT" use `catifdata` "except in
+    /// the context of a "catif" claim", so `validate_claims` otherwise
+    /// refuses one. This is conformant: it names that context. The claim's
+    /// shape is still checked (text, or an array of text, as
+    /// [`catifdata::text`](crate::cat_claims::catifdata::text) and
+    /// [`list`](crate::cat_claims::catifdata::list) build). Off by default.
+    pub fn catif_response(mut self, is_response: bool) -> Self {
+        self.catif_response = is_response;
         self
     }
 
@@ -2456,7 +2493,13 @@ impl TokenBuilder {
         if self.validate_claims {
             let mut moqt_labels = self.moqt_labels;
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
-            claims.validate(&moqt_labels, self.allow_precise_catnip)?;
+            claims.validate(&crate::claims::ValidateOptions {
+                moqt_labels: &moqt_labels,
+                allow_precise_catnip: self.allow_precise_catnip,
+                allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
+                in_catif_template: false,
+                catif_response: self.catif_response,
+            })?;
         }
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();

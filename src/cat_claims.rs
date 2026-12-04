@@ -1546,7 +1546,7 @@ pub mod catif {
             Part::Token(claims.into_iter().map(|(k, v)| (k.into(), v)).collect())
         }
 
-        fn to_cbor(&self) -> CborValue {
+        pub(crate) fn to_cbor(&self) -> CborValue {
             match self {
                 Part::Text(text) => CborValue::Text(text.clone()),
                 Part::Replace(n) => CborValue::Integer(*n),
@@ -1863,7 +1863,13 @@ pub mod catif {
             .map(|(label, value)| (label.clone(), value.clone()))
             .collect();
         crate::claims::Claims::try_from_map(&filled)
-            .and_then(|claims| claims.validate(&[crate::constants::moqt_keys::MOQT], false))
+            .and_then(|claims| {
+                claims.validate(&crate::claims::ValidateOptions {
+                    moqt_labels: &[crate::constants::moqt_keys::MOQT],
+                    in_catif_template: true,
+                    ..Default::default()
+                })
+            })
             .map_err(|e| format!("the token in header {name} has an invalid claim: {e}"))
     }
 
@@ -2021,5 +2027,569 @@ pub mod cath {
             }
         }
         Ok(())
+    }
+}
+
+/// A CBOR number for `n`: an integer when `n` is a whole number an `f64`
+/// holds exactly, otherwise a float (encoded in the shortest exact width)
+fn number(n: f64) -> CborValue {
+    const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    if n.fract() == 0.0 && n.abs() <= EXACT {
+        CborValue::Integer(n as i64)
+    } else {
+        CborValue::Float(n)
+    }
+}
+
+/// A CBOR number's value, if `value` is one
+fn read_number(value: &CborValue) -> Option<f64> {
+    match value {
+        CborValue::Integer(i) => Some(*i as f64),
+        CborValue::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// The value inside a Coordinate Reference System Wrapper (tag 279,
+/// `[crs, value]`), or `value` itself if it isn't wrapped
+fn unwrap_crs(value: &CborValue) -> Result<&CborValue, String> {
+    match value {
+        CborValue::Tag(279, inner) => match inner.as_ref() {
+            CborValue::Array(pair) if pair.len() == 2 => Ok(&pair[1]),
+            other => Err(format!(
+                "a CRS wrapper (tag 279) must hold [crs, value], got {other:?}"
+            )),
+        },
+        other => Ok(other),
+    }
+}
+
+/// Helpers for creating CATPOR (Common Access Token Probability of
+/// Rejection) claims
+///
+/// A `catpor` claim (CTA-5007-B 4.6.7) asks a recipient to reject the token
+/// at random, with the given probability, and then to block tokens whose
+/// `catpor` names the same identifier, until an optional expiration.
+///
+/// # Example
+///
+/// CTA-5007-B 4.6.7.1's examples:
+///
+/// ```
+/// use common_access_token::{cat_keys, catpor, cwt_keys, TokenBuilder};
+///
+/// let id = vec![0x08, 0x7e, 0xe4, 0x4f, 0x23, 0x9f, 0x7a, 0x2e,
+///               0x34, 0xb3, 0xd1, 0x64, 0x9a, 0xad, 0x8c, 0x1d];
+/// // [.00005, h'087e…', 1700000000]
+/// let claim = catpor::create(0.00005, catpor::Id::Bytes(id.clone()), Some(1_700_000_000)).unwrap();
+/// // [.00005, 7, 1700000000]: block on the token's cti
+/// let by_cti = catpor::create(0.00005, catpor::Id::claim(cwt_keys::CTI), Some(1_700_000_000)).unwrap();
+///
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATPOR, claim);
+/// ```
+pub mod catpor {
+    use super::*;
+    use crate::error::Error;
+
+    /// What a rejection blocks on
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum Id {
+        /// This byte string
+        Bytes(Vec<u8>),
+        /// The value of another claim in the same claim set, which must be a
+        /// byte string (such as `cti`)
+        Claim(MapKey),
+    }
+
+    impl Id {
+        /// The value of the claim under `label`
+        pub fn claim(label: impl Into<MapKey>) -> Self {
+            Id::Claim(label.into())
+        }
+    }
+
+    /// Creates a CATPOR claim: `[probability, id, ? expiration]`
+    ///
+    /// Fails with `Error::InvalidClaimValue` for a probability outside 0 to
+    /// 1 (a token with one "MUST be rejected"), or an [`Id::Claim`] whose
+    /// label is an array. Whether a referenced claim is present and a byte
+    /// string depends on the rest of the token, so
+    /// [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
+    /// checks that when signing.
+    pub fn create(probability: f64, id: Id, expiration: Option<u64>) -> Result<CborValue, Error> {
+        let mut claim = vec![
+            number(probability),
+            match id {
+                Id::Bytes(bytes) => CborValue::Bytes(bytes),
+                Id::Claim(MapKey::Int(label)) => CborValue::Integer(label),
+                Id::Claim(MapKey::Text(label)) => CborValue::Text(label),
+                Id::Claim(other) => {
+                    return Err(invalid(format!(
+                        "the id must be a byte string or a claim label, got {other}"
+                    )))
+                }
+            },
+        ];
+        if let Some(expiration) = expiration {
+            claim.push(CborValue::Integer(
+                i64::try_from(expiration).unwrap_or(i64::MAX),
+            ));
+        }
+        let claim = CborValue::Array(claim);
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATPOR claim's shape. Returns the label it references, if
+    /// its id is one, for the caller to check against the claim set.
+    pub(crate) fn validate(value: &CborValue) -> Result<Option<MapKey>, Error> {
+        let CborValue::Array(parts) = value else {
+            return Err(invalid(format!(
+                "expected [probability, id, ? expiration], got {value:?}"
+            )));
+        };
+        if !(2..=3).contains(&parts.len()) {
+            return Err(invalid(format!(
+                "expected [probability, id, ? expiration], got {} elements",
+                parts.len()
+            )));
+        }
+        // 4.6.7: "A claim with a value greater than 1 or less than 0 is not
+        // well-formed and the token MUST be rejected."
+        match read_number(&parts[0]) {
+            Some(p) if (0.0..=1.0).contains(&p) => {}
+            _ => {
+                return Err(invalid(format!(
+                    "the probability must be a number from 0 to 1, got {:?}",
+                    parts[0]
+                )))
+            }
+        }
+        let reference = match &parts[1] {
+            CborValue::Bytes(_) => None,
+            CborValue::Integer(label) => Some(MapKey::Int(*label)),
+            CborValue::Text(label) => Some(MapKey::Text(label.clone())),
+            other => {
+                return Err(invalid(format!(
+                    "the id must be a byte string or a claim label, got {other:?}"
+                )))
+            }
+        };
+        // A NumericDate, as for exp (CTA-5007-B 4.5): an integer, negative
+        // ones included, or a finite float other than negative zero
+        if let Some(expiration) = parts.get(2) {
+            match expiration {
+                CborValue::Integer(_) => {}
+                CborValue::Float(f) if f.is_finite() && !(*f == 0.0 && f.is_sign_negative()) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "the expiration must be a NumericDate, got {expiration:?}"
+                    )))
+                }
+            }
+        }
+        Ok(reference)
+    }
+
+    pub(crate) fn invalid(why: String) -> Error {
+        Error::InvalidClaimValue(format!("catpor: {why}"))
+    }
+}
+
+/// Helpers for creating CATALPN (Common Access Token ALPN) claims
+///
+/// A `catalpn` claim (CTA-5007-B 4.6.12) lists the TLS ALPN protocol IDs a
+/// request may be made over.
+///
+/// ```
+/// use common_access_token::{cat_keys, catalpn, TokenBuilder};
+///
+/// let claim = catalpn::create(["h2", "http/1.1"]).unwrap();
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATALPN, claim);
+/// ```
+pub mod catalpn {
+    use super::*;
+    use crate::error::Error;
+
+    /// The most protocol IDs a recipient must process (CTA-5007-B 4.6.12)
+    pub const MAX_ALPNS: usize = 50;
+
+    /// Creates a CATALPN claim from ALPN protocol IDs, compared byte for
+    /// byte
+    ///
+    /// Fails with `Error::InvalidClaimValue` for no IDs (the claim is
+    /// `[ + bstr ]`), an ID that isn't 1 to 255 bytes (RFC 7301 3.1), a
+    /// repeated ID (issuers SHOULD NOT), or more than [`MAX_ALPNS`], which a
+    /// recipient may refuse.
+    pub fn create<A: AsRef<[u8]>>(alpns: impl IntoIterator<Item = A>) -> Result<CborValue, Error> {
+        let claim = CborValue::Array(
+            alpns
+                .into_iter()
+                .map(|alpn| CborValue::Bytes(alpn.as_ref().to_vec()))
+                .collect(),
+        );
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATALPN claim as [`create`] does
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catalpn: {why}"));
+        let CborValue::Array(alpns) = value else {
+            return Err(invalid(format!(
+                "expected an array of byte strings, got {value:?}"
+            )));
+        };
+        if alpns.is_empty() {
+            return Err(invalid("the claim must list at least one ALPN".to_string()));
+        }
+        if alpns.len() > MAX_ALPNS {
+            return Err(invalid(format!(
+                "the claim lists {} ALPNs; recipients need process only {MAX_ALPNS}",
+                alpns.len()
+            )));
+        }
+        for (i, alpn) in alpns.iter().enumerate() {
+            let CborValue::Bytes(id) = alpn else {
+                return Err(invalid(format!("ALPNs are byte strings, got {alpn:?}")));
+            };
+            if id.is_empty() || id.len() > 255 {
+                return Err(invalid(format!(
+                    "an ALPN protocol ID is 1 to 255 bytes, got {}",
+                    id.len()
+                )));
+            }
+            if alpns[..i].contains(alpn) {
+                return Err(invalid(format!(
+                    "ALPN {:?} is listed twice",
+                    String::from_utf8_lossy(id)
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Helpers for creating CATGEOCOORD (Common Access Token Geographic
+/// Coordinate) claims
+///
+/// A `catgeocoord` claim (CTA-5007-B 4.6.15) lists circles, in WGS84, that
+/// the client must be within one of.
+///
+/// **4.6.15 requires it to be conveyed in an encrypted claim**, and
+/// recipients "MUST consider a request that contains a "catgeocoord" claim
+/// that is not conveyed within an encrypted claim to be invalid". This
+/// crate's tokens aren't encrypted, so
+/// [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
+/// (and the JavaScript `signToken`) refuse a token that carries one, unless
+/// [`TokenBuilder::allow_unencrypted_catgeocoord`](crate::TokenBuilder::allow_unencrypted_catgeocoord)
+/// (`allowUnencryptedCatgeocoord`) is set, which isn't conformant.
+///
+/// ```
+/// use common_access_token::catgeocoord::{self, Location};
+///
+/// // Within 5 km of Philadelphia City Hall
+/// let claim = catgeocoord::create([Location::new(39.9526, -75.1652, 5000)]).unwrap();
+/// ```
+pub mod catgeocoord {
+    use super::*;
+    use crate::error::Error;
+
+    /// A circle: a WGS84 latitude and longitude, in decimal degrees, and a
+    /// radius in meters
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Location {
+        /// Degrees north of the equator (negative for south), -90 to 90
+        pub latitude: f64,
+        /// Degrees east of the prime meridian (negative for west), -180 to
+        /// 180
+        pub longitude: f64,
+        /// The radius, in meters
+        pub radius: u64,
+    }
+
+    impl Location {
+        /// A circle of `radius` meters around a latitude and longitude
+        pub fn new(latitude: f64, longitude: f64, radius: u64) -> Self {
+            Self {
+                latitude,
+                longitude,
+                radius,
+            }
+        }
+    }
+
+    /// Creates a CATGEOCOORD claim, `[ + [latitude, longitude, radius] ]`,
+    /// always an array of locations (4.6.15), in WGS84, untagged
+    ///
+    /// Fails with `Error::InvalidClaimValue` for no locations, or a
+    /// latitude or longitude out of range or not finite.
+    pub fn create(locations: impl IntoIterator<Item = Location>) -> Result<CborValue, Error> {
+        let claim = CborValue::Array(
+            locations
+                .into_iter()
+                .map(|l| {
+                    CborValue::Array(vec![
+                        number(l.latitude),
+                        number(l.longitude),
+                        CborValue::Integer(i64::try_from(l.radius).unwrap_or(i64::MAX)),
+                    ])
+                })
+                .collect(),
+        );
+        validate_shape(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATGEOCOORD claim's shape, CRS wrappers (tag 279) included
+    pub(crate) fn validate_shape(value: &CborValue) -> Result<(), Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catgeocoord: {why}"));
+        let CborValue::Array(locations) = unwrap_crs(value).map_err(invalid)? else {
+            return Err(invalid(format!(
+                "expected an array of locations, got {value:?}"
+            )));
+        };
+        if locations.is_empty() {
+            return Err(invalid(
+                "the claim must list at least one location".to_string(),
+            ));
+        }
+        for location in locations {
+            let location = unwrap_crs(location).map_err(invalid)?;
+            let CborValue::Array(parts) = location else {
+                return Err(invalid(format!(
+                    "a location is [latitude, longitude, radius], got {location:?}"
+                )));
+            };
+            let [lat, lon, radius] = parts.as_slice() else {
+                return Err(invalid(format!(
+                    "a location is [latitude, longitude, radius], got {} elements",
+                    parts.len()
+                )));
+            };
+            match (read_number(lat), read_number(lon), read_number(radius)) {
+                (Some(lat), Some(lon), Some(radius))
+                    if (-90.0..=90.0).contains(&lat)
+                        && (-180.0..=180.0).contains(&lon)
+                        && radius >= 0.0
+                        && radius.is_finite() => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "a location needs a latitude from -90 to 90, a longitude from -180 to \
+                         180 and a non-negative radius, got {location:?}"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The sign-time check: CTA-5007-B 4.6.15 makes an unencrypted
+    /// catgeocoord invalid, and this crate's tokens aren't encrypted, so it's
+    /// refused unless `allow_unencrypted` (not conformant)
+    pub(crate) fn validate(value: &CborValue, allow_unencrypted: bool) -> Result<(), Error> {
+        validate_shape(value)?;
+        if allow_unencrypted {
+            return Ok(());
+        }
+        Err(Error::InvalidClaimValue(
+            "catgeocoord must be conveyed in an encrypted claim (CTA-5007-B 4.6.15), and this \
+             crate's tokens aren't encrypted; TokenBuilder::allow_unencrypted_catgeocoord is \
+             the non-conformant opt-out"
+                .to_string(),
+        ))
+    }
+}
+
+/// Helpers for creating CATGEOALT (Common Access Token Altitude) claims
+///
+/// A `catgeoalt` claim (CTA-5007-B 4.6.17) limits the client to an altitude
+/// range in WGS84: an altitude in meters, plus or minus a deviation.
+///
+/// ```
+/// use common_access_token::{cat_keys, catgeoalt, TokenBuilder};
+///
+/// // From 0 m to 400 m
+/// let claim = catgeoalt::create(200.0, 200.0).unwrap();
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATGEOALT, claim);
+/// ```
+pub mod catgeoalt {
+    use super::*;
+    use crate::error::Error;
+
+    /// Creates a CATGEOALT claim, `[altitude, deviation]`, in meters (a
+    /// negative altitude is below the datum), in WGS84, untagged
+    ///
+    /// Fails with `Error::InvalidClaimValue` for a value that isn't finite,
+    /// or a negative deviation.
+    pub fn create(altitude: f64, deviation: f64) -> Result<CborValue, Error> {
+        let claim = CborValue::Array(vec![number(altitude), number(deviation)]);
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATGEOALT claim as [`create`] does, CRS wrappers (tag 279)
+    /// included
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catgeoalt: {why}"));
+        let spec = unwrap_crs(value).map_err(invalid)?;
+        match spec {
+            CborValue::Array(parts) => match parts.as_slice() {
+                [altitude, deviation] => match (read_number(altitude), read_number(deviation)) {
+                    (Some(a), Some(d)) if a.is_finite() && d.is_finite() && d >= 0.0 => Ok(()),
+                    _ => Err(invalid(format!(
+                        "expected a finite altitude and a non-negative deviation, got {spec:?}"
+                    ))),
+                },
+                _ => Err(invalid(format!(
+                    "expected [altitude, deviation], got {} elements",
+                    parts.len()
+                ))),
+            },
+            other => Err(invalid(format!(
+                "expected [altitude, deviation], got {other:?}"
+            ))),
+        }
+    }
+}
+
+/// Helpers for creating CATTPK (Common Access Token TLS Public Key) claims
+///
+/// A `cattpk` claim (CTA-5007-B 4.6.18) holds a DER-encoded
+/// SubjectPublicKeyInfo (RFC 5280 4.1.2.7); the client's certificate chain
+/// must contain a certificate with that key.
+///
+/// ```
+/// use common_access_token::{cat_keys, cattpk, TokenBuilder};
+/// // A P-256 SubjectPublicKeyInfo: the algorithm, then the key as a BIT STRING
+/// let mut spki_der = vec![
+///     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+///     0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
+/// ];
+/// spki_der.extend([0x11; 64]); // the point's coordinates
+/// let claim = cattpk::create(&spki_der).unwrap();
+/// let builder = TokenBuilder::new().custom_cbor(cat_keys::CATTPK, claim);
+/// ```
+pub mod cattpk {
+    use super::*;
+    use crate::error::Error;
+
+    /// Creates a CATTPK claim from a DER-encoded SubjectPublicKeyInfo
+    ///
+    /// Fails with `Error::InvalidClaimValue` if the bytes don't parse as
+    /// one.
+    pub fn create(spki_der: &[u8]) -> Result<CborValue, Error> {
+        let claim = CborValue::Bytes(spki_der.to_vec());
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATTPK claim as [`create`] does
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        use p256::pkcs8::spki::SubjectPublicKeyInfoRef;
+        let invalid = |why: String| Error::InvalidClaimValue(format!("cattpk: {why}"));
+        let CborValue::Bytes(der) = value else {
+            return Err(invalid(format!("expected a byte string, got {value:?}")));
+        };
+        SubjectPublicKeyInfoRef::try_from(der.as_slice())
+            .map(drop)
+            .map_err(|e| invalid(format!("not a DER SubjectPublicKeyInfo: {e}")))
+    }
+}
+
+/// Helpers for creating CATIFDATA (Common Access Token If Data) claims
+///
+/// A `catifdata` claim (CTA-5007-B 4.7.3) carries application-specific data
+/// in tokens made because of a `catif` claim; issuers "MUST NOT" use it
+/// elsewhere. So there are two uses:
+///
+/// - [`template`](catifdata::template), in a
+///   [`catif::Part::token`](catif::Part::token)
+///   claim set an issuer writes, where it can also hold the integers the
+///   recipient replaces, as in 4.9.1.2's example;
+/// - [`text`](catifdata::text) and [`list`](catifdata::list), in the token a
+///   recipient signs when it acts on such a `catif` claim, which holds only
+///   text. Sign that token with
+///   [`TokenBuilder::catif_response`](crate::TokenBuilder::catif_response).
+///
+/// [`TokenBuilder::validate_claims`](crate::TokenBuilder::validate_claims)
+/// refuses one in any other token.
+///
+/// ```
+/// use common_access_token::{catif, catifdata, cwt_keys, CborValue};
+///
+/// // 4.9.1.2: the recipient puts the requested URI, without the token
+/// // (catif::URI_WITHOUT_TOKEN), in catifdata
+/// let token = catif::Part::token([
+///     (cwt_keys::ISS, CborValue::Null),
+///     (cwt_keys::IAT, CborValue::Null),
+///     (common_access_token::cat_keys::CATIFDATA, catifdata::template([catif::Part::Replace(catif::URI_WITHOUT_TOKEN)]).unwrap()),
+/// ]);
+/// // The token the recipient then signs: ["https://content.example.net/some/content"]
+/// let signed = catifdata::list(["https://content.example.net/some/content"]);
+/// ```
+pub mod catifdata {
+    use super::*;
+    use crate::error::Error;
+
+    /// A text CATIFDATA claim
+    pub fn text(text: impl Into<String>) -> CborValue {
+        CborValue::Text(text.into())
+    }
+
+    /// A CATIFDATA claim listing text strings, `[ * string ]`
+    pub fn list<S: Into<String>>(items: impl IntoIterator<Item = S>) -> CborValue {
+        CborValue::Array(
+            items
+                .into_iter()
+                .map(|s| CborValue::Text(s.into()))
+                .collect(),
+        )
+    }
+
+    /// A CATIFDATA claim for a [`catif::Part::token`](super::catif::Part::token)
+    /// claim set, whose parts the recipient processes as a `catif` header
+    /// value, without concatenating them: text as it is, replacer integers
+    /// replaced, and claim sets turned into empty strings
+    ///
+    /// Fails with `Error::InvalidClaimValue` for a part [`catif::create`]
+    /// would refuse in a header value.
+    ///
+    /// [`catif::create`]: super::catif::create
+    pub fn template(
+        parts: impl IntoIterator<Item = super::catif::Part>,
+    ) -> Result<CborValue, Error> {
+        let claim = CborValue::Array(parts.into_iter().map(|p| p.to_cbor()).collect());
+        validate(&claim, true)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATIFDATA claim: `string / [ * string ]`, or, in a catif
+    /// token template, an array that may also hold integers and claim sets
+    pub(crate) fn validate(value: &CborValue, in_catif_template: bool) -> Result<(), Error> {
+        let invalid = |why: String| Error::InvalidClaimValue(format!("catifdata: {why}"));
+        match value {
+            CborValue::Text(_) => Ok(()),
+            CborValue::Array(items) => {
+                for item in items {
+                    match item {
+                        CborValue::Text(_) => {}
+                        CborValue::Integer(_) | CborValue::Map(_) if in_catif_template => {}
+                        other if in_catif_template => {
+                            return Err(invalid(format!(
+                                "in a catif token, items are text, integers or claim sets, \
+                                 got {other:?}"
+                            )))
+                        }
+                        other => return Err(invalid(format!("items are text, got {other:?}"))),
+                    }
+                }
+                Ok(())
+            }
+            other => Err(invalid(format!(
+                "expected text or an array of text, got {other:?}"
+            ))),
+        }
     }
 }

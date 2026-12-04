@@ -168,6 +168,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `validate_claims` would refuse. It reproduces
   CTA-5007-B's A.2 claim. `TokenBuilder::validate_claims`, and so the JS
   `signToken`, checks a hand-built `catif` the same way.
+- Builders for the claims recipients MAY support, each checked by
+  `TokenBuilder::validate_claims` (and so the JS `signToken`) the same way:
+  - `catpor::create` (§4.6.7): a probability from 0 to 1, an id that's a byte
+    string or names another claim (which must be a byte string, such as
+    `cti`), and an optional expiration. It reproduces §4.6.7.1's example.
+  - `catalpn::create` (§4.6.12): 1 to 50 distinct ALPN protocol IDs.
+  - `catgeocoord::create` (§4.6.15): WGS84 locations. The claim MUST be
+    conveyed encrypted and this crate's tokens aren't, so `validate_claims`
+    refuses it unless `TokenBuilder::allow_unencrypted_catgeocoord(true)` is
+    set, which isn't conformant.
+  - `catgeoalt::create` (§4.6.17): an altitude and a non-negative deviation.
+  - `cattpk::create` (§4.6.18): a DER SubjectPublicKeyInfo, parsed to check.
+  - `catifdata::text`, `list` and `template` (§4.7.3): text for the token a
+    recipient signs when acting on `catif`, and a template, with replacers,
+    for a `catif` token's claim set, as in §4.9.1.2. Issuers "MUST NOT" use
+    it elsewhere, so `validate_claims` refuses it in a token unless
+    `TokenBuilder::catif_response(true)` marks it as one issued in response
+    to a `catif` claim.
 
 ### Fixed
 

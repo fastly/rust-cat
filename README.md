@@ -443,15 +443,16 @@ ignored).
 
 #### Non-conformant opt-outs
 
-By default, verification follows CTA-5007-B. Each of these relaxes one rule,
-isn't conformant, and is for a deployment that has agreed the exception with
-its issuers:
+By default, signing and verification follow CTA-5007-B. Each of these relaxes
+one rule, isn't conformant, and is for a deployment whose issuers and
+recipients have agreed the exception:
 
 | Option | Use when |
 |---|---|
 | `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
 | `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_catnip(true)` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
+| `TokenBuilder::allow_unencrypted_catgeocoord(true)` | an issuer signs a `catgeocoord` claim, which CTA-5007-B §4.6.15 requires to be encrypted |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 
 `not_relevant([...])` isn't one of these: declaring a restrictive claim that
@@ -506,7 +507,7 @@ let result = TokenBuilder::new()
 assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
-It checks `catreplay`, `catm`, `cath`, `catr`, `catif`, `catdpop` and `catnip` (refusing
+It checks `catreplay`, `catm`, `cath`, `catr`, `catif`, the MAY claims below, `catdpop` and `catnip` (refusing
 precise entries, as this crate's tokens are unencrypted, unless
 `allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
 in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
@@ -514,16 +515,21 @@ A `moqt` claim under a label other than the default counts when written with
 `moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
 applies these checks.
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B.
+The claims recipients MAY support have builders too. Verification ignores
+them, as CTA-5007-B allows; the builders and `validate_claims` check their
+shape.
 
-| Claim | Key | CTA-5007-B |
-|---|---|---|
-| CATPOR (probability of rejection) | 309 | §4.6.7 |
-| CATALPN (TLS ALPN) | 314 | §4.6.12 |
-| CATGEOCOORD (coordinates) | 317 | §4.6.15 |
-| CATGEOALT (altitude) | 318 | §4.6.17 |
-| CATTPK (TLS public key) | 319 | §4.6.18 |
-| CATIFDATA (if data) | 320 | §4.7.3 |
+| Builder | Claim | CTA-5007-B | Checks |
+|---|---|---|---|
+| `catpor::create` | probability of rejection (309) | §4.6.7 | probability 0 to 1; an id that's bytes or names a byte-string claim (checked at sign time); a NumericDate expiration |
+| `catalpn::create` | TLS ALPN (314) | §4.6.12 | 1 to 50 distinct protocol IDs of 1 to 255 bytes |
+| `catgeocoord::create` | coordinates (317) | §4.6.15 | latitude, longitude and radius ranges. It must be conveyed encrypted, which this crate can't do, so `validate_claims` refuses it unless `allow_unencrypted_catgeocoord(true)` is set (not conformant) |
+| `catgeoalt::create` | altitude (318) | §4.6.17 | a finite altitude and a non-negative deviation |
+| `cattpk::create` | TLS public key (319) | §4.6.18 | a DER SubjectPublicKeyInfo |
+| `catifdata::text`, `list`, `template` | if data (320) | §4.7.3 | text or text arrays; in a `catif` token template, also replacers. §4.7.3 forbids it outside the context of a `catif` claim, so `validate_claims` refuses it except in a template or a token marked `catif_response(true)`, the one a recipient issues in response to a `catif` claim |
+
+The geo builders emit WGS84 coordinates without a CRS wrapper (tag 279), as
+CTA-5007-B requires for WGS84.
 
 ### CATU (Common Access Token URI)
 

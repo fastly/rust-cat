@@ -610,6 +610,47 @@ test("CAT claims are validated as verifiers check them before signing", () => {
     );
   }
 
+  // The MAY claims' shapes: catpor, catalpn, catgeocoord (never signed: it
+  // must be encrypted), catgeoalt, cattpk and catifdata.
+  for (const [label, value] of [
+    [ClaimKey.Catpor, [2, Uint8Array.of(1)]],
+    [ClaimKey.Catpor, [0.5, 7]], // refers to a cti the token doesn't have
+    [ClaimKey.Catalpn, [new TextEncoder().encode("h2"), new TextEncoder().encode("h2")]],
+    [ClaimKey.Catalpn, []],
+    [ClaimKey.Catgeocoord, [[39.95, -75.16, 5000]]],
+    [ClaimKey.Catgeoalt, [100, -1]],
+    [ClaimKey.Cattpk, Uint8Array.of(1, 2, 3)],
+    [ClaimKey.Catifdata, [1]],
+  ]) {
+    throwsCat(() => sign({ claims: new Map([[label, value]]) }), "InvalidClaimValue");
+  }
+  // catgeocoord signs only with the non-conformant opt-in.
+  const geo = new Map([[ClaimKey.Catgeocoord, [[39.95, -75.16, 5000]]]]);
+  sign({ claims: geo, allowUnencryptedCatgeocoord: true });
+  throwsCat(() => sign({ claims: geo, allowUnencryptedCatgeocoord: false }), "InvalidClaimValue");
+  throwsCat(
+    () => sign({ claims: new Map([[ClaimKey.Catgeocoord, [[91, 0, 1]]]]), allowUnencryptedCatgeocoord: true }),
+    "InvalidClaimValue",
+  );
+  assert.throws(() => sign({ claims: geo, allowUnencryptedCatgeocoord: "yes" }), TypeError);
+  decodeToken(
+    sign({
+      cti: Uint8Array.of(9),
+      claims: new Map([
+        [ClaimKey.Catpor, [0.00005, 7, 1700000000]],
+        [ClaimKey.Catalpn, [new TextEncoder().encode("h2")]],
+        [ClaimKey.Catgeoalt, [-12.5, 30]],
+      ]),
+    }),
+  );
+
+  // catifdata only in a token issued in response to a catif claim
+  const ifdata = new Map([[ClaimKey.Catifdata, ["https://content.example.net/some/content"]]]);
+  throwsCat(() => sign({ claims: ifdata }), "InvalidClaimValue");
+  sign({ claims: ifdata, catifResponse: true });
+  throwsCat(() => sign({ claims: new Map([[ClaimKey.Catifdata, [1]]]), catifResponse: true }), "InvalidClaimValue");
+  assert.throws(() => sign({ claims: ifdata, catifResponse: 1 }), TypeError);
+
   // Valid claims still sign.
   const token = decodeToken(
     sign({
