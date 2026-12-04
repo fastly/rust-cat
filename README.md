@@ -305,6 +305,24 @@ own claim keys instead. A recipient that doesn't understand a claim ignores it
 tokens only to recipients that support the claims, and enable their checks
 (`verify_catnetprint`, `verify_moqt`) on the recipient.
 
+#### Proof of possession (`cnf`)
+
+A token with a `cnf` claim (RFC 8747) is bound to a key, and is valid only when
+the request proves possession of it. For the `jkt` method that's a DPoP proof
+(RFC 9449), which CTA-5007-B §4.8.1 requires recipients to check. This library
+doesn't verify proofs of possession, so `verify_claims` rejects every token
+with a `cnf` claim (`UnverifiedClaim`, or `MoqtDpopRequired` under
+`verify_moqt`) until you verify the proof yourself and say so:
+
+```rust
+// After checking the request's DPoP proof against the token's cnf jkt:
+let options = VerificationOptions::new().dpop_verified(true);
+```
+
+A malformed `cnf` (not a map, no method, or a `jkt` that isn't a 32-byte
+thumbprint) is rejected with `InvalidClaimValue` either way. Tokens without
+`cnf` are unaffected.
+
 ### Multiple Token Formats Support
 
 This library creates HMAC tokens using the COSE_Mac0 structure with proper CBOR tags for compatibility with other CAT implementations. For verification, the library supports both COSE_Sign1 and COSE_Mac0 structures, automatically trying both formats to ensure backward compatibility:
@@ -622,10 +640,11 @@ Notes for validators:
   `verify_claims` at least every `token.moqt_reval()` seconds for ongoing actions.
   Recipients that can't revalidate leave `moqt_revalidation` at its default,
   `Unsupported`, and such tokens are rejected, as the draft requires.
-- **DPoP-bound tokens.** This library does not verify DPoP proofs yet. With
-  `verify_moqt(true)`, a token that has a `cnf` claim is rejected with
-  `Error::MoqtDpopRequired`. The exception is when you have verified the proof
-  yourself (draft -02 §4.3) and set `moqt_dpop_verified(true)`.
+- **DPoP-bound tokens.** This library does not verify DPoP proofs yet. A token
+  that has a `cnf` claim is rejected (with `Error::MoqtDpopRequired` under
+  `verify_moqt(true)`) unless you have verified the proof yourself (draft -02
+  §4.3) and set `dpop_verified(true)`. See
+  [Proof of possession](#proof-of-possession-cnf).
 - **Replay (`catreplay` 1).** For MoQ, value 1 means single-connection use, and
   the token must carry `cti` and `exp`. Replay is only enforced with
   `verify_catreplay(true)`; then set `token_seen_before(true)` only when

@@ -282,6 +282,21 @@ pub mod cwt_keys {
     pub const CNF: i32 = 8;
 }
 
+/// Members of the `cnf` claim: the CWT Confirmation Methods registry
+pub mod cnf_methods {
+    /// COSE_Key (RFC 8747)
+    pub const COSE_KEY: i32 = 1;
+    /// Encrypted_COSE_Key (RFC 8747)
+    pub const ENCRYPTED_COSE_KEY: i32 = 2;
+    /// Key identifier (RFC 8747)
+    pub const KID: i32 = 3;
+    /// COSE Key SHA-256 thumbprint (RFC 9679)
+    pub const CKT: i32 = 5;
+    /// JWK SHA-256 thumbprint, for DPoP (CTA-5007-B 4.8.1, RFC 9449): a
+    /// 32-byte byte string
+    pub const JKT: i32 = 323;
+}
+
 /// COSE header parameter labels
 pub mod cose_labels {
     /// Algorithm (used in protected header)
