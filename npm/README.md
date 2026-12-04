@@ -72,7 +72,7 @@ Options:
 | `skipAudienceCheck` | accept a token's `aud` without matching it — **not CTA-5007-B conformant**, for deployments that have agreed with their issuers not to enforce `aud` |
 | `skipCatvCheck` | accept a token whatever its `catv` holds — **not CTA-5007-B conformant**, for issuers known to emit a `catv` other than 1 |
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
-| `uri` | request URI, checked against `catu` |
+| `uri` | request URI, checked against `catu`; if the token travels in the URI, remove it first (CTA-5007-B §4.6.10) |
 | `method` | HTTP method, checked against `catm` (exactly: `GET` isn't `get`) |
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
 | `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
@@ -240,8 +240,17 @@ Tokens that fail to decode, sign or verify throw an `Error` with
 lists them all). Bad arguments throw a `TypeError`.
 
 ```js
+// CTA-5007-B §4.6.10: if the token came in the URL, remove it without
+// re-encoding the rest of the URL. TOKEN_PARAM is whatever name your issuers
+// use; the spec's examples use "CAT". A path-style parameter (;CAT=...) needs
+// the same treatment.
+const TOKEN_PARAM = "CAT";
+const uri = request.url.replace(
+  new RegExp(`([?&])${TOKEN_PARAM}=[^&#]*(&|(?=#)|$)`),
+  (_, before, after) => (after === "&" ? before : ""),
+);
 try {
-  verifyToken(bytes, "ES256", publicKey, { uri: request.url });
+  verifyToken(bytes, "ES256", publicKey, { uri, method: request.method });
 } catch (e) {
   if (e.name === "CatError" && e.code === "Expired") {
     // ask for a new token

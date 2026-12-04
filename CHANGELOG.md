@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
+### Security
+
+Verification failed open in several places, accepting tokens it should have
+rejected. Upgrading is recommended; see "Migrating from 0.5" for the changes a
+verifier may need.
+
+- A token with an `aud` claim was accepted by any recipient that didn't set
+  an expected audience. It's now rejected unless the audience matches.
+- A token bound to a key with `cnf` was accepted outside MoQ without any
+  proof of possession. It's now rejected unless the caller confirms one.
+- Restrictive claims (`catu`, `catm`, `catnip`, `catnetprint`) were ignored
+  unless the caller opted in to each check. A token carrying one is now
+  rejected unless the request context to check it is given.
+- An HMAC token was accepted when its MAC was computed over the COSE_Sign1
+  structure rather than COSE_Mac0.
+
+### Tokens now rejected by default
+
+Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
+`verify_with_key`) in 0.6, unless the caller passes what it needs; see
+[Migrating from 0.5](#migrating-from-05) for each:
+
+- an `aud` claim, when no expected audience is set;
+- a `catv` claim other than 1;
+- a `cnf` claim, when `dpop_verified` isn't set;
+- a `catu`, `catm`, `catnip` or `catnetprint` claim, when its request context
+  isn't given (or the claim isn't declared `not_relevant`);
+- an HMAC computed over the COSE_Sign1 structure;
+- a `catnip` claim with a full address or a prefix longer than /24 or /56;
+- a CATU regex using syntax that isn't POSIX ERE;
+- a `catm` claim whose methods differ from the request's only in case, or
+  that is empty or has a member that isn't text;
+- a `catdpop` claim of the wrong shape, or whose `crit` lists a setting this
+  crate doesn't understand;
+- under MoQ, `catreplay` 1 without `verify_catreplay` and `token_seen_before`.
+
 ### Changed
 
 - **Breaking:** `RegisteredClaims.aud` is an `Option<Audience>`. The new
@@ -39,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[non_exhaustive]`, so options and registered claims can be added without
   another breaking change. Construct them with `new()` and the builder
   methods; their public fields can still be read and assigned.
-- `verify_claims` rejects a token whose `catv` claim isn't the unsigned
+- **Breaking:** `verify_claims` rejects a token whose `catv` claim isn't the unsigned
   integer 1, before checking any other claim. CTA-5007-B 4.6.8 defines only
   version 1 and requires recipients to reject a token with an unsupported
   version. Before, `catv` was never checked, so a token from another version
@@ -48,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other value (text `"1"`, a float, a negative number, a tagged value) with
   `Error::InvalidClaimValue`. A token without `catv` is version 1, and is
   accepted as before.
-- `verify_claims` rejects a token with a `cnf` (proof-of-possession) claim
+- **Breaking:** `verify_claims` rejects a token with a `cnf` (proof-of-possession) claim
   unless `VerificationOptions::dpop_verified` is set, for every token, not
   only under `verify_moqt`. CTA-5007-B 4.8.1 requires recipients to reject a
   `cnf` with a `jkt` member that isn't backed by a verifiable DPoP proof (RFC
@@ -99,7 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netprint_params`, `VerificationOptions::verify_cattprint` (field and
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
-- CATU regular-expression matching uses `regex-lite` instead of `regex`, which
+- **Breaking:** CATU regular-expression matching uses `regex-lite` instead of `regex`, which
   roughly halves the WebAssembly build (515 to 261 KiB gzipped) and shrinks
   native builds too. Patterns are limited to POSIX ERE syntax, as CTA-5007-B
   specifies (see the CATU regex entry above), so the Unicode features
@@ -107,13 +145,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected, and CATU matches run on normalized URI components, which are
   ASCII. The linear-time guarantee and the compiled-size limit are unchanged.
 
-- CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
+- **Breaking:** CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
   RFC 9110 9.1) require. Before, both sides were uppercased, so a claim
   listing `GET` matched a request method `get`. A CATM claim that is empty,
   has a member that isn't text, or has more than the new `MAX_CATM_METHODS`
   (64) members is rejected with `Error::InvalidMethodClaim`; before,
   non-text members were skipped.
-- `verify_claims` checks a `catdpop` claim whenever it's present, as
+- **Breaking:** `verify_claims` checks a `catdpop` claim whenever it's present, as
   CTA-5007-B 4.8.2 requires of every recipient. A claim that isn't a map, a
   `crit` that isn't an array of integers or lists -1, 0 or 1, a `crit`
   listing any setting this crate doesn't understand (anything but `window`
@@ -121,14 +159,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected with `Error::InvalidClaimValue`. Before, `catdpop` was never
   checked, so a critical setting the recipient didn't understand was
   silently ignored. `window` and `jti` values are never a reason to reject.
-- Under `verify_moqt`, a token with `catreplay` 1 (single-connection use) is
+- **Breaking:** Under `verify_moqt`, a token with `catreplay` 1 (single-connection use) is
   rejected with `Error::UnverifiedClaim` unless `verify_catreplay` is set, so
   that the relay states whether the token was seen on another connection
   (`token_seen_before`). draft-ietf-moq-c4m-02 §3 says the relay "MUST reject
   the token on any other connection"; before, the binding went unchecked
   unless the caller opted in. Outside MoQ, `catreplay` stays opt-in, as
   CTA-5007-B 4.6.6 allows.
-- CATU regular expressions must use POSIX ERE syntax, which CTA-5007-B
+- **Breaking:** CATU regular expressions must use POSIX ERE syntax, which CTA-5007-B
   4.6.10 specifies, where it differs from the Rust regex syntax they're
   compiled with. A pattern is rejected (`Error::InvalidUriClaim`) if it has
   a backslash inside a bracket expression (POSIX reads `[\d]` as a
@@ -148,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes, whichever the variant: `KeyId::string("k1") ==
   KeyId::binary(b"k1".to_vec())`. A text `kid` from an older token still
   decodes, as `KeyId::String`.
-- `verify_with_key(VerifyingKey::HmacSha256(..))` verifies the MAC over the
+- **Breaking:** `verify_with_key(VerifyingKey::HmacSha256(..))` verifies the MAC over the
   COSE_Mac0 structure (context `"MAC0"`, RFC 9052 6.3) only. Before, it also
   accepted a MAC computed over the COSE_Sign1 structure (context
   `"Signature1"`), which RFC 9052 doesn't define for COSE_Mac0. The
@@ -206,6 +244,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifier's `allow_unencrypted_precise_catnip`. `NetworkIdentifier::to_cbor`
   still encodes any entry. An empty CATNIP claim (CTA-5007-B requires at least
   one entry) is refused when building, and named as such when verifying.
+
+- **Breaking:** `verify_claims` rejects `require_exp(true)` together with
+  `verify_exp(false)` with `Error::InvalidOptions`. The requirement was
+  checked only as part of the `exp` check, so the pair silently accepted a
+  token without `exp`.
 
 #### Migrating from 0.5
 
@@ -285,6 +328,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   building a claim recipients reject. Code that issues CATNIP full
   addresses or long prefixes on purpose switches to
   `catnip::create_allowing_precise`.
+- Options with `verify_exp(false)` and `require_exp(true)` now fail with
+  `Error::InvalidOptions`: drop `require_exp`, or keep `verify_exp` on.
 
 ### Added
 
@@ -733,7 +778,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.5.2...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.6.0...HEAD
+[0.6.0]: https://github.com/fastly/rust-cat/compare/0.5.2...0.6.0
 [0.5.2]: https://github.com/fastly/rust-cat/compare/0.5.1...0.5.2
 [0.5.1]: https://github.com/fastly/rust-cat/compare/0.5.0...0.5.1
 [0.5.0]: https://github.com/fastly/rust-cat/compare/0.4.2...0.5.0
