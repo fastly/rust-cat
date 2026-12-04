@@ -201,6 +201,8 @@ mod tests_cnf;
 #[cfg(test)]
 mod tests_cta_vectors;
 #[cfg(test)]
+mod tests_encode_depth;
+#[cfg(test)]
 mod tests_hmac_context;
 #[cfg(test)]
 mod tests_kid;
