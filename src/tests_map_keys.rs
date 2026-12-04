@@ -216,6 +216,13 @@ fn an_array_key_counts_as_a_nesting_level() {
         let encoded = encode_map(&map);
         let decoded = decode_map(&bytes);
         assert_eq!(encoded.is_ok(), decoded.is_ok(), "{levels} levels");
+        // sign checks the depth before cloning the claims, counting the key
+        // the same way.
+        let signed = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(0, map[&MapKey::from(0)].clone())
+            .sign(KEY);
+        assert_eq!(signed.is_ok(), decoded.is_ok(), "{levels} levels, signed");
         if let Ok(encoded) = encoded {
             assert_eq!(encoded, bytes);
             accepted.push(levels);
@@ -225,6 +232,16 @@ fn an_array_key_counts_as_a_nesting_level() {
     }
     // The array key at depth 31 would be a container at depth 32
     assert_eq!(accepted, (25..31).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_nested_array_key_is_refused_when_signing() {
+    let key = MapKey::Array(vec![MapKey::Array(vec![MapKey::from(1)])]);
+    let result = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(0, CborValue::map([(key, CborValue::Integer(1))]))
+        .sign(KEY);
+    assert!(matches!(result, Err(Error::InvalidFormat(m)) if m.contains("nested array")));
 }
 
 #[test]
@@ -259,6 +276,21 @@ fn reserved_simple_values_are_rejected() {
         assert!(decode_payload(&[0xa1, 0x18, 0x64, 0xf8, n]).is_err(), "{n}");
         let map = ClaimsMap::from([(MapKey::from(100), CborValue::Simple(n))]);
         assert!(encode_map(&map).is_err(), "{n}");
+    }
+}
+
+#[test]
+fn two_byte_encodings_of_one_byte_simple_values_are_rejected() {
+    // RFC 8949 §3.3: f8 followed by a byte below 32 isn't well-formed, even
+    // for values that are valid in their one-byte form (e0-f7)
+    for n in 0..32u8 {
+        assert!(
+            matches!(
+                decode_payload(&[0xa1, 0x18, 0x64, 0xf8, n]),
+                Err(Error::InvalidFormat(_))
+            ),
+            "f8 {n:02x}"
+        );
     }
 }
 

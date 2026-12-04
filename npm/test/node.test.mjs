@@ -522,6 +522,22 @@ test("values CBOR can't hold are rejected", () => {
   assert.throws(() => sign(cyclic), /nested at most/);
 });
 
+test("strings with a lone surrogate are refused, not altered", () => {
+  const sign = (spec) => signToken({ alg: "HS256", ...spec }, HMAC_KEY);
+  const lone = /lone surrogate has no UTF-8 form/;
+  // Converted to UTF-8, both keys would be "\ufffd", and one claim would vanish
+  assert.throws(() => sign({ claims: { 900: { "\ud800": 1, "\ufffd": 2 } } }), lone);
+  assert.throws(() => sign({ claims: new Map([[900, new Map([["\udc00", 1]])]]) }), lone);
+  assert.throws(() => sign({ claims: new Map([[900, new Map([[["\ud800"], 1]])]]) }), lone);
+  assert.throws(() => sign({ claims: { 900: "a\ud800" } }), lone);
+  assert.throws(() => sign({ iss: "\udfff" }), lone);
+  assert.throws(() => sign({ aud: ["ok", "\ud800"] }), /spec\.aud\[1\]: a string with a lone surrogate/);
+  // A well-formed surrogate pair is fine
+  const token = decodeToken(sign({ iss: "\ud83d\ude00", claims: { 900: { "\ud83d\ude00": 1 } } }));
+  assert.equal(token.issuer, "\u{1F600}");
+  assert.deepEqual(token.claims().get(900), new Map([["\u{1F600}", 1]]));
+});
+
 test("maps take integer, text and array keys", () => {
   const roundTrip = (value) =>
     decodeToken(signToken({ alg: "HS256", claims: new Map([[900, value]]) }, HMAC_KEY)).claims().get(900);

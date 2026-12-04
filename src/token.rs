@@ -2455,8 +2455,28 @@ fn check_map_nesting(map: &HeaderMap, depth: usize) -> Result<(), Error> {
     if depth >= MAX_NESTING_DEPTH {
         return Err(nesting_error());
     }
-    map.values()
-        .try_for_each(|value| check_value_nesting(value, depth))
+    map.iter().try_for_each(|(key, value)| {
+        check_key_nesting(key, depth)?;
+        check_value_nesting(value, depth)
+    })
+}
+
+/// Fails if `key`, in a map at nesting `depth`, is an array key the encoder
+/// would refuse ([`encode_map_key`]): one at the depth limit, or one holding
+/// another array. A key can only be one array deep, so this doesn't recurse.
+fn check_key_nesting(key: &MapKey, depth: usize) -> Result<(), Error> {
+    let MapKey::Array(keys) = key else {
+        return Ok(());
+    };
+    if depth + 1 >= MAX_NESTING_DEPTH {
+        return Err(nesting_error());
+    }
+    if keys.iter().any(|k| matches!(k, MapKey::Array(_))) {
+        return Err(Error::InvalidFormat(
+            "unsupported map key type: nested array".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Fails if `value`, held by a container at nesting `depth`, is nested
@@ -3082,6 +3102,13 @@ fn decode_value(dec: &mut Decoder<'_>, depth: usize) -> Result<CborValue, Error>
         // Unassigned simple values (0-19, 32-255); 20-23 decode as Bool,
         // Null and Undefined above
         Type::Simple => match dec.simple()? {
+            // RFC 8949 §3.3: values below 32 take the one-byte form, so a
+            // two-byte f8 encoding of one isn't well-formed
+            n if n < 32 && dec.input().get(dec.position() - 2) == Some(&0xf8) => {
+                return Err(Error::InvalidFormat(format!(
+                    "simple value {n} encoded in two bytes isn't well-formed CBOR"
+                )))
+            }
             n @ (0..=19 | 32..=255) => CborValue::Simple(n),
             n => {
                 return Err(Error::InvalidFormat(format!(

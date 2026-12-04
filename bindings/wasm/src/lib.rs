@@ -816,15 +816,18 @@ fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
     if value.is_undefined() {
         return Ok(None);
     }
-    if let Some(s) = value.as_string() {
+    if let Some(s) = cbor::js_string(value, "spec.aud")? {
         return Ok(Some(Audience::One(s)));
     }
     if Array::is_array(value) {
         let list = Array::from(value)
             .iter()
-            .map(|item| item.as_string())
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| type_error("spec.aud: every audience must be a string"))?;
+            .enumerate()
+            .map(|(i, item)| {
+                cbor::js_string(&item, &format!("spec.aud[{i}]"))?
+                    .ok_or_else(|| type_error("spec.aud: every audience must be a string"))
+            })
+            .collect::<Result<Vec<_>>>()?;
         return Ok(Some(Audience::Many(list)));
     }
     Err(type_error(

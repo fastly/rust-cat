@@ -32,7 +32,7 @@
 //! `2` and re-encodes as an integer unless wrapped in `{ float }`.
 
 use common_access_token::{CborValue, MapKey};
-use js_sys::{Array, BigInt, Map, Number, Object, Reflect, Uint8Array};
+use js_sys::{Array, BigInt, JsString, Map, Number, Object, Reflect, Uint8Array};
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use wasm_bindgen::{JsCast, JsValue};
@@ -135,7 +135,7 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
     if value.is_bigint() {
         return Ok(CborValue::Integer(bigint_to_i64(value, path)?));
     }
-    if let Some(s) = value.as_string() {
+    if let Some(s) = js_string(value, path)? {
         return Ok(CborValue::Text(s));
     }
     if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
@@ -198,10 +198,11 @@ fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
 /// A plain object is a tag (`{ tag, value }`), a float (`{ float }`), a
 /// simple value (`{ simple }`), or a map.
 fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue> {
-    let keys: Vec<String> = Object::keys(object)
+    let keys = Object::keys(object)
         .iter()
-        .filter_map(|k| k.as_string())
-        .collect();
+        .map(|k| js_string(&k, &format!("{path} key")))
+        .filter_map(Result::transpose)
+        .collect::<Result<Vec<String>>>()?;
     let has = |name: &str| keys.iter().any(|k| k == name);
 
     if has("tag") {
@@ -247,8 +248,9 @@ fn object_to_cbor(object: &Object, path: &str, depth: usize) -> Result<CborValue
     let mut entries = BTreeMap::new();
     for key in keys {
         let item = from_js_at(&get(object, &key)?, &format!("{path}[{key}]"), depth + 1)?;
-        // Object keys are distinct strings, and only the canonical form of an
-        // integer reads as one, so two keys can't collide.
+        // Object keys are distinct strings, js_string refused any that
+        // wouldn't convert to UTF-8 unchanged, and only the canonical form of
+        // an integer reads as one, so two keys can't collide.
         entries.insert(object_key(key), item);
     }
     Ok(CborValue::Map(entries))
@@ -308,7 +310,7 @@ fn key_from_js_at(key: &JsValue, path: &str, depth: usize) -> Result<MapKey> {
         }
         return Ok(MapKey::Array(keys));
     }
-    if let Some(text) = key.as_string() {
+    if let Some(text) = js_string(key, path)? {
         return Ok(MapKey::Text(text));
     }
     if key.as_f64().is_some() && Number::is_safe_integer(key) {
@@ -374,6 +376,22 @@ pub fn safe_uint(value: &JsValue, path: &str) -> Result<u64> {
         _ => Err(type_error(&format!(
             "{path}: must be a non-negative integer number"
         ))),
+    }
+}
+
+/// `value` as a Rust string, or `None` if it isn't a JavaScript string
+///
+/// Fails for a string holding a lone surrogate, which has no UTF-8 form.
+/// Converting it would replace the surrogate with U+FFFD, so the token would
+/// carry different text from what was given, and two distinct keys such as
+/// `"\ud800"` and `"\ufffd"` would become one.
+pub fn js_string(value: &JsValue, path: &str) -> Result<Option<String>> {
+    match value.dyn_ref::<JsString>() {
+        None => Ok(None),
+        Some(s) if !s.is_valid_utf16() => Err(type_error(&format!(
+            "{path}: a string with a lone surrogate has no UTF-8 form"
+        ))),
+        Some(s) => Ok(Some(String::from(s))),
     }
 }
 

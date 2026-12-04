@@ -37,7 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
   Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
   `Buffer` is one); anything else throws a `TypeError`, rather than being
-  copied as zero bytes. An empty `audience` array, and `requireExp` with
+  copied as zero bytes. A string with a lone surrogate, which has no UTF-8
+  form, throws a `TypeError` rather than being signed with U+FFFD in its
+  place. An empty `audience` array, and `requireExp` with
   `verifyExp: false`, throw a `TypeError` rather than silently disabling the
   check. Map keys (`MapKey`) are integers, text or arrays of those
   (CTA-5007-B §4.3.1): a `Map`'s `string` keys are text, and a plain

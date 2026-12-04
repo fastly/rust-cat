@@ -79,9 +79,9 @@ fn deep_claims_added_after_signing_are_refused() {
     // `Token::claims` is public, so `to_bytes` checks the depth again before
     // cloning the claims to compare them with what was signed.
     let mut token = sign(CborValue::Integer(1)).unwrap();
-    token.claims.custom.insert(901, nested(32, true));
+    token.claims.custom.insert(901.into(), nested(32, true));
     assert!(matches!(token.to_bytes(), Err(Error::InvalidFormat(m)) if m.contains("nesting")));
-    token.claims.custom.insert(901, nested(31, true));
+    token.claims.custom.insert(901.into(), nested(31, true));
     let decoded = Token::from_bytes(&token.to_bytes().unwrap()).expect("31 levels decode");
     assert_eq!(decoded.get_custom_claim(901), Some(&nested(31, true)));
 }
