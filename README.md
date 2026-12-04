@@ -435,9 +435,12 @@ its issuers:
 |---|---|
 | `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
-| `not_relevant([...])` | a restrictive claim genuinely can't apply to the recipient ([Restrictive claims](#restrictive-claims)) |
 | `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
+
+`not_relevant([...])` isn't one of these: declaring a restrictive claim that
+genuinely can't apply to the recipient is conformant (CTA-5007-B §4.3.1.2).
+Only declaring one that does apply isn't ([Restrictive claims](#restrictive-claims)).
 
 ### Multiple Token Formats Support
 
