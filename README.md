@@ -263,6 +263,52 @@ token.verify_claims(&options).expect("Failed to verify claims");
 token.verify_claims(&cat_options).expect("Failed to verify CAT-specific claims");
 ```
 
+#### Restrictive claims
+
+A token's `catu`, `catm`, `catnip` and `catnetprint` claims restrict the request
+it can be used for, and this library can't see the request. So `verify_claims`
+checks each one against the context you pass, and rejects a token carrying one
+whose context you didn't pass (`UnverifiedClaim`): CTA-5007-B §4.3.1.2 accepts a
+claim only if what it asserts is "true or not relevant to the recipient".
+
+| Claim | Context to pass |
+|---|---|
+| `catu` | `uri` |
+| `catm` | `http_method` |
+| `catnip` | `client_ip` and/or `client_asn` |
+| `catnetprint` | `fingerprint_type` and `fingerprint_value` |
+
+Passing the context runs the check; the `verify_catu`-style flags are no longer
+needed (they still work, and still require their context). Pass every piece of
+request context you have. A claim that genuinely can't apply to this recipient
+can be declared with `not_relevant`, by claim key:
+
+```rust
+let options = VerificationOptions::new()
+    .uri("https://cdn.example.com/video.m3u8")
+    .client_ip("203.0.113.7".parse().unwrap())
+    // This recipient serves a protocol with no HTTP methods.
+    .not_relevant([cat_keys::CATM]);
+```
+
+Missing context isn't the same as a claim not applying: a recipient that
+doesn't know the client's IP should still reject a token restricted to some
+networks, which is the default.
+
+Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
+those four claims can be listed, and not while their context is also passed
+(`InvalidOptions`). Under `verify_moqt`, `catm` is treated as not relevant,
+since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
+WebTransport, the session URL).
+
+`catreplay` is checked only with `verify_catreplay(true)` and
+`token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
+MAY; `token_seen_before` alone does nothing. Claims this library
+doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
+recipient doesn't understand: `catpor`, `catalpn`, `cath`, `catgeoiso3166`,
+`catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
+`catr` (which a renewal service, not a verifier, acts on).
+
 #### Audience
 
 CTA-5007-B §4.6.2 requires every recipient to check `aud`: a token that has an

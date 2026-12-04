@@ -149,6 +149,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crate signs use MAC0, as do the CTA-5007-B and draft-ietf-moq-c4m HMAC
   examples.
 
+- **Breaking:** `verify_claims` rejects a token carrying a restrictive claim
+  (`catu`, `catm`, `catnip` or `catnetprint`) unless the context to check it
+  is given (`uri`, `http_method`, `client_ip`/`client_asn`,
+  `fingerprint_type` and `fingerprint_value`), with `Error::UnverifiedClaim`.
+  CTA-5007-B 4.3.1.2 accepts a claim only if what it asserts is "true or not
+  relevant to the recipient", and 4.3.1.4 grants access only to an
+  acceptable token; this library can't see the request, so it can't judge
+  such a claim true. Before, these claims were checked only when their
+  `verify_*` flag was set, so a verifier that didn't set it accepted a token
+  for any URI, method or network. Passing the context now runs the check
+  without the flag; the flags still work. The new
+  `VerificationOptions::not_relevant` declares claims that can't apply to
+  the recipient. Under `verify_moqt`, `catm` is treated as not relevant (a
+  MoQ action has no HTTP method); `catu` isn't. `catreplay` outside MoQ is
+  unchanged, and claims the crate doesn't implement are still ignored.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -215,6 +231,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `catdpop::required`: its tokens set a 1-second DPoP proof window. Build
     the settings you mean with `catdpop::create`.
   - `cath` and `catif` can't be built until text map keys are supported.
+- A verifier that checks tokens carrying `catu`, `catm`, `catnip` or
+  `catnetprint` without passing the request context now gets
+  `Error::UnverifiedClaim`. Pass the request's URI, method, client IP (and
+  ASN, if known) and fingerprint. Declare a claim with
+  `not_relevant([cat_keys::...])` only where it genuinely can't apply to
+  the recipient, which otherwise isn't CTA-5007-B conformant.
 
 ### Added
 
@@ -243,7 +265,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claim's IP prefixes or ASNs (`Error::InvalidNetworkClaim` otherwise, or
   `Error::UnverifiedClaim` when the claim lists ASNs or prefixes that the
   missing `client_asn` or `client_ip` would be needed to check). Before,
-  CATNIP was never checked. It's opt-in, like the other CAT claim checks.
+  CATNIP was never checked.
 - `catnip::parse_strict`, which accepts only what CTA-5007-B 4.6.9 allows
   in an unencrypted token: RFC 9164 prefixes no longer than /24 (IPv4) or
   /56 (IPv6), and positive ASNs. Full addresses, ASN ranges (used by
@@ -271,6 +293,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   valid UTF-8, and a `Hash` implementation for `KeyId`.
 - `Token::verify_hmac_allowing_legacy_sign1`, an explicit, non-conformant
   opt-in for HMAC tokens MACed over the COSE_Sign1 structure.
+- `VerificationOptions::not_relevant`, which declares restrictive claims that
+  can't apply to the recipient. Listing a claim other than `catu`, `catm`,
+  `catnip` or `catnetprint`, or one whose context is also given, is rejected
+  with `Error::InvalidOptions`.
 
 ### Fixed
 

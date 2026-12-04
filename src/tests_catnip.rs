@@ -148,14 +148,21 @@ fn forms_the_spec_forbids_make_the_token_invalid() {
 }
 
 #[test]
-fn the_check_needs_client_context_and_is_opt_in() {
+fn the_check_needs_client_context() {
     let token = networks(&[prefix("203.0.113.0", 24)]);
     assert!(matches!(
         token.verify_claims(&check()),
         Err(Error::InvalidClaimValue(_))
     ));
-    // Not requested: the claim isn't checked.
-    token.verify_claims(&VerificationOptions::new()).unwrap();
+    // No client context: the claim can't be judged, so the token fails
+    // closed unless the claim is declared not relevant.
+    assert!(matches!(
+        token.verify_claims(&VerificationOptions::new()),
+        Err(Error::UnverifiedClaim(_))
+    ));
+    token
+        .verify_claims(&VerificationOptions::new().not_relevant([cat_keys::CATNIP]))
+        .unwrap();
     // No claim: nothing to check.
     let bare = TokenBuilder::new()
         .algorithm(Algorithm::HmacSha256)

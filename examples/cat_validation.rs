@@ -104,7 +104,8 @@ fn validate_catu_claim(token: &common_access_token::Token) {
     let options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catu(true)
-        .uri(valid_uri);
+        .uri(valid_uri)
+        .http_method("GET");
 
     match token.verify_claims(&options) {
         Ok(_) => println!("  VALID URI: {}", valid_uri),
@@ -118,7 +119,8 @@ fn validate_catu_claim(token: &common_access_token::Token) {
     let invalid_scheme_options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catu(true)
-        .uri(invalid_scheme_uri);
+        .uri(invalid_scheme_uri)
+        .http_method("GET");
 
     match token.verify_claims(&invalid_scheme_options) {
         Ok(_) => fail(&format!(
@@ -135,7 +137,8 @@ fn validate_catu_claim(token: &common_access_token::Token) {
     let invalid_host_options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catu(true)
-        .uri(invalid_host_uri);
+        .uri(invalid_host_uri)
+        .http_method("GET");
 
     match token.verify_claims(&invalid_host_options) {
         Ok(_) => fail(&format!(
@@ -152,7 +155,8 @@ fn validate_catu_claim(token: &common_access_token::Token) {
     let invalid_path_options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catu(true)
-        .uri(invalid_path_uri);
+        .uri(invalid_path_uri)
+        .http_method("GET");
 
     match token.verify_claims(&invalid_path_options) {
         Ok(_) => fail(&format!(
@@ -169,7 +173,8 @@ fn validate_catu_claim(token: &common_access_token::Token) {
     let invalid_extension_options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catu(true)
-        .uri(invalid_extension_uri);
+        .uri(invalid_extension_uri)
+        .http_method("GET");
 
     match token.verify_claims(&invalid_extension_options) {
         Ok(_) => fail(&format!(
@@ -192,7 +197,8 @@ fn validate_catm_claim(token: &common_access_token::Token) {
         let options = VerificationOptions::new()
             .expected_audience("example-audience")
             .verify_catm(true)
-            .http_method(*method);
+            .http_method(*method)
+            .uri("https://api.example.com/api/users.json");
 
         match token.verify_claims(&options) {
             Ok(_) => println!("  VALID METHOD: {}", method),
@@ -205,7 +211,8 @@ fn validate_catm_claim(token: &common_access_token::Token) {
         let options = VerificationOptions::new()
             .expected_audience("example-audience")
             .verify_catm(true)
-            .http_method(*method);
+            .http_method(*method)
+            .uri("https://api.example.com/api/users.json");
 
         match token.verify_claims(&options) {
             Ok(_) => fail(&format!("{} should be invalid method", method)),
@@ -222,7 +229,9 @@ fn validate_catreplay_claim(token: &common_access_token::Token) {
     let options_not_seen = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catreplay(true)
-        .token_seen_before(false);
+        .token_seen_before(false)
+        .uri("https://api.example.com/api/users.json")
+        .http_method("GET");
 
     match token.verify_claims(&options_not_seen) {
         Ok(_) => println!("  VALID: Token not seen before is accepted (as expected)"),
@@ -236,7 +245,9 @@ fn validate_catreplay_claim(token: &common_access_token::Token) {
     let options_seen = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_catreplay(true)
-        .token_seen_before(true);
+        .token_seen_before(true)
+        .uri("https://api.example.com/api/users.json")
+        .http_method("GET");
 
     match token.verify_claims(&options_seen) {
         Ok(_) => fail("Token seen before should be rejected"),

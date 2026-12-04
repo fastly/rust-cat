@@ -1704,15 +1704,31 @@ fn test_draft02_token_hmac_full() {
         Some(&map(vec![(3, map(vec![(1, text("/live/"))]))]))
     );
 
-    // Valid at the A.7 reference time for either listed relay
+    // Valid at the A.7 reference time for either listed relay. Erratum in
+    // the draft: its catnip lists the full address 203.0.113.50, which
+    // CTA-5007-B 4.6.9 makes invalid in an unencrypted token, so it verifies
+    // only with the non-conformant opt-in for precise entries.
+    let client: std::net::IpAddr = "203.0.113.50".parse().unwrap();
     for relay in ["https://relay1.example.com", "https://relay2.example.com"] {
         let options = VerificationOptions::new()
             .now(A7_REFERENCE_TIME)
             .expected_issuer("https://issuer.moq.example")
             .expected_audience(relay)
-            .verify_catu(true)
-            .uri(format!("{relay}/live/stream"));
-        assert!(token.verify_claims(&options).is_ok(), "{relay}");
+            .uri(format!("{relay}/live/stream"))
+            .client_ip(client);
+        assert!(
+            matches!(
+                token.verify_claims(&options),
+                Err(Error::InvalidNetworkClaim(_))
+            ),
+            "{relay}"
+        );
+        assert!(
+            token
+                .verify_claims(&options.allow_unencrypted_precise_catnip(true))
+                .is_ok(),
+            "{relay}"
+        );
     }
 }
 

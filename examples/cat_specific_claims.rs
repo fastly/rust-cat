@@ -24,11 +24,15 @@ fn main() {
         .verify_with_key(VerifyingKey::HmacSha256(key))
         .expect("Failed to verify signature");
 
-    // Verify the claims
+    // Verify the claims against the request. The token restricts the URI
+    // (catu) and the method (catm), so pass both: a restrictive claim the
+    // verifier has no context for is rejected.
     let options = VerificationOptions::new()
         .expected_audience("example-audience")
         .verify_exp(true)
-        .expected_issuer("example-issuer");
+        .expected_issuer("example-issuer")
+        .uri("https://cdn.example.com/content/stream.m3u8")
+        .http_method("GET");
 
     decoded_token
         .verify_claims(&options)
