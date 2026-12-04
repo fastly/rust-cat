@@ -73,17 +73,31 @@ fn edge_relay_validates_subscriber() {
             .moqt_revalidation(MoqtRevalidation::MinInterval(60))
             .moqt_request(request)
     };
+    // Each request, and whether the token should allow it.
     let requests = [
-        MoqtRequest::session(MoqtAction::Setup),
-        MoqtRequest::track(MoqtAction::Subscribe, ["example.com", "alice"], "video-hd"),
-        MoqtRequest::track(MoqtAction::Subscribe, ["example.com", "bob"], "video-hd"),
-        MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "video-hd"),
+        (MoqtRequest::session(MoqtAction::Setup), true),
+        (
+            MoqtRequest::track(MoqtAction::Subscribe, ["example.com", "alice"], "video-hd"),
+            true,
+        ),
+        (
+            MoqtRequest::track(MoqtAction::Subscribe, ["example.com", "bob"], "video-hd"),
+            false,
+        ),
+        (
+            MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "video-hd"),
+            false,
+        ),
     ];
-    for request in requests {
+    for (request, expected) in requests {
         let summary = request.to_string();
-        match token.verify_claims(&options(request)) {
+        let result = token.verify_claims(&options(request));
+        match &result {
             Ok(()) => println!("   allowed: {summary}"),
             Err(e) => println!("   denied:  {summary} ({e})"),
+        }
+        if result.is_ok() != expected {
+            fail(&format!("{summary} should have been {}", verdict(expected)));
         }
     }
     if let Some(secs) = token.moqt_reval().expect("valid moqt-reval") {
@@ -118,22 +132,34 @@ fn ingest_relay_validates_publisher() {
     // directly for each later message.
     let claim = token.moqt_claim().expect("valid moqt").expect("moqt claim");
     let requests = [
-        MoqtRequest::namespace(MoqtAction::PublishNamespace, ["example.com", "alice"]),
-        MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "video-4k"),
-        MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "audio"),
-        MoqtRequest::track(
-            MoqtAction::Publish,
-            ["example.com", "alice", "extra"],
-            "video-4k",
+        (
+            MoqtRequest::namespace(MoqtAction::PublishNamespace, ["example.com", "alice"]),
+            true,
+        ),
+        (
+            MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "video-4k"),
+            true,
+        ),
+        (
+            MoqtRequest::track(MoqtAction::Publish, ["example.com", "alice"], "audio"),
+            false,
+        ),
+        (
+            MoqtRequest::track(
+                MoqtAction::Publish,
+                ["example.com", "alice", "extra"],
+                "video-4k",
+            ),
+            false,
         ),
     ];
-    for request in requests {
-        let verdict = if claim.permits(&request) {
-            "allowed"
-        } else {
-            "denied "
-        };
-        println!("   {verdict}: {request}");
+    for (request, expected) in requests {
+        let permitted = claim.permits(&request);
+        let shown = if permitted { "allowed" } else { "denied " };
+        println!("   {shown}: {request}");
+        if permitted != expected {
+            fail(&format!("{request} should have been {}", verdict(expected)));
+        }
     }
     println!();
 }
@@ -179,6 +205,23 @@ fn publisher_validates_relay() {
         ));
     match token.verify_claims(&options) {
         Ok(()) => println!("   allowed upstream SUBSCRIBE"),
-        Err(e) => println!("   denied upstream SUBSCRIBE ({e})"),
+        Err(e) => fail(&format!(
+            "upstream SUBSCRIBE should have been allowed ({e})"
+        )),
+    }
+}
+
+/// Report an unexpected outcome and exit non-zero, so running the example
+/// (as CI does) checks it.
+fn fail(message: &str) -> ! {
+    eprintln!("UNEXPECTED: {message}");
+    std::process::exit(1);
+}
+
+fn verdict(allowed: bool) -> &'static str {
+    if allowed {
+        "allowed"
+    } else {
+        "denied"
     }
 }
