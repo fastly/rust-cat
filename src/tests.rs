@@ -2323,6 +2323,16 @@ fn test_es256_draft_moq_c4m_02_high_s_vector() {
         .verify_with_key(VerifyingKey::Es256(&public_key))
         .expect("draft ES256 vector verifies");
     assert_eq!(token.issuer(), Some("https://auth.example.com"));
+    assert_eq!(token.audiences(), vec!["https://moq-relay.example.com"]);
+    assert_eq!(token.expiration(), Some(1_700_086_400));
+    assert_eq!(token.not_before(), Some(1_700_000_000));
+    // The vector is marked valid: it is, inside its nbf/exp window (here the
+    // A.7 reference time) for its issuer and audience.
+    let options = VerificationOptions::new()
+        .now(1_700_003_600)
+        .expected_issuer("https://auth.example.com")
+        .expected_audience("https://moq-relay.example.com");
+    assert!(token.verify_claims(&options).is_ok());
 }
 
 /// Regression test for the COSE protected-header interop bug.
