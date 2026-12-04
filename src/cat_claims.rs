@@ -731,7 +731,12 @@ pub mod catnip {
 
     /// Creates a CATNIP claim from addresses, prefixes, and ASNs
     ///
-    /// Each entry is parsed with [`NetworkIdentifier::parse`].
+    /// Each entry is parsed with [`NetworkIdentifier::parse`]. In a token
+    /// that isn't encrypted (this crate doesn't encrypt), CTA-5007-B 4.6.9
+    /// allows only IPv4 prefixes up to /24, IPv6 prefixes up to /56 and
+    /// positive ASNs: verifiers reject a full address or a longer prefix
+    /// unless they opt out with
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`](crate::VerificationOptions::allow_unencrypted_precise_catnip).
     ///
     /// # Example
     ///
@@ -785,8 +790,26 @@ pub mod catnip {
     ///   CTA-5007-B doesn't define;
     /// - ASN 0, which isn't positive.
     ///
-    /// All errors are `Error::InvalidNetworkClaim`.
+    /// All errors are `Error::InvalidNetworkClaim`. See
+    /// [`parse_allowing_precise`] for the non-conformant form that accepts
+    /// full addresses and longer prefixes.
     pub fn parse_strict(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
+        parse_cta(value, false)
+    }
+
+    /// Parses a CATNIP claim like [`parse_strict`], but also accepts full IP
+    /// addresses and prefixes longer than /24 (IPv4) or /56 (IPv6)
+    ///
+    /// **Not CTA-5007-B conformant** for an unencrypted token: 4.6.9 says
+    /// such entries make the request invalid, to keep precise client
+    /// addresses out of tokens that are often visible in URLs and logs. They
+    /// only narrow which clients the token allows, so accepting them doesn't
+    /// widen access. ASN ranges and ASN 0 are still rejected.
+    pub fn parse_allowing_precise(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
+        parse_cta(value, true)
+    }
+
+    fn parse_cta(value: &CborValue, allow_precise: bool) -> Result<Vec<NetworkIdentifier>, Error> {
         let invalid = |why: String| Error::InvalidNetworkClaim(why);
         let CborValue::Array(entries) = value else {
             return Err(invalid("catnip claim must be an array".to_string()));
@@ -797,6 +820,8 @@ pub mod catnip {
                 let id =
                     NetworkIdentifier::from_cbor(entry).map_err(|e| invalid(format!("{e}")))?;
                 match id {
+                    NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+                        if allow_precise => {}
                     NetworkIdentifier::Prefix(addr, len) => {
                         let max = if addr.is_ipv4() {
                             MAX_IPV4_PREFIX

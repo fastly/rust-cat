@@ -680,7 +680,11 @@ impl Token {
         let Some(claim) = self.claims.custom.get(&cat_keys::CATNIP) else {
             return Ok(());
         };
-        let networks = catnip::parse_strict(claim)?;
+        let networks = if options.allow_unencrypted_precise_catnip {
+            catnip::parse_allowing_precise(claim)?
+        } else {
+            catnip::parse_strict(claim)?
+        };
         if networks
             .iter()
             .any(|n| n.contains(options.client_ip, options.client_asn))
@@ -1439,6 +1443,10 @@ pub struct VerificationOptions {
     /// The client's autonomous system number, for the CATNIP check. This
     /// crate can't look it up.
     pub client_asn: Option<u32>,
+    /// Accept CATNIP full addresses and over-long prefixes. **Not
+    /// CTA-5007-B conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`].
+    pub allow_unencrypted_precise_catnip: bool,
     /// URI to verify against CATU claim
     ///
     /// Remove the token itself from the URI first, if it's carried there
@@ -1524,6 +1532,7 @@ impl VerificationOptions {
             verify_catnip: false,
             client_ip: None,
             client_asn: None,
+            allow_unencrypted_precise_catnip: false,
             uri: None,
             verify_catm: false,
             http_method: None,
@@ -1676,6 +1685,23 @@ impl VerificationOptions {
     /// Set the client's autonomous system number for the CATNIP check
     pub fn client_asn(mut self, asn: u32) -> Self {
         self.client_asn = Some(asn);
+        self
+    }
+
+    /// Accept CATNIP entries that are a full IP address, or a prefix longer
+    /// than /24 (IPv4) or /56 (IPv6), and match them normally.
+    ///
+    /// **This is not CTA-5007-B conformant.** 4.6.9 says such entries make
+    /// the request invalid in an unencrypted token, which keeps precise
+    /// client addresses out of tokens that often travel in URLs and logs;
+    /// this crate has no encrypted CWTs, so by default they're rejected with
+    /// `Error::InvalidNetworkClaim`. They only narrow which clients the token
+    /// allows, so accepting them doesn't widen access. Use this for
+    /// deployments that bind tokens to an exact client address, or for
+    /// draft-ietf-moq-c4m-02's example tokens, which list a full address.
+    /// ASN ranges and ASN 0 are still rejected.
+    pub fn allow_unencrypted_precise_catnip(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_precise_catnip = allow;
         self
     }
 

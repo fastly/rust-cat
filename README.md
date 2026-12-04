@@ -450,7 +450,14 @@ If it matches nothing that could be checked, but the claim lists ASNs and no
 claim listing a full IP address, an IPv4 prefix longer than /24, an IPv6 prefix
 longer than /56, an ASN range or ASN 0 makes the token invalid
 (`InvalidNetworkClaim`). `catnip::parse` still decodes those forms, for
-inspection. A prefix whose address bytes end in zero bytes, which RFC 9164
+inspection.
+
+That rule keeps precise client addresses out of tokens that often travel in
+URLs and logs; it doesn't affect security, since a precise entry only narrows
+which clients a token allows. A deployment that binds tokens to an exact
+client address can opt out with `allow_unencrypted_precise_catnip(true)`, which
+accepts full addresses and longer prefixes and matches them normally. Like
+`skip_audience_check`, that isn't CTA-5007-B conformant. A prefix whose address bytes end in zero bytes, which RFC 9164
 has encoders omit, is accepted as long as no bit past the prefix length is set,
 for interoperability with CTA-5007-B's own example.
 

@@ -240,3 +240,34 @@ fn ipv4_mapped_addresses_match_both_families() {
     // A plain IPv4 client isn't in an IPv6 prefix.
     assert!(!prefix("::", 0).contains(Some(ip("192.0.2.1")), None));
 }
+
+#[test]
+fn precise_entries_need_the_non_conformant_opt_in() {
+    // draft-ietf-moq-c4m-02's token_hmac_full lists the full address
+    // 203.0.113.50 (52(h'cb007132')).
+    let full = NetworkIdentifier::Address(ip("203.0.113.50"));
+    let precise = networks(&[full, prefix("2001:db8::", 64), prefix("198.51.100.7", 32)]);
+    let allow = || check().allow_unencrypted_precise_catnip(true);
+    assert!(matches!(
+        precise.verify_claims(&check().client_ip(ip("203.0.113.50"))),
+        Err(Error::InvalidNetworkClaim(_))
+    ));
+    for client in ["203.0.113.50", "2001:db8::1", "198.51.100.7"] {
+        precise
+            .verify_claims(&allow().client_ip(ip(client)))
+            .unwrap_or_else(|e| panic!("{client}: {e}"));
+    }
+    // It only relaxes the precision rule: matching still applies...
+    assert!(matches!(
+        precise.verify_claims(&allow().client_ip(ip("203.0.113.51"))),
+        Err(Error::InvalidNetworkClaim(_))
+    ));
+    // ...and entries CTA-5007-B doesn't define stay invalid.
+    for id in [NetworkIdentifier::AsnRange(1, 2), NetworkIdentifier::Asn(0)] {
+        assert!(matches!(
+            networks(&[id]).verify_claims(&allow().client_asn(1)),
+            Err(Error::InvalidNetworkClaim(_))
+        ));
+    }
+    assert!(!VerificationOptions::new().allow_unencrypted_precise_catnip);
+}

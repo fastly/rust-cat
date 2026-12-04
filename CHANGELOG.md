@@ -121,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   draft-ietf-moq-c4m-02's test vectors) and ASN 0 are rejected. `catnip::parse`
   still decodes them. Also `NetworkIdentifier::contains` and
   `Error::InvalidNetworkClaim`.
+- `VerificationOptions::allow_unencrypted_precise_catnip` and
+  `catnip::parse_allowing_precise`, an explicit, non-conformant opt-out that
+  accepts CATNIP full addresses and prefixes longer than /24 or /56, for
+  deployments that bind tokens to an exact client address (and for
+  draft-ietf-moq-c4m-02's example tokens, which list one). Off by default.
 - Decoding a CATNIP prefix accepts trailing zero bytes in its address (for
   example `52([16, h'0a00'])` for 10.0.0.0/16), as long as no bit past the
   prefix length is set. RFC 9164 has encoders omit them and decoders check
