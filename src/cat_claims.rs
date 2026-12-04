@@ -530,6 +530,62 @@ pub mod catr {
         map
     }
 
+    /// Creates an automatic renewal claim with its optional parameters
+    ///
+    /// Automatic renewal (CTA-5007-B 4.9.2.1) sends the renewed token back
+    /// the way the token arrived, so each parameter applies only to one
+    /// way:
+    ///
+    /// - `cookie_name` (parameter 3): for a token received in a cookie, the
+    ///   cookie to renew it in. Without it, the cookie it was found in.
+    /// - `header_name` (parameter 4): for a token received in a header, the
+    ///   header to renew it in. Without it, the header it was found in, or
+    ///   `CTA-Common-Access-Token` if that was `Authorization`.
+    /// - `status_code` (parameter 7): for a token received in the URI, the
+    ///   redirect status code, from 300 to 399.
+    ///
+    /// The spec allows these together, and a recipient ignores the ones that
+    /// don't apply. Automatic renewal takes no additional cookie or header
+    /// parameters. Pass the result to [`create`], which checks it.
+    ///
+    /// ```
+    /// use common_access_token::catr;
+    ///
+    /// let claim = catr::create(catr::automatic_renewal_with(
+    ///     3600,
+    ///     None,
+    ///     Some("session"),
+    ///     Some("CTA-Common-Access-Token"),
+    ///     Some(307),
+    /// ))
+    /// .unwrap();
+    /// ```
+    pub fn automatic_renewal_with(
+        exp_add: i64,
+        deadline: Option<i64>,
+        cookie_name: Option<&str>,
+        header_name: Option<&str>,
+        status_code: Option<i64>,
+    ) -> BTreeMap<i32, CborValue> {
+        let mut map = automatic_renewal(exp_add, deadline);
+        if let Some(name) = cookie_name {
+            map.insert(
+                renewal_params::COOKIE_NAME,
+                CborValue::Text(name.to_string()),
+            );
+        }
+        if let Some(name) = header_name {
+            map.insert(
+                renewal_params::HEADER_NAME,
+                CborValue::Text(name.to_string()),
+            );
+        }
+        if let Some(code) = status_code {
+            map.insert(renewal_params::STATUS_CODE, CborValue::Integer(code));
+        }
+        map
+    }
+
     /// Creates a cookie renewal claim
     pub fn cookie_renewal(
         exp_add: i64,

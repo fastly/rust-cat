@@ -626,7 +626,8 @@ let token_builder = TokenBuilder::new()
 
 The CATR module provides several renewal types:
 
-- `automatic_renewal` - automatic renewal
+- `automatic_renewal` - automatic renewal: the renewed token goes back the way it came
+- `automatic_renewal_with` - automatic renewal with a cookie name, header name and redirect status code, each used when the token arrived that way (CTA-5007-B §4.9.2.1)
 - `cookie_renewal` - cookie renewal
 - `header_renewal` - header renewal
 - `redirect_renewal` - redirect renewal
