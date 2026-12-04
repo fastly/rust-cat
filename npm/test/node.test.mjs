@@ -594,6 +594,21 @@ test("CAT claims are validated as verifiers check them before signing", () => {
     "InvalidNetworkClaim",
   );
   throwsCat(() => sign({ claims: { [ClaimKey.Catnip]: [0] } }), "InvalidNetworkClaim");
+  // Malformed catif: a bad status, an injected header line, too many parts.
+  for (const catif of [
+    { 4: [99] },
+    { 4: [307, { Location: "https://a/\r\nSet-Cookie: x=1" }] },
+    { 4: [307, { "Bad Name": "x" }] },
+    { 4: [307, { A: new Array(50).fill(0) }] },
+    { 4: [307, { A: [{ [ClaimKey.Catu]: null }] }] },
+    new Map([[[], [403]]]),
+  ]) {
+    assert.throws(
+      () => sign({ claims: { [ClaimKey.Catif]: catif } }),
+      (e) => e.code === "InvalidClaimValue" && e.message.includes("catif: "),
+      String(catif),
+    );
+  }
 
   // Valid claims still sign.
   const token = decodeToken(
@@ -607,6 +622,11 @@ test("CAT claims are validated as verifiers check them before signing", () => {
         [ClaimKey.Catr]: { 0: 0, 1: 300 },
         [ClaimKey.Catdpop]: { 0: 30, 1: 1 },
         [ClaimKey.Catnip]: [{ tag: 52, value: [24, new Uint8Array([203, 0, 113])] }, 64512],
+        // CTA-5007-B A.2's catif, plus an action keyed by an array of claim keys
+        [ClaimKey.Catif]: new Map([
+          [4, [307, { Location: ["https://brand.example.com/auth?return=", 0] }]],
+          [[ClaimKey.Catnip, ClaimKey.Catgeoiso3166], [451, { "X-Reason": [2] }, "k1"]],
+        ]),
       },
     }),
   );

@@ -74,6 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are decoded as UTF-8. `signToken` refuses a `cath` in `spec.claims` that the
   crate's `cath::create` would: no headers, invalid or repeated names, or
   invalid match conditions.
+- `signToken` checks a `catif` claim in `spec.claims` as the crate's
+  `catif::create` does (a status from 100 to 599, valid header names, no
+  control characters in header text or the kid, fewer than 50 array elements
+  in one action's headers, nulls only for `iss` and `iat`, and valid claims in
+  embedded token claim sets), and throws `InvalidClaimValue` otherwise.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

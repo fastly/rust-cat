@@ -2245,6 +2245,8 @@ impl TokenBuilder {
     ///   (`Error::InvalidRenewalClaim`);
     /// - `cath` isn't a claim [`cath::create`] would build
     ///   (`Error::InvalidHeaderClaim`);
+    /// - `catif` isn't a claim [`catif::create`] would build
+    ///   (`Error::InvalidClaimValue`);
     /// - `catdpop` fails [`catdpop::parse`], the verifier's check
     ///   (`Error::InvalidClaimValue`);
     /// - `catnip` fails [`catnip::parse_strict`], the verifier's default
@@ -2288,6 +2290,7 @@ impl TokenBuilder {
     /// [`catreplay::create`]: crate::cat_claims::catreplay::create
     /// [`catr::create`]: crate::cat_claims::catr::create
     /// [`cath::create`]: crate::cat_claims::cath::create
+    /// [`catif::create`]: crate::cat_claims::catif::create
     /// [`catdpop::parse`]: crate::cat_claims::catdpop::parse
     /// [`catnip::parse_strict`]: crate::cat_claims::catnip::parse_strict
     /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
