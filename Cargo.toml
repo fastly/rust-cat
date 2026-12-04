@@ -21,7 +21,11 @@ hmac-sha256 = "1.1.14"
 thiserror = "2"
 ct-codecs = "1.1.7"
 url = "2.5.8"
-regex = "1.13.1"
+# CATU regex matching. regex-lite rather than regex: about half the WebAssembly
+# size. CATU patterns are POSIX EREs (CTA-5007-B 4.6.10) matched against
+# normalized RFC 3986 URI components, which are ASCII, so regex's Unicode
+# tables buy nothing. It keeps the linear-time guarantee and size limits.
+regex-lite = "0.1.9"
 # ES256 (ECDSA P-256 + SHA-256, COSE alg -7)
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 # Version floor only (not used directly): crypto-bigint < 0.7.6 has
@@ -34,10 +38,45 @@ crypto-bigint = { version = "0.7.11", default-features = false }
 # `sha2`.
 rsa = "0.10"
 
-[dev-dependencies]
+[features]
+# JavaScript host support on `wasm32-unknown-unknown` (browsers and Node.js via
+# wasm-bindgen): randomness from `crypto.getRandomValues` and the clock from
+# `Date.now()`. Off by default, because wasm-bindgen breaks non-JS WASM hosts.
+# It has no effect on other targets, including `wasm32-wasip1`.
+js = ["dep:getrandom", "dep:js-sys"]
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+# Not used directly: enables getrandom's JS backend for the RSA-PSS salt RNG.
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+js-sys = { version = "0.3", optional = true }
+
+# Not on WASM: criterion's rayon dependency doesn't build there, and that would
+# stop `cargo test` on the WASM targets. The bench is native-only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # Statistical benchmarking harness (`cargo bench`).
 criterion = "0.8"
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
 
 [[bench]]
 name = "cat"
 harness = false
+
+[workspace]
+# bindings/wasm is the JavaScript/TypeScript package (see npm/). cargo-fuzz
+# builds the fuzz crate on its own (with nightly), so it stays out.
+members = [".", "bindings/wasm"]
+exclude = ["fuzz"]
+
+# Size-optimized build for the WebAssembly npm package (npm/scripts/build.mjs).
+# A custom profile so `release` stays tuned for native speed. Profiles only take
+# effect at the workspace root, which is why it lives here.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+# No `strip`: wasm-bindgen reads the target_features section, and wasm-opt
+# strips debug info from its output instead.

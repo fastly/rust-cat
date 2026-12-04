@@ -99,6 +99,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netprint_params`, `VerificationOptions::verify_cattprint` (field and
   method) to `verify_catnetprint`, and `Error::InvalidTLSFingerprintClaim` to
   `InvalidNetworkFingerprintClaim`. `FingerprintType` is unchanged.
+- CATU regular-expression matching uses `regex-lite` instead of `regex`, which
+  roughly halves the WebAssembly build (515 to 261 KiB gzipped) and shrinks
+  native builds too. Patterns are limited to POSIX ERE syntax, as CTA-5007-B
+  specifies (see the CATU regex entry above), so the Unicode features
+  `regex-lite` lacks (`\p{…}` classes, Unicode case folding) were already
+  rejected, and CATU matches run on normalized URI components, which are
+  ASCII. The linear-time guarantee and the compiled-size limit are unchanged.
 
 - CATM methods are compared case-sensitively, as CTA-5007-B 4.6.11 (and
   RFC 9110 9.1) require. Before, both sides were uppercased, so a claim
@@ -281,6 +288,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `js` feature for browsers and Node.js on `wasm32-unknown-unknown`. It takes
+  the PS256 salt randomness from `crypto.getRandomValues` (through
+  `getrandom`'s `wasm_js` backend) and the clock from `Date.now()`. The crate
+  didn't build on that target before, and once built, `exp`/`nbf` checks would
+  have panicked in `SystemTime::now()`. The feature has no effect on other
+  targets, including `wasm32-wasip1`.
+- JavaScript and TypeScript bindings (`bindings/wasm/`, not published to
+  crates.io) and an npm package, `@fastly/common-access-token` (`npm/`), for
+  browsers and Node.js 22+. The npm package has its own versioning, starting at
+  0.1.0, and isn't published yet.
 - `RegisteredClaims::with_audiences`, which sets an array `aud`.
 - `VerificationOptions::expected_audiences`, which names several audiences a
   recipient answers to.

@@ -1,0 +1,1076 @@
+//! JavaScript/TypeScript bindings for [`common_access_token`], built with
+//! wasm-bindgen and published to npm as `@fastly/common-access-token` (see
+//! `npm/` at the repository root).
+//!
+//! The API is shaped for JavaScript rather than mirroring the Rust builders:
+//! tokens are signed from one options object, `verifyToken` checks the
+//! signature and the claims in one call, and claim values use native JS types
+//! (see [`cbor`]). Every options object rejects unknown keys, so a misspelled
+//! check (`expectedIssur`) fails loudly instead of being skipped.
+
+mod cbor;
+mod constants;
+mod error;
+mod fields;
+mod moqt;
+
+use common_access_token as cat;
+use common_access_token::{
+    cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    VerificationOptions, VerifyingKey,
+};
+use js_sys::{Array, Map, Uint8Array};
+use wasm_bindgen::prelude::*;
+
+use crate::error::{cat_error, type_error, Result};
+use crate::fields::Fields;
+
+pub use crate::constants::*;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_TYPES: &'static str = r#"
+/** A COSE algorithm: HMAC-SHA256 (MAC), ECDSA P-256 or RSASSA-PSS (signatures). */
+export type Algorithm = "HS256" | "ES256" | "PS256";
+
+/**
+ * A CBOR claim value.
+ *
+ * - integers are `number`, or `bigint` beyond ±(2^53 - 1)
+ * - floats are `number`; wrap an integral value as `{ float: 2 }` to encode it as a float
+ * - maps have integer keys: a `Map`, or a plain object such as `{ [UriComponent.Host]: ... }`
+ * - tags are `{ tag, value }`
+ *
+ * Decoded maps are always `Map`s.
+ */
+export type CborValue =
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | null
+  | boolean
+  | CborValue[]
+  | CborMap
+  | { tag: number | bigint; value: CborValue }
+  | { float: number };
+
+/**
+ * A map. `number` (or `bigint`) keys are integer labels, and `string` keys
+ * will be text keys, which aren't supported yet: passing one throws a
+ * `TypeError`. A plain object's keys are always read as integer labels.
+ */
+export type CborMap = Map<number | string, CborValue> | { [label: number]: CborValue };
+
+/** What to put in a token. Times are Unix seconds. */
+export interface TokenSpec {
+  alg: Algorithm;
+  /**
+   * Key ID in the protected (signed) header. A string is written as its UTF-8
+   * bytes, since COSE (RFC 9052) makes `kid` a byte string.
+   */
+  kid?: string | Uint8Array;
+  /** Key ID in the unprotected header, written like `kid`. Can't be combined with `kid`. */
+  unprotectedKid?: string | Uint8Array;
+  iss?: string;
+  sub?: string;
+  /** One audience, or several (encoded as a CBOR array). */
+  aud?: string | string[];
+  exp?: number;
+  /** Seconds from now until expiry; sets `exp`. Can't be combined with `exp`. */
+  expiresIn?: number;
+  nbf?: number;
+  iat?: number;
+  cti?: Uint8Array;
+  /**
+   * Other claims, by integer label (see `ClaimKey`). Registered claims 1-7
+   * go in the fields above instead.
+   */
+  claims?: CborMap;
+  /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
+  moqt?: MoqtScopeSpec[];
+  /**
+   * The `moqt-reval` claim: how often, in seconds, recipients must revalidate.
+   * Any non-negative number; 0 means no revalidation.
+   */
+  moqtReval?: number;
+  /** Labels to write `moqt` and `moqt-reval` under, instead of the draft's defaults. */
+  moqtLabels?: MoqtClaimLabels;
+}
+
+/** A namespace field or track name. Strings are encoded as UTF-8. */
+export type MoqtName = string | Uint8Array;
+
+/** A name to match: exact when given bare. */
+export type MoqtMatchSpec = MoqtName | { exact: MoqtName } | { prefix: MoqtName } | { suffix: MoqtName };
+
+/** A decoded match. */
+export type MoqtMatch = { exact: Uint8Array } | { prefix: Uint8Array } | { suffix: Uint8Array };
+
+/** One `moqt` scope to sign: actions, plus the names they apply to. */
+export interface MoqtScopeSpec {
+  actions: MoqtAction[];
+  /** Matches for the leading namespace fields, in order. */
+  namespace?: MoqtMatchSpec[];
+  /** The namespace must have exactly these fields (the draft's trailing nil). */
+  namespaceEnd?: boolean;
+  track?: MoqtMatchSpec;
+}
+
+/** One decoded `moqt` scope. `actions` keeps codes this library doesn't know. */
+export interface MoqtScope {
+  actions: number[];
+  namespace: MoqtMatch[];
+  namespaceEnd: boolean;
+  track?: MoqtMatch;
+}
+
+/**
+ * A MoQ action to authorize. Session actions (SETUP) take no names, namespace
+ * actions take `namespace`, and track actions take `namespace` and `track`.
+ */
+export interface MoqtRequest {
+  action: MoqtAction;
+  namespace?: MoqtName[];
+  track?: MoqtName;
+}
+
+/**
+ * Claim labels for `moqt` and `moqt-reval`. IANA hasn't assigned them; the
+ * defaults (`ClaimKey.Moqt`, `ClaimKey.MoqtReval`) are the draft's placeholders.
+ */
+export interface MoqtClaimLabels {
+  moqt?: number;
+  reval?: number;
+}
+
+/**
+ * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
+ * are checked when present. A token that restricts the request (catu, catm,
+ * catnip, catnetprint) is checked against what you pass: `uri`, `method`,
+ * `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
+ * rejected (`UnverifiedClaim`), since its restriction can't be judged; pass
+ * every piece of request context you have, and list a claim that genuinely
+ * can't apply to you in `notRelevant`. catreplay is checked when you pass
+ * `tokenSeenBefore`.
+ */
+export interface VerifyOptions {
+  /** Current time in Unix seconds. Defaults to `Date.now()`. */
+  now?: number;
+  /** Check `exp` when present (default true). */
+  verifyExp?: boolean;
+  /** Reject tokens without `exp` (default false). */
+  requireExp?: boolean;
+  /** Check `nbf` when present (default true). */
+  verifyNbf?: boolean;
+  /** Expected `iss`. Tokens without an `iss` are rejected too. */
+  issuer?: string;
+  /** Reject tokens without an `iss`, even when no `issuer` is given. */
+  requireIss?: boolean;
+  /**
+   * The audience, or audiences, this recipient answers to. A token whose `aud`
+   * lists none of them is rejected, as is one without an `aud`. CTA-5007-B
+   * 4.6.2 requires recipients to check `aud`, so a token that has an `aud` is
+   * rejected (`UnverifiedClaim`) unless this is given or `skipAudienceCheck`
+   * is set. Matching is exact and case-sensitive.
+   */
+  audience?: string | string[];
+  /**
+   * Reject tokens without an `aud`. A present `aud` still has to match
+   * `audience`.
+   */
+  requireAud?: boolean;
+  /**
+   * Accept a token's `aud` without matching it. **Not CTA-5007-B conformant**:
+   * it accepts tokens issued for other recipients. Only for deployments that
+   * have agreed with their issuers not to enforce `aud`. Can't be combined
+   * with `audience` (that throws a `TypeError`).
+   */
+  skipAudienceCheck?: boolean;
+  /**
+   * Accept a token whatever its `catv` holds. **Not CTA-5007-B conformant**:
+   * 4.6.8 says "A recipient MUST reject a token with an unsupported version
+   * number". By default, `catv` is checked before any other claim: a token
+   * without one is version 1, another version is rejected with
+   * `UnsupportedVersion`, and a value that isn't an unsigned integer with
+   * `InvalidClaimValue`. Only for issuers known to emit another `catv` for
+   * tokens that otherwise follow version 1.
+   */
+  skipCatvCheck?: boolean;
+  /** Request URI to check the catu claim against. */
+  uri?: string;
+  /** HTTP method to check the catm claim against (compared exactly). */
+  method?: string;
+  /** The client's IP address, to check the catnip claim against. */
+  clientIp?: string;
+  /**
+   * The client's autonomous system number, to check the catnip claim against.
+   * This library can't look it up.
+   */
+  clientAsn?: number;
+  /**
+   * Accept catnip full addresses and prefixes longer than /24 (IPv4) or /56
+   * (IPv6). **Not CTA-5007-B conformant** for an unencrypted token, which
+   * these entries make invalid (to keep precise client addresses out of
+   * tokens); they only narrow access, so this doesn't widen it.
+   */
+  allowUnencryptedPreciseCatnip?: boolean;
+  /**
+   * Restrictive claims that can't apply to this recipient (catu, catm, catnip,
+   * catnetprint, by `ClaimKey`), so tokens carrying them aren't rejected for
+   * want of context. Listing one that does apply is **not CTA-5007-B
+   * conformant**. Any other claim, or one whose context you also pass, throws
+   * a `TypeError`. Under `moqt`, catm is treated as not relevant.
+   */
+  notRelevant?: ClaimKey[];
+  /** Whether this token was seen before, for the catreplay claim. */
+  tokenSeenBefore?: boolean;
+  /** Network fingerprint to check the catnetprint claim against. */
+  fingerprint?: { type: FingerprintType; value: string };
+  /**
+   * Where to read the catnetprint claim, if not `ClaimKey.Catnetprint`, whose
+   * private-use key is provisional until the claim is registered. Requires
+   * `fingerprint`.
+   */
+  catnetprintLabel?: number;
+  /**
+   * The MoQ action to authorize against the `moqt` claim. Tokens without a
+   * `moqt` claim are then denied, as are tokens with `catreplay` 1 but no `cti`
+   * or `exp`, or without `tokenSeenBefore` (whether the token was accepted on
+   * another connection). Pass the connection URI as `uri` for a catu claim. Approving a namespace action doesn't limit what it delivers: check
+   * each delivered namespace or track with `Token.moqtMatchesName`.
+   */
+  moqt?: MoqtRequest;
+  /**
+   * The shortest `moqt-reval` interval, in seconds, this recipient can honor.
+   * Omit it if you can't revalidate: tokens asking for revalidation are then
+   * rejected. Requires `moqt`.
+   */
+  moqtRevalidation?: number;
+  /** Where to read `moqt` and `moqt-reval`, if not the defaults. Requires `moqt`. */
+  moqtLabels?: MoqtClaimLabels;
+  /**
+   * Set once you've verified the proof of possession a `cnf`-bound token
+   * requires (for `jkt`, its DPoP proof). Every token with a `cnf` claim is
+   * rejected without it (`UnverifiedClaim`, or `MoqtDpopRequired` under
+   * `moqt`): this library doesn't verify proofs. See `Token.dpopSettings`.
+   */
+  dpopVerified?: boolean;
+}
+
+/** `CatError.code` values: the Rust `Error` variant names. */
+export type CatErrorCode =
+  | "CborEncode"
+  | "CborDecode"
+  | "InvalidFormat"
+  | "InvalidAlgorithm"
+  | "UnsupportedCriticalHeader"
+  | "InvalidKey"
+  | "SignatureVerification"
+  | "MissingClaim"
+  | "Expired"
+  | "NotYetValid"
+  | "InvalidIssuer"
+  | "InvalidAudience"
+  | "InvalidClaimValue"
+  | "InvalidRegisteredClaim"
+  | "InvalidUriClaim"
+  | "InvalidMethodClaim"
+  | "InvalidRenewalClaim"
+  | "ReplayViolation"
+  | "InvalidNetworkFingerprintClaim"
+  | "InvalidMoqtClaim"
+  | "MoqtNotAuthorized"
+  | "MoqtRevalidationUnsupported"
+  | "MoqtDpopRequired"
+  | "UnverifiedClaim"
+  | "UnsupportedVersion"
+  | "InvalidNetworkClaim"
+  | "Other";
+
+/**
+ * Thrown for a token that fails to decode, sign or verify. Bad arguments
+ * throw a plain `TypeError` instead.
+ */
+export interface CatError extends Error {
+  name: "CatError";
+  code: CatErrorCode;
+}
+"#;
+
+// ---------------------------------------------------------------------------
+// Functions
+// ---------------------------------------------------------------------------
+
+/// Signs a token and returns its CBOR bytes.
+///
+/// `key` is the raw HMAC secret (at least 32 bytes) for HS256, or a PKCS#8 DER
+/// private key for ES256 and PS256 (see `pemToDer`).
+#[wasm_bindgen(js_name = signToken)]
+pub fn sign_token(
+    #[wasm_bindgen(unchecked_param_type = "TokenSpec")] spec: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
+) -> Result<Vec<u8>> {
+    let key = &byte_array(&key, "key")?;
+    let spec = Fields::required(
+        &spec,
+        "spec",
+        &[
+            "alg",
+            "kid",
+            "unprotectedKid",
+            "iss",
+            "sub",
+            "aud",
+            "exp",
+            "expiresIn",
+            "nbf",
+            "iat",
+            "cti",
+            "claims",
+            "moqt",
+            "moqtReval",
+            "moqtLabels",
+        ],
+    )?;
+
+    let alg = parse_algorithm(&spec.get("alg")?, "spec.alg")?;
+    let mut builder = TokenBuilder::new().algorithm(alg.algorithm());
+    if let Some(kid) = spec.key_id("kid")? {
+        builder = builder.protected_key_id(kid);
+    }
+    if let Some(kid) = spec.key_id("unprotectedKid")? {
+        builder = builder.unprotected_key_id(kid);
+    }
+
+    let mut registered = RegisteredClaims::new();
+    registered.iss = spec.string("iss")?;
+    registered.sub = spec.string("sub")?;
+    registered.nbf = spec.uint("nbf")?;
+    registered.iat = spec.uint("iat")?;
+    registered.cti = spec.bytes("cti")?;
+    registered.exp = match (spec.uint("exp")?, spec.uint("expiresIn")?) {
+        (Some(_), Some(_)) => {
+            return Err(type_error("spec: set exp or expiresIn, not both"));
+        }
+        (exp, None) => exp,
+        (None, Some(secs)) => Some(
+            cat::current_timestamp()
+                .checked_add(secs)
+                .ok_or_else(|| type_error("spec.expiresIn: too large"))?,
+        ),
+    };
+    registered.aud = parse_audience(&spec.get("aud")?)?;
+    builder = builder.registered_claims(registered);
+
+    let mut custom_labels = Vec::new();
+    let claims = spec.get("claims")?;
+    if !claims.is_undefined() {
+        let CborValue::Map(entries) = cbor::from_js(&claims, "spec.claims")? else {
+            return Err(type_error("spec.claims: must be a Map or a plain object"));
+        };
+        for (label, value) in entries {
+            if (cwt_keys::ISS..=cwt_keys::CTI).contains(&label) {
+                return Err(type_error(&format!(
+                    "spec.claims: label {label} is a registered claim; use the iss, sub, aud, \
+                     exp, nbf, iat or cti field"
+                )));
+            }
+            custom_labels.push(label);
+            builder = builder.custom_cbor(label, value);
+        }
+    }
+
+    let moqt = spec.get("moqt")?;
+    let moqt_reval = moqt::reval_seconds(&spec.get("moqtReval")?, "spec.moqtReval")?;
+    let labels_value = spec.get("moqtLabels")?;
+    if !labels_value.is_undefined() && moqt.is_undefined() && moqt_reval.is_none() {
+        return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
+    }
+    let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
+    let mut moqt_claims = Vec::new();
+    if !moqt.is_undefined() {
+        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
+        moqt_claims.push(("moqt", labels.moqt, claim.to_cbor()));
+    }
+    if let Some(secs) = moqt_reval {
+        moqt_claims.push(("moqtReval", labels.reval, secs));
+    }
+    for (field, label, value) in moqt_claims {
+        if custom_labels.contains(&label) {
+            return Err(type_error(&format!(
+                "spec.{field}: label {label} is also set in spec.claims"
+            )));
+        }
+        custom_labels.push(label);
+        builder = builder.custom_cbor(label, value);
+    }
+
+    // The core crate checks the HMAC key length only when verifying. Check it
+    // here too, so a token can't be signed under a key verification refuses.
+    if let Alg::Hs256 = alg {
+        VerifyingKey::hmac_sha256(key).map_err(cat_error)?;
+    }
+    builder
+        .sign(key)
+        .map_err(cat_error)?
+        .to_bytes()
+        .map_err(cat_error)
+}
+
+/// Decodes a token without verifying it. Don't trust anything read from the
+/// result until `verifySignature` and `verifyClaims` have passed, or use
+/// `verifyToken`.
+#[wasm_bindgen(js_name = decodeToken)]
+pub fn decode_token(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+) -> Result<Token> {
+    decode(&byte_array(&bytes, "bytes")?)
+}
+
+fn decode(bytes: &[u8]) -> Result<Token> {
+    cat::Token::from_bytes(bytes)
+        .map(|inner| Token { inner })
+        .map_err(cat_error)
+}
+
+/// Decodes a token, verifies its signature with `key` under `alg`, and checks
+/// its claims. Returns the verified token, or throws a `CatError`.
+///
+/// `key` is the raw HMAC secret (at least 32 bytes) for HS256, or an SPKI DER public key for ES256
+/// and PS256 (see `pemToDer`). The token's own `alg` header must match `alg`.
+#[wasm_bindgen(js_name = verifyToken)]
+pub fn verify_token(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
+) -> Result<Token> {
+    // Parse the arguments first so a bad option fails before any crypto.
+    let alg = parse_algorithm(&alg, "alg")?;
+    let options = parse_verify_options(&options)?;
+    let bytes = byte_array(&bytes, "bytes")?;
+    let key = byte_array(&key, "key")?;
+    let token = decode(&bytes)?;
+    token
+        .inner
+        .verify_with_key(alg.verifying_key(&key)?)
+        .map_err(cat_error)?;
+    token.inner.verify_claims(&options).map_err(cat_error)?;
+    Ok(token)
+}
+
+/// The current time in Unix seconds, from `Date.now()`.
+#[wasm_bindgen(js_name = currentTimestamp)]
+pub fn current_timestamp() -> f64 {
+    cat::current_timestamp() as f64
+}
+
+/// Encodes bytes as unpadded base64url, the usual form for tokens in URLs and
+/// headers.
+#[wasm_bindgen(js_name = base64UrlEncode)]
+pub fn base64_url_encode(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+) -> Result<String> {
+    use ct_codecs::{Base64UrlSafeNoPadding, Encoder};
+    let bytes = byte_array(&bytes, "bytes")?;
+    Base64UrlSafeNoPadding::encode_to_string(bytes).map_err(|e| type_error(&e.to_string()))
+}
+
+/// Decodes unpadded base64url (padding is also accepted).
+#[wasm_bindgen(js_name = base64UrlDecode)]
+pub fn base64_url_decode(text: &str) -> Result<Vec<u8>> {
+    use ct_codecs::{Base64UrlSafeNoPadding, Decoder};
+    Base64UrlSafeNoPadding::decode_to_vec(text.trim_end_matches('='), None)
+        .map_err(|_| type_error("base64UrlDecode: not valid base64url"))
+}
+
+/// Extracts the DER bytes from a PEM `PRIVATE KEY` (PKCS#8) or `PUBLIC KEY`
+/// (SPKI) block, the formats ES256 and PS256 keys use here.
+#[wasm_bindgen(js_name = pemToDer)]
+pub fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
+    use ct_codecs::{Base64, Decoder};
+    let begin = pem
+        .find("-----BEGIN ")
+        .ok_or_else(|| type_error("pemToDer: no PEM BEGIN line"))?;
+    let rest = &pem[begin + "-----BEGIN ".len()..];
+    let (label, rest) = rest
+        .split_once("-----")
+        .ok_or_else(|| type_error("pemToDer: malformed BEGIN line"))?;
+    match label {
+        "PRIVATE KEY" | "PUBLIC KEY" => {}
+        "RSA PRIVATE KEY" | "EC PRIVATE KEY" | "RSA PUBLIC KEY" => {
+            return Err(type_error(&format!(
+                "pemToDer: {label} is PKCS#1/SEC1; convert it to PKCS#8 (private) or SPKI \
+                 (public), e.g. `openssl pkcs8 -topk8 -nocrypt` or `openssl pkey -pubout`"
+            )));
+        }
+        other => {
+            return Err(type_error(&format!(
+                "pemToDer: unsupported PEM type {other:?}; expected PRIVATE KEY or PUBLIC KEY"
+            )));
+        }
+    }
+    let end_line = format!("-----END {label}-----");
+    let body = rest
+        .split_once(&end_line)
+        .map(|(body, _)| body)
+        .ok_or_else(|| type_error(&format!("pemToDer: missing {end_line}")))?;
+    Base64::decode_to_vec(body, Some(b" \t\r\n"))
+        .map_err(|_| type_error("pemToDer: the PEM body isn't valid base64"))
+}
+
+// ---------------------------------------------------------------------------
+// Token
+// ---------------------------------------------------------------------------
+
+/// A decoded token. Values read from it are untrusted until it's verified.
+#[wasm_bindgen]
+pub struct Token {
+    inner: cat::Token,
+}
+
+#[wasm_bindgen]
+impl Token {
+    /// The `alg` from the protected header, if it's one this library knows.
+    #[wasm_bindgen(getter, unchecked_return_type = "Algorithm | undefined")]
+    pub fn algorithm(&self) -> JsValue {
+        match self.inner.header.algorithm() {
+            Some(alg) => algorithm_name(alg).map_or(JsValue::UNDEFINED, JsValue::from_str),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    /// The key ID, from the protected header or else the unprotected one, as
+    /// encoded: a `Uint8Array` for a byte string (what COSE specifies, and
+    /// what `signToken` writes) or a `string` for a text string. See
+    /// `keyIdText` to read it as text either way.
+    #[wasm_bindgen(getter, js_name = keyId, unchecked_return_type = "string | Uint8Array | undefined")]
+    pub fn key_id(&self) -> JsValue {
+        match self.inner.header.key_id() {
+            Some(KeyId::String(s)) => JsValue::from_str(&s),
+            Some(KeyId::Binary(b)) => Uint8Array::from(b.as_slice()).into(),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    /// The key ID as text: a text-string `kid` as is, or a byte-string one
+    /// decoded as UTF-8. `undefined` if there's no `kid` or its bytes aren't
+    /// valid UTF-8.
+    #[wasm_bindgen(getter, js_name = keyIdText)]
+    pub fn key_id_text(&self) -> Option<String> {
+        match self.inner.header.key_id()? {
+            KeyId::String(s) => Some(s),
+            KeyId::Binary(b) => String::from_utf8(b).ok(),
+        }
+    }
+
+    /// The token's DPoP settings (`catdpop`), checked, or `undefined` without
+    /// the claim. Apply them when verifying the DPoP proof: use `window` (in
+    /// seconds) when present, and treat the proof's `jti` as `jti` says. A
+    /// malformed claim, or a critical setting this library doesn't
+    /// understand, throws a `CatError`.
+    #[wasm_bindgen(
+        js_name = dpopSettings,
+        unchecked_return_type = "{ window?: number; jti: \"ignore\" | \"mayDetectReplay\" } | undefined"
+    )]
+    pub fn dpop_settings(&self) -> Result<JsValue> {
+        use cat::cat_claims::catdpop::JtiMode;
+        let Some(settings) = self.inner.dpop_settings().map_err(cat_error)? else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let object = js_sys::Object::new();
+        let set = |key: &str, value: JsValue| {
+            // Setting a property on a fresh object can't fail.
+            let _ = js_sys::Reflect::set(&object, &key.into(), &value);
+        };
+        if let Some(window) = settings.window {
+            set("window", JsValue::from_f64(window as f64));
+        }
+        let jti = match settings.jti {
+            JtiMode::MayDetectReplay => "mayDetectReplay",
+            _ => "ignore",
+        };
+        set("jti", JsValue::from_str(jti));
+        Ok(object.into())
+    }
+
+    /// Every claim exactly as encoded, by label, registered claims included:
+    /// an array `aud` stays an array and a float `exp` stays a float. For a
+    /// decoded token, this is the claims map that was signed.
+    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
+    pub fn payload(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.claims_map().map_err(cat_error)?)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn issuer(&self) -> Option<String> {
+        self.inner.issuer().map(str::to_owned)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn subject(&self) -> Option<String> {
+        self.inner.subject().map(str::to_owned)
+    }
+
+    /// The `aud` claim in the form it's encoded: a string, or an array of
+    /// strings. To match audiences, use `audiences` (or the `audience` verify
+    /// option), which treats both forms alike.
+    #[wasm_bindgen(getter, unchecked_return_type = "string | string[] | undefined")]
+    pub fn audience(&self) -> JsValue {
+        match self.inner.audience() {
+            Some(Audience::One(aud)) => JsValue::from_str(aud),
+            Some(Audience::Many(auds)) => auds
+                .iter()
+                .map(|aud| JsValue::from_str(aud))
+                .collect::<Array>()
+                .into(),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    /// Every audience, whether `aud` is a string or an array.
+    #[wasm_bindgen(getter)]
+    pub fn audiences(&self) -> Vec<String> {
+        self.inner
+            .audiences()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `exp`, in Unix seconds.
+    #[wasm_bindgen(getter)]
+    pub fn expiration(&self) -> Option<f64> {
+        self.inner.expiration().map(|t| t as f64)
+    }
+
+    /// `nbf`, in Unix seconds.
+    #[wasm_bindgen(getter, js_name = notBefore)]
+    pub fn not_before(&self) -> Option<f64> {
+        self.inner.not_before().map(|t| t as f64)
+    }
+
+    /// `iat`, in Unix seconds.
+    #[wasm_bindgen(getter, js_name = issuedAt)]
+    pub fn issued_at(&self) -> Option<f64> {
+        self.inner.issued_at().map(|t| t as f64)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn cti(&self) -> Option<Vec<u8>> {
+        self.inner.claims.registered.cti.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn signature(&self) -> Vec<u8> {
+        self.inner.signature.clone()
+    }
+
+    /// The claim with this label, other than registered claims 1-7 (read those
+    /// through their own getters).
+    #[wasm_bindgen(unchecked_return_type = "CborValue | undefined")]
+    pub fn claim(&self, label: i32) -> Result<JsValue> {
+        match self.inner.get_custom_claim(label) {
+            Some(value) => cbor::to_js(value),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// All claims other than registered claims 1-7, by label. See `payload`
+    /// for every claim, as encoded.
+    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
+    pub fn claims(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.claims.custom)
+    }
+
+    /// The protected header parameters, by label.
+    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
+    pub fn protected_header(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.header.protected)
+    }
+
+    /// The unprotected header parameters, by label. They aren't signed.
+    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
+    pub fn unprotected_header(&self) -> Result<Map> {
+        cbor::map_to_js(&self.inner.header.unprotected)
+    }
+
+    /// Verifies the signature or MAC. Throws a `CatError` if it doesn't match,
+    /// or if the token's `alg` isn't `alg`.
+    #[wasm_bindgen(js_name = verifySignature)]
+    pub fn verify_signature(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Algorithm")] alg: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] key: JsValue,
+    ) -> Result<()> {
+        let alg = parse_algorithm(&alg, "alg")?;
+        let key = byte_array(&key, "key")?;
+        self.inner
+            .verify_with_key(alg.verifying_key(&key)?)
+            .map_err(cat_error)
+    }
+
+    /// Checks the claims. Throws a `CatError` for the first that fails.
+    #[wasm_bindgen(js_name = verifyClaims)]
+    pub fn verify_claims(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
+    ) -> Result<()> {
+        let options = parse_verify_options(&options)?;
+        self.inner.verify_claims(&options).map_err(cat_error)
+    }
+
+    /// The `moqt` claim's scopes, read from `label` (default `ClaimKey.Moqt`).
+    /// Throws a `CatError` if the claim is malformed.
+    #[wasm_bindgen(js_name = moqtClaim, unchecked_return_type = "MoqtScope[] | undefined")]
+    pub fn moqt_claim(&self, label: Option<i32>) -> Result<JsValue> {
+        let label = label.unwrap_or(cat::moqt_keys::MOQT);
+        match self.inner.moqt_claim_at(label).map_err(cat_error)? {
+            Some(claim) => moqt::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// The `moqt-reval` interval in seconds, read from `label` (default
+    /// `ClaimKey.MoqtReval`); `undefined` when absent or 0. When set, re-run
+    /// `verifyClaims` at least this often for ongoing actions.
+    #[wasm_bindgen(js_name = moqtReval)]
+    pub fn moqt_reval(&self, label: Option<i32>) -> Result<Option<f64>> {
+        let label = label.unwrap_or(cat::moqt_keys::MOQT_REVAL);
+        self.inner.moqt_reval_at(label).map_err(cat_error)
+    }
+
+    /// Whether a scope that lists `action` matches this namespace (and track).
+    ///
+    /// Use it to filter what an approved namespace action delivers:
+    /// `verifyClaims` only checks the request's own namespace, so a permitted
+    /// SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS can cover names the scope
+    /// doesn't match. Check each namespace or track before delivering it.
+    /// Returns false when the token has no `moqt` claim.
+    #[wasm_bindgen(js_name = moqtMatchesName)]
+    pub fn moqt_matches_name(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "MoqtAction")] action: f64,
+        #[wasm_bindgen(unchecked_param_type = "MoqtName[]")] namespace: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "MoqtName")] track: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "number")] label: JsValue,
+    ) -> Result<bool> {
+        // Unknown action codes never match, as in verification: a scope can
+        // list one, but no request for it is ever permitted.
+        if action.fract() != 0.0 || cat::MoqtAction::from_code(action as i64).is_none() {
+            return Err(type_error(&format!("action: unknown MoQ action {action}")));
+        }
+        let namespace = moqt::names(&namespace, "namespace")?;
+        let track = moqt::name_opt(&track, "track")?;
+        let label = match label.as_f64() {
+            None if label.is_undefined() => cat::moqt_keys::MOQT,
+            Some(n) if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) => {
+                n as i32
+            }
+            _ => return Err(type_error("label: must be an integer claim label")),
+        };
+        Ok(match self.inner.moqt_claim_at(label).map_err(cat_error)? {
+            Some(claim) => moqt::matches_name(&claim, action as i64, &namespace, track.as_deref()),
+            None => false,
+        })
+    }
+
+    /// Whether `exp` has passed, by `Date.now()`.
+    #[wasm_bindgen(js_name = isExpired)]
+    pub fn is_expired(&self) -> bool {
+        self.inner.is_expired()
+    }
+
+    /// The token's CBOR bytes.
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.inner.to_bytes().map_err(cat_error)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
+    if value.is_undefined() {
+        return Ok(None);
+    }
+    if let Some(s) = value.as_string() {
+        return Ok(Some(Audience::One(s)));
+    }
+    if Array::is_array(value) {
+        let list = Array::from(value)
+            .iter()
+            .map(|item| item.as_string())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| type_error("spec.aud: every audience must be a string"))?;
+        return Ok(Some(Audience::Many(list)));
+    }
+    Err(type_error(
+        "spec.aud: must be a string or an array of strings",
+    ))
+}
+
+/// Reads the `audience` verify option: a string or an array of strings.
+fn parse_expected_audiences(value: &JsValue) -> Result<Vec<String>> {
+    if value.is_undefined() {
+        return Ok(Vec::new());
+    }
+    match parse_audience(value) {
+        Ok(Some(Audience::One(aud))) => Ok(vec![aud]),
+        // An empty list would be the same as no audience, silently turning
+        // off the check the caller asked for.
+        Ok(Some(Audience::Many(auds))) if auds.is_empty() => Err(type_error(
+            "options.audience: an empty array names no audience; pass at least one",
+        )),
+        Ok(Some(Audience::Many(auds))) => Ok(auds),
+        _ => Err(type_error(
+            "options.audience: must be a string or an array of strings",
+        )),
+    }
+}
+
+fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
+    let mut options = VerificationOptions::new();
+    let Some(fields) = Fields::optional(
+        value,
+        "options",
+        &[
+            "now",
+            "verifyExp",
+            "requireExp",
+            "verifyNbf",
+            "issuer",
+            "requireIss",
+            "audience",
+            "requireAud",
+            "skipAudienceCheck",
+            "skipCatvCheck",
+            "uri",
+            "method",
+            "tokenSeenBefore",
+            "fingerprint",
+            "catnetprintLabel",
+            "clientIp",
+            "clientAsn",
+            "allowUnencryptedPreciseCatnip",
+            "notRelevant",
+            "dpopVerified",
+            "moqt",
+            "moqtRevalidation",
+            "moqtLabels",
+        ],
+    )?
+    else {
+        return Ok(options);
+    };
+
+    options.now = fields.uint("now")?;
+    if let Some(v) = fields.boolean("verifyExp")? {
+        options.verify_exp = v;
+    }
+    if let Some(v) = fields.boolean("requireExp")? {
+        options.require_exp = v;
+    }
+    // The core checks requireExp only while checking exp, so this pair would
+    // silently ignore the requirement.
+    if options.require_exp && !options.verify_exp {
+        return Err(type_error(
+            "options: requireExp needs verifyExp, which checks exp",
+        ));
+    }
+    if let Some(v) = fields.boolean("verifyNbf")? {
+        options.verify_nbf = v;
+    }
+    options.expected_issuer = fields.string("issuer")?;
+    if let Some(v) = fields.boolean("requireIss")? {
+        options.require_iss = v;
+    }
+    options = options.expected_audiences(parse_expected_audiences(&fields.get("audience")?)?);
+    if let Some(v) = fields.boolean("requireAud")? {
+        options.require_aud = v;
+    }
+    if let Some(v) = fields.boolean("skipAudienceCheck")? {
+        options.skip_audience_check = v;
+    }
+    // A misconfiguration, not a token problem: report it as a bad argument
+    // whatever the token holds.
+    if options.skip_audience_check && !options.expected_audiences.is_empty() {
+        return Err(type_error(
+            "options: skipAudienceCheck and audience can't both be set",
+        ));
+    }
+    if let Some(v) = fields.boolean("skipCatvCheck")? {
+        options.skip_catv_check = v;
+    }
+    if let Some(uri) = fields.string("uri")? {
+        options = options.verify_catu(true).uri(uri);
+    }
+    if let Some(method) = fields.string("method")? {
+        options = options.verify_catm(true).http_method(method);
+    }
+    if let Some(seen) = fields.boolean("tokenSeenBefore")? {
+        options = options.verify_catreplay(true).token_seen_before(seen);
+    }
+    let catnetprint_label = fields.label("catnetprintLabel")?;
+    if let Some(label) = catnetprint_label {
+        // The core reads labels 1-7 as registered claims, so the claim would
+        // never be found there and the check would pass vacuously.
+        if (cat::cwt_keys::ISS..=cat::cwt_keys::CTI).contains(&label) {
+            return Err(type_error(&format!(
+                "options.catnetprintLabel: label {label} is a registered claim"
+            )));
+        }
+    }
+    let fingerprint = Fields::optional(
+        &fields.get("fingerprint")?,
+        "options.fingerprint",
+        &["type", "value"],
+    )?;
+    if fingerprint.is_none() && catnetprint_label.is_some() {
+        // It only applies to the fingerprint check, so it'd be silently ignored.
+        return Err(type_error(
+            "options: catnetprintLabel needs options.fingerprint",
+        ));
+    }
+    if let Some(fp) = fingerprint {
+        let kind = fp
+            .uint("type")?
+            .and_then(|t| i64::try_from(t).ok())
+            .and_then(cat::FingerprintType::from_i64)
+            .ok_or_else(|| {
+                type_error("options.fingerprint.type: must be a FingerprintType value")
+            })?;
+        let value = fp
+            .string("value")?
+            .ok_or_else(|| type_error("options.fingerprint.value: must be a string"))?;
+        options = options
+            .verify_catnetprint(true)
+            .fingerprint_type(kind)
+            .fingerprint_value(value);
+        if let Some(label) = catnetprint_label {
+            options = options.catnetprint_label(label);
+        }
+    }
+
+    if let Some(ip) = fields.string("clientIp")? {
+        let ip = ip
+            .parse()
+            .map_err(|_| type_error("options.clientIp: must be an IPv4 or IPv6 address"))?;
+        options = options.client_ip(ip);
+    }
+    if let Some(asn) = fields.uint("clientAsn")? {
+        let asn = u32::try_from(asn)
+            .map_err(|_| type_error("options.clientAsn: must be a 32-bit ASN"))?;
+        options = options.client_asn(asn);
+    }
+    if let Some(v) = fields.boolean("allowUnencryptedPreciseCatnip")? {
+        options = options.allow_unencrypted_precise_catnip(v);
+    }
+    let not_relevant = fields.get("notRelevant")?;
+    if !not_relevant.is_undefined() {
+        let keys = not_relevant
+            .dyn_ref::<Array>()
+            .ok_or_else(|| type_error("options.notRelevant: must be an array of ClaimKey values"))?
+            .iter()
+            .map(|k| {
+                k.as_f64()
+                    .filter(|n| {
+                        n.fract() == 0.0 && *n >= f64::from(i32::MIN) && *n <= f64::from(i32::MAX)
+                    })
+                    .map(|n| n as i32)
+                    .ok_or_else(|| {
+                        type_error("options.notRelevant: must be an array of ClaimKey values")
+                    })
+            })
+            .collect::<Result<Vec<i32>>>()?;
+        options = options.not_relevant(keys);
+    }
+    if let Some(v) = fields.boolean("dpopVerified")? {
+        options = options.dpop_verified(v);
+    }
+
+    let request = fields.get("moqt")?;
+    let revalidation = fields.uint("moqtRevalidation")?;
+    let labels = fields.get("moqtLabels")?;
+    if request.is_undefined() {
+        // These only apply to the moqt check, so without a request they'd be
+        // silently ignored.
+        if revalidation.is_some() || !labels.is_undefined() {
+            return Err(type_error(
+                "options: moqtRevalidation and moqtLabels need options.moqt",
+            ));
+        }
+    } else {
+        options = options
+            .verify_moqt(true)
+            .moqt_request(moqt::parse_request(&request, "options.moqt")?)
+            .moqt_revalidation(moqt::revalidation(revalidation))
+            .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
+    }
+    Ok(options)
+}
+
+/// Reads a byte argument, which must be a `Uint8Array` (a Node.js `Buffer`
+/// is one). wasm-bindgen's own slice conversion copies any array-like value,
+/// so a string would silently become zero bytes: for a key, an all-zero HMAC
+/// secret that anyone could MAC with.
+fn byte_array(value: &JsValue, name: &str) -> Result<Vec<u8>> {
+    value
+        .dyn_ref::<Uint8Array>()
+        .map(Uint8Array::to_vec)
+        .ok_or_else(|| type_error(&format!("{name}: must be a Uint8Array")))
+}
+
+/// The algorithms a caller can name. Parsing into this, rather than straight
+/// into `Algorithm` (which is #[non_exhaustive]), keeps each name tied to its
+/// key type with no catch-all arm.
+#[derive(Clone, Copy)]
+enum Alg {
+    Hs256,
+    Es256,
+    Ps256,
+}
+
+impl Alg {
+    fn algorithm(self) -> Algorithm {
+        match self {
+            Alg::Hs256 => Algorithm::HmacSha256,
+            Alg::Es256 => Algorithm::Es256,
+            Alg::Ps256 => Algorithm::Ps256,
+        }
+    }
+
+    /// The key, checked: an HMAC secret of at least 32 bytes (RFC 7518 §3.2),
+    /// or a well-formed SPKI public key.
+    fn verifying_key(self, key: &[u8]) -> Result<VerifyingKey<'_>> {
+        match self {
+            Alg::Hs256 => VerifyingKey::hmac_sha256(key),
+            Alg::Es256 => VerifyingKey::es256_spki(key),
+            Alg::Ps256 => VerifyingKey::ps256_spki(key),
+        }
+        .map_err(cat_error)
+    }
+}
+
+fn parse_algorithm(value: &JsValue, path: &str) -> Result<Alg> {
+    match value.as_string().as_deref() {
+        Some("HS256") => Ok(Alg::Hs256),
+        Some("ES256") => Ok(Alg::Es256),
+        Some("PS256") => Ok(Alg::Ps256),
+        _ => Err(type_error(&format!(
+            "{path}: must be \"HS256\", \"ES256\" or \"PS256\""
+        ))),
+    }
+}
+
+fn algorithm_name(alg: Algorithm) -> Option<&'static str> {
+    match alg {
+        Algorithm::HmacSha256 => Some("HS256"),
+        Algorithm::Es256 => Some("ES256"),
+        Algorithm::Ps256 => Some("PS256"),
+        // `Algorithm` is #[non_exhaustive]; unknown ones read as undefined.
+        _ => None,
+    }
+}

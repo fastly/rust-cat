@@ -1,0 +1,13 @@
+# Test runners for the WebAssembly targets, so `cargo test --target <target>`
+# works directly. They only apply when testing those targets.
+#
+#   cargo test --target wasm32-wasip1                                         # wasmtime
+#   cargo test --target wasm32-unknown-unknown --features js --test wasm_js   # Node.js
+#
+# The second needs wasm-bindgen-test-runner from wasm-bindgen-cli, at the same
+# version as the wasm-bindgen crate in Cargo.lock.
+[target.wasm32-wasip1]
+runner = "wasmtime"
+
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

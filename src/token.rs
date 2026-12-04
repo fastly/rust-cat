@@ -2703,7 +2703,7 @@ fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
 ///
 /// A text entry, which requires its group to have captured exactly that
 /// text, is rejected as unsupported. The spec's patterns are POSIX EREs,
-/// whose captures follow leftmost-longest rules; the `regex` crate captures
+/// whose captures follow leftmost-longest rules; `regex-lite` captures
 /// leftmost-first, and the two can disagree even when they match the same
 /// text (`(a|ab)(bc|c)` on `abc`). Comparing against the wrong capture could
 /// accept a URI the issuer excluded, so the claim fails closed instead.
@@ -2713,7 +2713,7 @@ fn verify_regex_match(
     groups: &[CborValue],
     component_name: &str,
 ) -> Result<(), Error> {
-    use regex::Regex;
+    use regex_lite::Regex;
 
     if let Some(bad) = groups
         .iter()
