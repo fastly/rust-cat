@@ -80,10 +80,7 @@ fn the_spec_example_needs_both_headers_to_match() {
             ("My-Example-Header", "CustomValue"),
         ],
     ));
-    assert_eq!(
-        msg,
-        "header User-Agent does not contain required text 'Mozilla'"
-    );
+    assert_eq!(msg, "header User-Agent does not contain required text");
     // Exact matching is case-sensitive, as for catu
     header_claim_message(verify(
         &token,
@@ -164,15 +161,22 @@ fn cookie_lines_are_joined_with_a_semicolon() {
 }
 
 #[test]
-fn messages_name_the_header_but_not_its_value() {
-    // Header values can be credentials, so mismatch messages leave them out.
+fn messages_name_the_header_but_quote_neither_side() {
+    // Header values can be credentials, and so can the claim's own values
+    // and patterns, so mismatch messages quote neither.
     let secret = "Bearer s3cr3t-value";
     for conditions in [
-        matches(vec![(match_types::EXACT, text("Bearer other"))]),
-        matches(vec![(match_types::SUFFIX, text("x"))]),
+        matches(vec![(match_types::EXACT, text("Bearer t0ken-in-claim"))]),
+        matches(vec![(match_types::PREFIX, text("Bearer t0ken"))]),
+        matches(vec![(match_types::SUFFIX, text("t0ken-in-claim"))]),
+        matches(vec![(match_types::CONTAINS, text("t0ken-in-claim"))]),
         matches(vec![(
             match_types::REGEX,
-            CborValue::Array(vec![text("^Basic ")]),
+            CborValue::Array(vec![text("^Bearer t0ken")]),
+        )]),
+        matches(vec![(
+            match_types::REGEX,
+            CborValue::Array(vec![text("(t0ken")]),
         )]),
         matches(vec![(match_types::SHA256, CborValue::Bytes(vec![0; 32]))]),
         matches(vec![(
@@ -182,8 +186,9 @@ fn messages_name_the_header_but_not_its_value() {
     ] {
         let token = cath(vec![("Authorization", conditions)]);
         let msg = header_claim_message(verify(&token, &[("Authorization", secret)]));
-        assert!(msg.starts_with("header Authorization "), "{msg}");
+        assert!(msg.contains("header Authorization"), "{msg}");
         assert!(!msg.contains("s3cr3t"), "{msg}");
+        assert!(!msg.contains("t0ken"), "{msg}");
     }
 }
 
@@ -209,7 +214,7 @@ fn hash_and_regex_matches_apply_to_header_values() {
     let msg = header_claim_message(verify(&token, &[("X-Tenant", value)]));
     assert_eq!(
         msg,
-        "Regex pattern '^tenant-[0-9]+$' has 0 groups but the CATH claim lists 1 group values"
+        "Regex pattern for header X-Tenant has 0 groups but the CATH claim lists 1 group values"
     );
     let token = cath(vec![(
         "X-Tenant",
@@ -219,7 +224,11 @@ fn hash_and_regex_matches_apply_to_header_values() {
         )]),
     )]);
     let msg = header_claim_message(verify(&token, &[("X-Tenant", value)]));
-    assert!(msg.starts_with("Unsupported CATH regex syntax"), "{msg}");
+    assert!(
+        msg.starts_with("Unsupported CATH regex syntax for header X-Tenant: "),
+        "{msg}"
+    );
+    assert!(!msg.contains("tenant-"), "{msg}");
 }
 
 #[test]
@@ -390,4 +399,130 @@ fn catu_messages_are_unchanged_by_the_shared_engine() {
         ),
         other => panic!("expected InvalidUriClaim, got {other:?}"),
     }
+}
+
+#[test]
+fn a_malformed_regex_is_reported_before_any_header_is_checked() {
+    // Regexes are checked and compiled while parsing, so a missing header or
+    // an earlier mismatch can't hide a malformed one.
+    let token = cath(vec![
+        ("A", matches(vec![(match_types::EXACT, text("v"))])),
+        (
+            "B",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![text(r"^\d+$")]),
+            )]),
+        ),
+    ]);
+    for headers in [&[][..], &[("A", "other")], &[("A", "v"), ("B", "1")]] {
+        let msg = header_claim_message(verify(&token, headers));
+        assert!(
+            msg.starts_with("Unsupported CATH regex syntax for header B"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn the_builder_makes_the_spec_example() {
+    use crate::{cath, catu};
+    let claim = cath::create([
+        ("User-Agent", catu::contains_match("Mozilla")),
+        ("My-Example-Header", catu::exact_match("CustomValue")),
+    ])
+    .unwrap();
+    assert_eq!(
+        &claim,
+        spec_example().get_custom_claim(cat_keys::CATH).unwrap()
+    );
+    // Several conditions on one header: merge the maps. An empty map only
+    // requires the header.
+    let mut both = catu::prefix_match("Mozilla/");
+    both.extend(catu::contains_match("X11"));
+    let token =
+        token(cath::create([("User-Agent", both), ("X-Present", Default::default())]).unwrap());
+    verify(
+        &token,
+        &[("User-Agent", "Mozilla/5.0 (X11)"), ("X-Present", "1")],
+    )
+    .unwrap();
+    header_claim_message(verify(&token, &[("User-Agent", "Mozilla/5.0 (X11)")]));
+}
+
+#[test]
+fn the_builder_refuses_what_issuers_must_not_issue() {
+    use crate::{cath, catu};
+    use std::collections::BTreeMap;
+    let no_headers: [(&str, BTreeMap<i32, CborValue>); 0] = [];
+    for (result, expected) in [
+        (cath::create(no_headers), "CATH claim lists no headers"),
+        (
+            cath::create([("User Agent", catu::exact_match("x"))]),
+            "CATH claim key \"User Agent\" isn't a valid header name",
+        ),
+        (
+            cath::create([("X-A", catu::exact_match("x")), ("x-a", catu::exact_match("y"))]),
+            "CATH claim lists header x-a more than once (names are case-insensitive)",
+        ),
+        (
+            cath::create([("X-A", catu::exact_match("x")), ("X-A", catu::exact_match("y"))]),
+            "CATH claim lists header X-A more than once (names are case-insensitive)",
+        ),
+        (
+            cath::create([("X-A", catu::regex_match(r"^\w+$", vec![]))]),
+            "Unsupported CATH regex syntax for header X-A: the escape \\w isn't POSIX ERE",
+        ),
+        (
+            cath::create([("X-A", catu::regex_match("^(a)$", vec![Some("a".into())]))]),
+            "Unsupported CATH regex group constraint on group 1 for header X-A: POSIX capture semantics aren't implemented",
+        ),
+        (
+            cath::create([("X-A", catu::sha256_match(vec![0; 31]))]),
+            "a sha256 match for header X-A must be 32 bytes, got 31",
+        ),
+        (
+            cath::create([("X-A", BTreeMap::from([(9, text("x"))]))]),
+            "Unsupported CATH match type 9 for header X-A",
+        ),
+    ] {
+        match result {
+            Err(Error::InvalidHeaderClaim(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidHeaderClaim({expected}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn validate_claims_checks_a_hand_built_cath() {
+    let sign = |claim: CborValue, validate: bool| {
+        let builder = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(cat_keys::CATH, claim);
+        if validate {
+            builder.validate_claims().sign(KEY)
+        } else {
+            builder.sign(KEY)
+        }
+    };
+    for bad in [
+        CborValue::map(Vec::<(i32, CborValue)>::new()),
+        CborValue::map([
+            ("A", matches(vec![(match_types::EXACT, text("x"))])),
+            ("a", matches(vec![])),
+        ]),
+        CborValue::map([("Bad Name", matches(vec![]))]),
+        CborValue::map([(1, matches(vec![]))]),
+    ] {
+        sign(bad.clone(), false).unwrap();
+        assert!(
+            matches!(sign(bad.clone(), true), Err(Error::InvalidHeaderClaim(_))),
+            "{bad:?}"
+        );
+    }
+    sign(
+        CborValue::map([("A", matches(vec![(match_types::EXACT, text("x"))]))]),
+        true,
+    )
+    .unwrap();
 }

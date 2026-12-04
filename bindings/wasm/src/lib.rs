@@ -300,7 +300,10 @@ export interface VerifyOptions {
    * `Headers` object, any iterable of `[name, value]` pairs (one per field
    * line), or an object from names to a value or an array of values. Names
    * compare case-insensitively. Repeated names are combined in order, joined
-   * with `", "` (`Cookie` with `"; "`). A missing or empty header never
+   * with `", "` (`Cookie` with `"; "`). A fetch `Headers` object has already
+   * joined repeated lines with `", "`, `Cookie` included, so pass pairs when
+   * line boundaries matter. Its values are decoded as UTF-8, and a header
+   * that isn't valid UTF-8 is left out. A missing or empty header never
    * satisfies a cath member. Passing `headers`, even empty, says the request
    * has no others.
    */
@@ -1176,9 +1179,14 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     Ok(options)
 }
 
-/// Reads request headers: an object from names to a string or an array of
-/// strings, or any iterable of `[name, value]` pairs (a fetch `Headers`
-/// object, a `Map`, an array). Each pair is one field line.
+/// Reads request headers: any iterable of `[name, value]` pairs (a fetch
+/// `Headers` object, a `Map`, an array), each pair one field line, or else
+/// an object from names to a string or an array of strings.
+///
+/// A fetch `Headers` object holds byte strings, one character per byte, so
+/// its values are decoded as UTF-8. A header with a value that isn't valid
+/// UTF-8 is left out entirely, so a cath member for it fails closed rather
+/// than matching altered text.
 fn parse_request_headers(value: &JsValue, path: &str) -> Result<Vec<(String, String)>> {
     let expected = || {
         type_error(&format!(
@@ -1189,44 +1197,89 @@ fn parse_request_headers(value: &JsValue, path: &str) -> Result<Vec<(String, Str
     let string = |v: &JsValue, at: &str| {
         cbor::js_string(v, at)?.ok_or_else(|| type_error(&format!("{at}: must be a string")))
     };
-    let mut lines = Vec::new();
-    if cbor::is_plain_object(value) {
-        let object: &js_sys::Object = value.unchecked_ref();
-        for key in js_sys::Object::keys(object).iter() {
-            let name = string(&key, &format!("{path} key"))?;
-            let at = format!("{path}[{name:?}]");
-            let entry = js_sys::Reflect::get(object, &key)?;
-            if Array::is_array(&entry) {
-                for (i, v) in Array::from(&entry).iter().enumerate() {
-                    lines.push((name.clone(), string(&v, &format!("{at}[{i}]"))?));
-                }
-            } else {
-                lines.push((name, string(&entry, &at)?));
-            }
-        }
-        return Ok(lines);
-    }
     // try_iter reads Symbol.iterator, which throws on a primitive, and a
     // string, though iterable, isn't a list of field lines.
     if !value.is_object() {
         return Err(expected());
     }
-    let Some(iter) = js_sys::try_iter(value)? else {
+    let mut lines = Vec::new();
+    // An iterable first, even a plain object with Symbol.iterator, whose
+    // pairs aren't in its keys.
+    if let Some(iter) = js_sys::try_iter(value)? {
+        let fetch = is_fetch_headers(value);
+        let mut undecodable: Vec<String> = Vec::new();
+        for (i, pair) in iter.enumerate() {
+            let pair = pair?;
+            let at = format!("{path}[{i}]");
+            let pair = pair
+                .dyn_ref::<Array>()
+                .filter(|p| p.length() == 2)
+                .ok_or_else(|| type_error(&format!("{at}: must be a [name, value] pair")))?;
+            let name = string(&pair.get(0), &format!("{at}[0]"))?;
+            let value = string(&pair.get(1), &format!("{at}[1]"))?;
+            if fetch {
+                match byte_string_to_utf8(&value) {
+                    Some(value) => lines.push((name, value)),
+                    None => undecodable.push(name),
+                }
+            } else {
+                lines.push((name, value));
+            }
+        }
+        lines.retain(|(name, _)| !undecodable.iter().any(|u| u.eq_ignore_ascii_case(name)));
+        return Ok(lines);
+    }
+    if !cbor::is_plain_object(value) {
         return Err(expected());
-    };
-    for (i, pair) in iter.enumerate() {
-        let pair = pair?;
-        let at = format!("{path}[{i}]");
-        let pair = pair
-            .dyn_ref::<Array>()
-            .filter(|p| p.length() == 2)
-            .ok_or_else(|| type_error(&format!("{at}: must be a [name, value] pair")))?;
-        lines.push((
-            string(&pair.get(0), &format!("{at}[0]"))?,
-            string(&pair.get(1), &format!("{at}[1]"))?,
-        ));
+    }
+    let object: &js_sys::Object = value.unchecked_ref();
+    for key in js_sys::Object::keys(object).iter() {
+        let name = string(&key, &format!("{path} key"))?;
+        let at = format!("{path}[{name:?}]");
+        let entry = js_sys::Reflect::get(object, &key)?;
+        if Array::is_array(&entry) {
+            for (i, v) in Array::from(&entry).iter().enumerate() {
+                lines.push((name.clone(), string(&v, &format!("{at}[{i}]"))?));
+            }
+        } else {
+            lines.push((name, string(&entry, &at)?));
+        }
     }
     Ok(lines)
+}
+
+/// Whether `value` is a fetch `Headers` object, if the platform has them
+fn is_fetch_headers(value: &JsValue) -> bool {
+    let Ok(ctor) = js_sys::Reflect::get(&js_sys::global(), &"Headers".into()) else {
+        return false;
+    };
+    if !ctor.is_function() {
+        return false;
+    }
+    let Ok(prototype) = js_sys::Reflect::get(&ctor, &"prototype".into()) else {
+        return false;
+    };
+    let mut current = value.clone();
+    loop {
+        let parent: JsValue = js_sys::Object::get_prototype_of(&current).into();
+        if parent.is_null() || parent.is_undefined() {
+            return false;
+        }
+        if js_sys::Object::is(&parent, &prototype) {
+            return true;
+        }
+        current = parent;
+    }
+}
+
+/// A fetch byte string (one character per byte) decoded as UTF-8, or `None`
+/// if it isn't a byte string or the bytes aren't UTF-8
+fn byte_string_to_utf8(s: &str) -> Option<String> {
+    let bytes = s
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Reads a byte argument, which must be a `Uint8Array` (a Node.js `Buffer`

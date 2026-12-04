@@ -506,7 +506,7 @@ let result = TokenBuilder::new()
 assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
-It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
+It checks `catreplay`, `catm`, `cath`, `catr`, `catdpop` and `catnip` (refusing
 precise entries, as this crate's tokens are unencrypted, unless
 `allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
 in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
@@ -514,13 +514,12 @@ A `moqt` claim under a label other than the default counts when written with
 `moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
 applies these checks.
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. CATH is verified (see [CATH](#cath-common-access-token-header)) but has no builder yet.
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B.
 
 | Claim | Key | CTA-5007-B |
 |---|---|---|
 | CATPOR (probability of rejection) | 309 | §4.6.7 |
 | CATALPN (TLS ALPN) | 314 | §4.6.12 |
-| CATH (HTTP headers) | 315 | §4.6.13 |
 | CATGEOCOORD (coordinates) | 317 | §4.6.15 |
 | CATGEOALT (altitude) | 318 | §4.6.17 |
 | CATTPK (TLS public key) | 319 | §4.6.18 |
@@ -647,17 +646,41 @@ let options = VerificationOptions::new()
 Field lines with the same name are combined before matching (RFC 9110 §5.3),
 joined with `", "` in the order given. `Cookie` lines are joined with `"; "`, as
 HTTP/2 and HTTP/3 split cookies are (RFC 9113 §8.2.3, RFC 9114 §4.2.1). Each
-value is trimmed of surrounding spaces and tabs. A member is never satisfied by
-a missing header, nor by one whose combined value is empty, even for an exact
-match on `""`. Leave out a value that isn't valid UTF-8 rather than converting
-it lossily, so a member for it fails.
+value is trimmed of surrounding spaces and tabs; empty lines aren't dropped
+(`a`, ``, `b` combine to `a, , b`). A member is never satisfied by a missing
+header, nor by one whose combined value is empty, even for an exact match on
+`""`. If any line of a header isn't valid UTF-8, leave out every line with
+that name rather than converting it lossily or dropping only that line, so a
+member for it fails instead of matching part of the value.
+
+A request with no headers is still context: pass `request_headers` with
+nothing in it. `not_relevant` is for a recipient with no HTTP request at all,
+such as MoQ over native QUIC.
 
 Values are matched exactly as `catu` matches URI components, including its
-regular-expression rules and limits. Mismatch messages name the header but not
-its value, which can be a credential. A claim that isn't a map of text keys to
+regular-expression rules and limits. Messages name the header but quote
+neither its value nor the claim's values and patterns, since either can be a
+credential (`Authorization`, `Cookie`). A claim that isn't a map of text keys to
 match conditions, or that lists a header twice (compared case-insensitively),
-is rejected with `Error::InvalidHeaderClaim`, as are failed matches. There's no
-builder yet; build the claim with `CborValue::map`, which takes text keys.
+is rejected with `Error::InvalidHeaderClaim`, as are failed matches.
+
+`cath::create` builds the claim from header names and the `catu` match
+helpers. It refuses a claim the verifier would reject, and what CTA-5007-B
+§4.6.13 forbids issuing: no headers, names that aren't RFC 9110 tokens or that
+repeat ignoring case, and invalid regexes or hashes.
+
+```rust
+use common_access_token::{cat_keys, cath, catu, TokenBuilder};
+
+let claim = cath::create([
+    ("User-Agent", catu::contains_match("Mozilla")),
+    ("My-Example-Header", catu::exact_match("CustomValue")),
+])
+.unwrap();
+let token_builder = TokenBuilder::new()
+    // ... other token configuration ...
+    .custom_cbor(cat_keys::CATH, claim);
+```
 
 ### CATNIP (Common Access Token Network IP)
 

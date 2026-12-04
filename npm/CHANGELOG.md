@@ -70,7 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   option: a fetch `Headers` object, `[name, value]` pairs or a record of
   names to values. A token with `cath` is rejected (`UnverifiedClaim`)
   without it unless `cath` is listed in `notRelevant`, and a mismatch or
-  malformed claim throws the new `InvalidHeaderClaim` code.
+  malformed claim throws the new `InvalidHeaderClaim` code. `Headers` values
+  are decoded as UTF-8. `signToken` refuses a `cath` in `spec.claims` that the
+  crate's `cath::create` would: no headers, invalid or repeated names, or
+  invalid match conditions.
 - `signToken` checks the claims in `spec.claims` the way verifiers check
   them, and throws a `CatError` rather than sign a token they'd reject:
   `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or

@@ -61,7 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   satisfies one. Field lines are combined with `", "`, `Cookie` lines with
   `"; "`. A malformed claim, including one listing a header twice, is
   rejected with the new `Error::InvalidHeaderClaim`, as is a mismatch.
-  Mismatch messages leave out header values. Under `verify_moqt`, `cath` isn't
+  Its messages quote neither header values nor the claim's values and
+  patterns, which can be credentials. Under `verify_moqt`, `cath` isn't
   exempt, unlike `catm`.
 
 #### Migrating from 0.6
@@ -90,9 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An issuer whose CATU regexes exceed these limits must simplify them.
   Ordinary path, host and extension patterns are far below them.
 - A verifier that may see tokens with `cath` passes the request's header
-  field lines (`request_header`, once per line), or lists `cath` in
-  `not_relevant` if it has no request headers (for example, MoQ over native
-  QUIC).
+  field lines (`request_header`, once per line; `request_headers` with none
+  for a request that has no headers). It lists `cath` in `not_relevant` only
+  where there's no HTTP request at all (for example, MoQ over native QUIC).
 
 ### Added
 
@@ -150,6 +151,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can, so it re-encodes as signed.
 - `VerificationOptions::request_header` and `request_headers`, the request
   headers for the `cath` check, and `Error::InvalidHeaderClaim`.
+- `cath::create`, a builder for the `cath` claim from header names and
+  `catu`-style match conditions. It refuses an empty claim, names that aren't
+  RFC 9110 tokens or that repeat ignoring case (CTA-5007-B §4.6.13 forbids
+  issuing those), and conditions the verifier rejects, including regexes and
+  hashes that aren't 32 bytes. `TokenBuilder::validate_claims`, and so the JS
+  `signToken`, checks a hand-built `cath` the same way.
 
 ### Fixed
 

@@ -589,7 +589,7 @@ impl Token {
                 UriComponent::Extension => parts.extension.to_string(),
             };
             let name = component.as_str();
-            verify_matches(&value, matches, &Matched::uri_component(name, &value))?;
+            verify_matches(&value, matches, None, &Matched::uri_component(name, &value))?;
         }
 
         Ok(())
@@ -597,67 +597,37 @@ impl Token {
 
     /// Verify the CATH claim (CTA-5007-B 4.6.13) against the request headers
     ///
-    /// The whole claim is parsed first, so a malformed claim is reported as
-    /// malformed even if a member also fails to match.
+    /// The whole claim is parsed, and its regexes compiled, first, so a
+    /// malformed claim is reported as malformed whatever the request holds.
     fn verify_cath_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::catu_claim::{parse_matches, MatchTarget};
         use crate::constants::cat_keys;
 
         let Some(claim) = self.claims.custom.get(&MapKey::from(cat_keys::CATH)) else {
             return Ok(());
         };
-        let invalid = |message: String| Err(Error::InvalidHeaderClaim(message));
-        let CborValue::Map(members) = claim else {
-            return invalid("CATH claim is not a map".to_string());
-        };
-        let mut parsed: Vec<(&str, String, Vec<UriMatch>)> = Vec::with_capacity(members.len());
-        for (key, conditions) in members {
-            // cath-value = { * text => match }
-            let MapKey::Text(name) = key else {
-                return invalid(format!(
-                    "CATH claim keys are header names (text), got {key}"
-                ));
-            };
-            // 4.6.13: a recipient MAY consider a token whose keys match
-            // case-insensitively invalid; which one applies would be
-            // ambiguous, so it is.
-            if parsed
-                .iter()
-                .any(|(seen, ..)| seen.eq_ignore_ascii_case(name))
-            {
-                return invalid(format!(
-                    "CATH claim lists header {name} more than once (names are case-insensitive)"
-                ));
-            }
-            let label = format!("header {name}");
-            let CborValue::Map(conditions) = conditions else {
-                return invalid(format!("Match conditions for {label} is not a map"));
-            };
-            let target = MatchTarget {
-                claim: "CATH",
-                name: &label,
-                invalid: Error::InvalidHeaderClaim,
-            };
-            let matches = parse_matches(conditions, &target)?;
-            parsed.push((name, label, matches));
-        }
-
+        let members = crate::cat_claims::cath::parse(claim)?;
         let headers = options.request_headers.as_deref().unwrap_or_default();
-        for (name, label, matches) in &parsed {
+        for member in &members {
+            let label = &member.label;
             // 4.6.13: a member never matches a missing header, nor one
             // that's present but empty.
-            match combined_header_value(headers, name) {
+            match combined_header_value(headers, member.name) {
                 None => {
-                    return invalid(format!(
+                    return Err(Error::InvalidHeaderClaim(format!(
                         "{label} is missing, so the CATH claim isn't satisfied"
-                    ))
+                    )))
                 }
                 Some(value) if value.is_empty() => {
-                    return invalid(format!(
+                    return Err(Error::InvalidHeaderClaim(format!(
                         "{label} is empty, which never satisfies the CATH claim"
-                    ))
+                    )))
                 }
-                Some(value) => verify_matches(&value, matches, &Matched::header(label))?,
+                Some(value) => verify_matches(
+                    &value,
+                    &member.matches,
+                    Some(&member.regexes),
+                    &Matched::header(label),
+                )?,
             }
         }
         Ok(())
@@ -1912,12 +1882,20 @@ impl VerificationOptions {
     /// with the same name are combined as RFC 9110 5.3 describes, joined with
     /// `", "` in the order given, except `Cookie`, whose lines are joined
     /// with `"; "` (RFC 9113 8.2.3, RFC 9114 4.2.1). Leading and trailing
-    /// spaces and tabs are trimmed from each value.
+    /// spaces and tabs are trimmed from each value. Empty lines aren't
+    /// dropped: lines `a`, `` and `b` combine to `a, , b`.
     ///
     /// A `cath` member fails for a header that's missing, or whose combined
-    /// value is empty. Leave out a value that isn't valid UTF-8 rather than
-    /// converting it lossily: it then counts as missing, so a member for it
-    /// fails closed.
+    /// value is empty. If any line of a header isn't valid UTF-8, leave out
+    /// every line with that name (compared ignoring case), rather than
+    /// converting it lossily or dropping only that line, which would match
+    /// against part of the value: the header then counts as missing, so a
+    /// member for it fails closed.
+    ///
+    /// A request that has no headers is still context: pass it with an empty
+    /// [`VerificationOptions::request_headers`]. Only where there's no HTTP
+    /// request at all (MoQ over native QUIC, say) does `cath` not apply, and
+    /// belong in [`VerificationOptions::not_relevant`].
     pub fn request_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.request_headers
             .get_or_insert_with(Vec::new)
@@ -2265,6 +2243,8 @@ impl TokenBuilder {
     ///   (`Error::InvalidMethodClaim`, as [`catm::create`] and the verifier);
     /// - `catr` isn't a renewal map [`catr::create`] accepts
     ///   (`Error::InvalidRenewalClaim`);
+    /// - `cath` isn't a claim [`cath::create`] would build
+    ///   (`Error::InvalidHeaderClaim`);
     /// - `catdpop` fails [`catdpop::parse`], the verifier's check
     ///   (`Error::InvalidClaimValue`);
     /// - `catnip` fails [`catnip::parse_strict`], the verifier's default
@@ -2307,6 +2287,7 @@ impl TokenBuilder {
     /// [`catm::create`]: crate::cat_claims::catm::create
     /// [`catreplay::create`]: crate::cat_claims::catreplay::create
     /// [`catr::create`]: crate::cat_claims::catr::create
+    /// [`cath::create`]: crate::cat_claims::cath::create
     /// [`catdpop::parse`]: crate::cat_claims::catdpop::parse
     /// [`catnip::parse_strict`]: crate::cat_claims::catnip::parse_strict
     /// [`catnip::create_allowing_precise`]: crate::cat_claims::catnip::create_allowing_precise
@@ -3031,15 +3012,18 @@ fn combined_header_value(headers: &[(String, String)], name: &str) -> Option<Str
 }
 
 /// What a CTA-5007-B 4.6.10 match is checked against, for error messages
-struct Matched<'a> {
+pub(crate) struct Matched<'a> {
     /// The claim, as messages name it: "CATU" or "CATH"
     claim: &'static str,
     /// What's matched: "path", or "header user-agent"
     name: &'a str,
     /// How a mismatch message describes the matched text: "URI component
-    /// path '/a/b'", or "header user-agent" without its value, which can
-    /// carry credentials
+    /// path '/a/b'", or "header user-agent" without its value
     subject: String,
+    /// Leave the claim's own values and patterns out of messages. A cath
+    /// member for `Authorization` or `Cookie` can hold a credential, and so
+    /// can the request's value, so neither side is quoted.
+    redact: bool,
     /// The error for a mismatch or an unsupported claim
     invalid: fn(String) -> Error,
 }
@@ -3050,16 +3034,27 @@ impl<'a> Matched<'a> {
             claim: "CATU",
             name,
             subject: format!("URI component {name} '{value}'"),
+            redact: false,
             invalid: Error::InvalidUriClaim,
         }
     }
 
-    fn header(name: &'a str) -> Self {
+    pub(crate) fn header(name: &'a str) -> Self {
         Self {
             claim: "CATH",
             name,
             subject: name.to_string(),
+            redact: true,
             invalid: Error::InvalidHeaderClaim,
+        }
+    }
+
+    /// ` 'text'`, or nothing when redacting
+    fn quote(&self, text: &str) -> String {
+        if self.redact {
+            String::new()
+        } else {
+            format!(" '{text}'")
         }
     }
 }
@@ -3069,44 +3064,69 @@ impl<'a> Matched<'a> {
 ///
 /// Per CTA-5007-B 4.6.10, every match must hold. The claim's shape (known
 /// match types, values of the right type) was checked when it was parsed.
-fn verify_matches(value: &str, matches: &[UriMatch], target: &Matched<'_>) -> Result<(), Error> {
+/// `compiled` holds the regexes [`prepare_matches`] compiled for `matches`,
+/// if it was run; otherwise each regex is checked and compiled here, in
+/// order with the other matches.
+fn verify_matches(
+    value: &str,
+    matches: &[UriMatch],
+    compiled: Option<&[Option<regex_lite::Regex>]>,
+    target: &Matched<'_>,
+) -> Result<(), Error> {
     use hmac_sha256::Hash as Sha256Hash;
     use rsa::sha2::{Digest, Sha512_256};
 
     let subject = &target.subject;
     let fail = |message: String| Err((target.invalid)(message));
-    for m in matches {
+    for (i, m) in matches.iter().enumerate() {
         match m {
             UriMatch::Exact(text) => {
                 if value != text.as_str() {
                     return fail(format!(
-                        "{subject} does not exactly match required value '{text}'"
+                        "{subject} does not exactly match required value{}",
+                        target.quote(text)
                     ));
                 }
             }
             UriMatch::Prefix(prefix) => {
                 if !value.starts_with(prefix.as_str()) {
                     return fail(format!(
-                        "{subject} does not start with required prefix '{prefix}'"
+                        "{subject} does not start with required prefix{}",
+                        target.quote(prefix)
                     ));
                 }
             }
             UriMatch::Suffix(suffix) => {
                 if !value.ends_with(suffix.as_str()) {
                     return fail(format!(
-                        "{subject} does not end with required suffix '{suffix}'"
+                        "{subject} does not end with required suffix{}",
+                        target.quote(suffix)
                     ));
                 }
             }
             UriMatch::Contains(contained) => {
                 if !value.contains(contained.as_str()) {
                     return fail(format!(
-                        "{subject} does not contain required text '{contained}'"
+                        "{subject} does not contain required text{}",
+                        target.quote(contained)
                     ));
                 }
             }
             UriMatch::Regex { pattern, groups } => {
-                verify_regex_match(value, pattern, groups, target)?;
+                let owned;
+                let regex = match compiled.and_then(|c| c.get(i)).and_then(Option::as_ref) {
+                    Some(regex) => regex,
+                    None => {
+                        owned = prepare_regex(pattern, groups, target)?;
+                        &owned
+                    }
+                };
+                if !regex.is_match(value) {
+                    return fail(format!(
+                        "{subject} does not match required regex pattern{}",
+                        target.quote(pattern)
+                    ));
+                }
             }
             UriMatch::Sha256(expected_hash) => {
                 let hash = Sha256Hash::hash(value.as_bytes());
@@ -3134,8 +3154,24 @@ fn verify_matches(value: &str, matches: &[UriMatch], target: &Matched<'_>) -> Re
     Ok(())
 }
 
-/// Check a regular-expression match (CTA-5007-B 4.6.10), for `catu` or
-/// `cath`.
+/// Check every regex in `matches` and compile it, before any is matched, so
+/// a malformed one is reported whatever the request holds. The result lines
+/// up with `matches`: `Some` for each regex.
+pub(crate) fn prepare_matches(
+    matches: &[UriMatch],
+    target: &Matched<'_>,
+) -> Result<Vec<Option<regex_lite::Regex>>, Error> {
+    matches
+        .iter()
+        .map(|m| match m {
+            UriMatch::Regex { pattern, groups } => prepare_regex(pattern, groups, target).map(Some),
+            _ => Ok(None),
+        })
+        .collect()
+}
+
+/// Check and compile a regular-expression match (CTA-5007-B 4.6.10), for
+/// `catu` or `cath`.
 ///
 /// The pattern is unanchored and case-sensitive. The entries after it name
 /// capture groups, in order. A null entry matches anything; a claim listing
@@ -3148,29 +3184,50 @@ fn verify_matches(value: &str, matches: &[UriMatch], target: &Matched<'_>) -> Re
 /// leftmost-first, and the two can disagree even when they match the same
 /// text (`(a|ab)(bc|c)` on `abc`). Comparing against the wrong capture could
 /// accept a request the issuer excluded, so the claim fails closed instead.
-fn verify_regex_match(
-    value: &str,
+fn prepare_regex(
     pattern: &str,
     groups: &[Option<String>],
     target: &Matched<'_>,
-) -> Result<(), Error> {
+) -> Result<regex_lite::Regex, Error> {
     let Matched {
         claim,
         name,
-        ref subject,
+        redact,
         invalid,
+        ..
     } = *target;
+    // A cath pattern can be built around a credential, so messages name the
+    // header instead of quoting it.
+    let which = if redact {
+        format!("for {name}")
+    } else {
+        format!("'{pattern}'")
+    };
     check_posix_ere(pattern).map_err(|reason| {
+        let place = if redact { "for" } else { "in" };
+        let which = if redact {
+            name.to_string()
+        } else {
+            format!("'{pattern}'")
+        };
         invalid(format!(
-            "Unsupported {claim} regex syntax in '{pattern}': {reason}"
+            "Unsupported {claim} regex syntax {place} {which}: {reason}"
         ))
     })?;
-    let regex = compile_catu_regex(pattern, claim, invalid)?;
+    let regex = compile_catu_regex(pattern, claim, invalid).map_err(|e| {
+        if redact {
+            invalid(format!(
+                "Invalid regex pattern for {name}, or over this crate's resource limits"
+            ))
+        } else {
+            e
+        }
+    })?;
     // captures_len counts the implicit group 0, the whole match.
     let group_count = regex.captures_len() - 1;
     if groups.len() > group_count {
         return Err(invalid(format!(
-            "Regex pattern '{pattern}' has {group_count} groups but the {claim} claim lists {} group values",
+            "Regex pattern {which} has {group_count} groups but the {claim} claim lists {} group values",
             groups.len()
         )));
     }
@@ -3181,12 +3238,7 @@ fn verify_regex_match(
             index + 1
         )));
     }
-    if !regex.is_match(value) {
-        return Err(invalid(format!(
-            "{subject} does not match required regex pattern '{pattern}'"
-        )));
-    }
-    Ok(())
+    Ok(regex)
 }
 
 /// The longest CATU regular expression, in bytes, that this crate compiles

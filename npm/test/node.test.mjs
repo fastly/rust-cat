@@ -1010,6 +1010,45 @@ test("cath is checked against the request headers", () => {
     (e) => e instanceof TypeError && /notRelevant lists cath, but its headers was given/.test(e.message),
   );
 
+  // An object with Symbol.iterator is read as pairs, not as a record.
+  const iterable = {
+    *[Symbol.iterator]() {
+      yield ["User-Agent", "Mozilla/5.0"];
+      yield ["My-Example-Header", "CustomValue"];
+    },
+  };
+  verify(iterable);
+
+  // A fetch Headers object holds byte strings: values are decoded as UTF-8,
+  // and a header that isn't UTF-8 is left out, so its member fails.
+  const accented = signToken(
+    { alg: "HS256", claims: { [ClaimKey.Cath]: { "X-Name": { [MatchType.Exact]: "José" } } } },
+    HMAC_KEY,
+  );
+  const utf8 = (s) => String.fromCharCode(...new TextEncoder().encode(s));
+  verifyToken(accented, "HS256", HMAC_KEY, { headers: new Headers([["X-Name", utf8("José")]]) });
+  // As a plain pair, the string is taken as it is.
+  verifyToken(accented, "HS256", HMAC_KEY, { headers: [["X-Name", "José"]] });
+  assert.throws(
+    () => verifyToken(accented, "HS256", HMAC_KEY, { headers: new Headers([["X-Name", "\u00ff"]]) }),
+    (e) => e.code === "InvalidHeaderClaim" && /header X-Name is missing/.test(e.message),
+  );
+  // Messages quote neither the request's value nor the claim's.
+  assert.throws(
+    () => verifyToken(accented, "HS256", HMAC_KEY, { headers: [["X-Name", "secret-value"]] }),
+    (e) => e.code === "InvalidHeaderClaim" && !/secret-value|José/.test(e.message),
+  );
+
+  // signToken refuses a cath it shouldn't issue.
+  for (const cath of [
+    {},
+    { "User Agent": { [MatchType.Exact]: "x" } },
+    new Map([["X-A", { [MatchType.Exact]: "x" }], ["x-a", { [MatchType.Exact]: "y" }]]),
+    { "X-A": { [MatchType.Regex]: ["^\\d+$"] } },
+  ]) {
+    throwsCat(() => signToken({ alg: "HS256", claims: { [ClaimKey.Cath]: cath } }, HMAC_KEY), "InvalidHeaderClaim");
+  }
+
   // Malformed headers are TypeErrors.
   for (const [headers, message] of [
     ["User-Agent: x", /must be a Headers object/],

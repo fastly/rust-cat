@@ -107,8 +107,13 @@ conformant. `catreplay` is checked when you pass `tokenSeenBefore`.
 `cath` (CTA-5007-B §4.6.13) maps header names to the match conditions `catu`
 uses, and every member must hold (`InvalidHeaderClaim` if not). Names compare
 case-insensitively. Repeated field lines are combined in order, joined with
-`", "`, and `Cookie` lines with `"; "`. A missing or empty header never
-satisfies a member. Error messages name the header but not its value. Under
+`", "`, and `Cookie` lines with `"; "`. A fetch `Headers` object has already
+joined repeated lines with `", "`, `Cookie` included, so a split cookie
+arrives as `a=1, b=2`; pass `[name, value]` pairs when you have the lines
+separately. `Headers` values are decoded as UTF-8, and a header that isn't
+valid UTF-8 is left out, so a member for it fails. A missing or empty header
+never satisfies a member. Error messages name the header but quote neither
+its value nor the claim's. Under
 `moqt`, `cath` still applies: pass the headers of the request that opened the
 WebTransport session, or list `cath` in `notRelevant` over native QUIC.
 
