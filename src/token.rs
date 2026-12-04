@@ -1682,7 +1682,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATU,
                 label: cat_keys::CATU,
-                name: "catu",
+                name: const { claim_name(cat_keys::CATU) },
                 restricts: "the request URI",
                 context: "uri",
                 checked: self.verify_catu || self.uri.is_some(),
@@ -1691,7 +1691,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATM,
                 label: cat_keys::CATM,
-                name: "catm",
+                name: const { claim_name(cat_keys::CATM) },
                 restricts: "the HTTP method",
                 context: "http_method",
                 checked: self.verify_catm || self.http_method.is_some(),
@@ -1702,7 +1702,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATNIP,
                 label: cat_keys::CATNIP,
-                name: "catnip",
+                name: const { claim_name(cat_keys::CATNIP) },
                 restricts: "the client's network",
                 context: "client_ip or client_asn",
                 checked: self.verify_catnip
@@ -1713,7 +1713,7 @@ impl VerificationOptions {
             RestrictiveClaim {
                 key: cat_keys::CATNETPRINT,
                 label: self.catnetprint_label,
-                name: "catnetprint",
+                name: const { claim_name(cat_keys::CATNETPRINT) },
                 restricts: "the client's network fingerprint",
                 context: "fingerprint_type and fingerprint_value",
                 checked: self.verify_catnetprint
@@ -2108,6 +2108,17 @@ impl VerificationOptions {
         self.moqt_dpop_verified = verified;
         self.dpop_verified = false;
         self
+    }
+}
+
+/// The name of a [`cat_keys`] constant. Called in const blocks, so a key
+/// without a name fails the build rather than panicking.
+///
+/// [`cat_keys`]: crate::cat_keys
+const fn claim_name(key: i32) -> &'static str {
+    match crate::cat_keys::name(key) {
+        Some(name) => name,
+        None => panic!("a cat_keys constant has no name"),
     }
 }
 

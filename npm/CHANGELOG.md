@@ -57,3 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.7.0, including the `js` feature.
+- Name lookups: `claimName(label)` and `claimLabel(name)` for every
+  `ClaimKey` (`claimName(ClaimKey.MoqtReval)` is `"moqt-reval"`),
+  `headerParamName` / `headerParamLabel` for the COSE header parameters
+  (`alg`, `crit`, `kid`), and `replayValueName` / `replayValueFromName` for
+  `catreplay` values (`permitted`, `prohibited`, `reuse_detection`). Each
+  returns `undefined` for a code or name it doesn't know; names are matched
+  exactly, case-sensitively.

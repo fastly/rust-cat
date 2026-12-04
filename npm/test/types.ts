@@ -6,8 +6,15 @@ import {
   FingerprintType,
   MatchType,
   MoqtAction,
+  ReplayValue,
   UriComponent,
+  claimLabel,
+  claimName,
   decodeToken,
+  headerParamLabel,
+  headerParamName,
+  replayValueFromName,
+  replayValueName,
   signToken,
   verifyToken,
   type Algorithm,
@@ -138,3 +145,22 @@ if (settings) {
 }
 const network: CatError["code"] = "InvalidNetworkClaim";
 const geohash: number = ClaimKey.Geohash;
+
+// Name lookups return undefined for unknown codes and names.
+const catuName: string | undefined = claimName(ClaimKey.Catu);
+const catuLabel: ClaimKey | undefined = claimLabel("catu");
+const anyLabel: number | undefined = claimLabel("catu");
+// @ts-expect-error the name may be undefined
+const definiteName: string = claimName(1);
+// @ts-expect-error the label may be undefined
+const definiteLabel: number = claimLabel("iss");
+// @ts-expect-error a label is a number
+claimName("iss");
+// @ts-expect-error a name is a string
+claimLabel(1);
+const kidName: string | undefined = headerParamName(4);
+const kidLabel: number | undefined = headerParamLabel("kid");
+const replayName: string | undefined = replayValueName(ReplayValue.ReuseDetection);
+const replayValue: ReplayValue | undefined = replayValueFromName("reuse_detection");
+// @ts-expect-error the value may be undefined
+const definiteReplay: ReplayValue = replayValueFromName("prohibited");

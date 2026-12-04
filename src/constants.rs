@@ -2,6 +2,10 @@
 //!
 //! This module provides centralized constants used throughout the Common Access Token library.
 //! It includes constants for CAT-specific claim keys, URI components, match types, and more.
+//!
+//! The claim-key, COSE header label and catreplay modules also map their
+//! codes to names and back (`cat_keys::name(312)` is `Some("catu")`), and
+//! [`claim_name`] and [`claim_label`] do so for every claim key.
 
 /// CAT-specific claim keys
 pub mod cat_keys {
@@ -51,6 +55,54 @@ pub mod cat_keys {
     ///
     /// [`moqt_keys`]: crate::moqt_keys
     pub const CATNETPRINT: i32 = -66000;
+
+    /// Each claim's name, as CTA-5007-B (and CTA-5009 for `geohash`) spells it
+    pub(crate) const NAMES: &[(i32, &str)] = &[
+        (GEOHASH, "geohash"),
+        (CATREPLAY, "catreplay"),
+        (CATPOR, "catpor"),
+        (CATV, "catv"),
+        (CATNIP, "catnip"),
+        (CATU, "catu"),
+        (CATM, "catm"),
+        (CATALPN, "catalpn"),
+        (CATH, "cath"),
+        (CATGEOISO3166, "catgeoiso3166"),
+        (CATGEOCOORD, "catgeocoord"),
+        (CATGEOALT, "catgeoalt"),
+        (CATTPK, "cattpk"),
+        (CATIFDATA, "catifdata"),
+        (CATDPOP, "catdpop"),
+        (CATIF, "catif"),
+        (CATR, "catr"),
+        (CATNETPRINT, "catnetprint"),
+    ];
+
+    /// The name of a CAT claim key (`312` is `"catu"`), or `None` for a key
+    /// not in this module
+    ///
+    /// Names describe the default keys. `catnetprint`'s key is provisional,
+    /// and a verifier can read the claim under another one
+    /// ([`VerificationOptions::catnetprint_label`](crate::VerificationOptions::catnetprint_label)),
+    /// which this doesn't know about.
+    ///
+    /// ```
+    /// use common_access_token::cat_keys;
+    /// assert_eq!(cat_keys::name(cat_keys::CATU), Some("catu"));
+    /// assert_eq!(cat_keys::name(cat_keys::CATNETPRINT), Some("catnetprint"));
+    /// assert_eq!(cat_keys::name(1), None);
+    /// ```
+    pub const fn name(key: i32) -> Option<&'static str> {
+        super::name_of(NAMES, key)
+    }
+
+    /// The default key of a CAT claim by its name (`"catu"` is `312`)
+    ///
+    /// The match is exact and case-sensitive: `"CATU"` is `None`. For
+    /// `"catnetprint"` this is the provisional [`CATNETPRINT`].
+    pub fn from_name(name: &str) -> Option<i32> {
+        super::code_of(NAMES, name)
+    }
 }
 
 /// URI component identifiers for CATU claim
@@ -105,6 +157,33 @@ pub mod moqt_keys {
     pub const MOQT: i32 = -65537;
     /// MoQ Transport revalidation interval (moqt-reval) claim key
     pub const MOQT_REVAL: i32 = -65538;
+
+    /// Each claim's name, as draft-ietf-moq-c4m-02 spells it
+    pub(crate) const NAMES: &[(i32, &str)] = &[(MOQT, "moqt"), (MOQT_REVAL, "moqt-reval")];
+
+    /// The name of a MoQ claim key (`-65537` is `"moqt"`), or `None` for a key
+    /// not in this module
+    ///
+    /// Names describe the provisional default keys. A verifier can read the
+    /// claims under others with [`MoqtClaimLabels`](crate::MoqtClaimLabels),
+    /// which this doesn't know about.
+    ///
+    /// ```
+    /// use common_access_token::moqt_keys;
+    /// assert_eq!(moqt_keys::name(moqt_keys::MOQT_REVAL), Some("moqt-reval"));
+    /// ```
+    pub const fn name(key: i32) -> Option<&'static str> {
+        super::name_of(NAMES, key)
+    }
+
+    /// The provisional default key of a MoQ claim by its name (`"moqt"` is
+    /// `-65537`)
+    ///
+    /// The match is exact and case-sensitive: `"moqt_reval"` and `"MOQT"` are
+    /// `None`.
+    pub fn from_name(name: &str) -> Option<i32> {
+        super::code_of(NAMES, name)
+    }
 }
 
 /// Keys of the moqt claim map (draft-ietf-moq-c4m-02, Section 2.1)
@@ -189,6 +268,36 @@ pub mod replay_values {
     pub const PROHIBITED: i32 = 1;
     /// Reuse-detection
     pub const REUSE_DETECTION: i32 = 2;
+
+    /// Each value's name
+    pub(crate) const NAMES: &[(i32, &str)] = &[
+        (PERMITTED, "permitted"),
+        (PROHIBITED, "prohibited"),
+        (REUSE_DETECTION, "reuse_detection"),
+    ];
+
+    /// The name of a catreplay value (`1` is `"prohibited"`), or `None` for a
+    /// value not in this module
+    ///
+    /// CTA-5007-B describes the values but gives them no keywords; these
+    /// names match the [`catreplay`](crate::catreplay) builders
+    /// (`catreplay::reuse_detection()` for 2).
+    ///
+    /// ```
+    /// use common_access_token::replay_values;
+    /// assert_eq!(replay_values::name(replay_values::REUSE_DETECTION), Some("reuse_detection"));
+    /// ```
+    pub const fn name(value: i32) -> Option<&'static str> {
+        super::name_of(NAMES, value)
+    }
+
+    /// A catreplay value by its name (`"prohibited"` is `1`)
+    ///
+    /// The match is exact and case-sensitive: `"reuse-detection"` and
+    /// `"Prohibited"` are `None`.
+    pub fn from_name(name: &str) -> Option<i32> {
+        super::code_of(NAMES, name)
+    }
 }
 
 /// Parameter labels for the CATNETPRINT claim
@@ -280,6 +389,37 @@ pub mod cwt_keys {
     pub const CTI: i32 = 7;
     /// Confirmation (proof-of-possession key) claim key (RFC 8747)
     pub const CNF: i32 = 8;
+
+    /// Each claim's name, from the IANA CWT Claims registry
+    pub(crate) const NAMES: &[(i32, &str)] = &[
+        (ISS, "iss"),
+        (SUB, "sub"),
+        (AUD, "aud"),
+        (EXP, "exp"),
+        (NBF, "nbf"),
+        (IAT, "iat"),
+        (CTI, "cti"),
+        (CNF, "cnf"),
+    ];
+
+    /// The registered name of a CWT claim key (`1` is `"iss"`), or `None` for
+    /// a key not in this module
+    ///
+    /// ```
+    /// use common_access_token::cwt_keys;
+    /// assert_eq!(cwt_keys::name(cwt_keys::EXP), Some("exp"));
+    /// assert_eq!(cwt_keys::name(100), None);
+    /// ```
+    pub const fn name(key: i32) -> Option<&'static str> {
+        super::name_of(NAMES, key)
+    }
+
+    /// The key of a CWT claim by its registered name (`"iss"` is `1`)
+    ///
+    /// The match is exact and case-sensitive: `"ISS"` is `None`.
+    pub fn from_name(name: &str) -> Option<i32> {
+        super::code_of(NAMES, name)
+    }
 }
 
 /// Members of the `cnf` claim: the CWT Confirmation Methods registry
@@ -305,6 +445,28 @@ pub mod cose_labels {
     pub const CRIT: i32 = 2;
     /// Key identifier (used in protected or unprotected header)
     pub const KID: i32 = 4;
+
+    /// Each parameter's name, from the IANA COSE Header Parameters registry
+    pub(crate) const NAMES: &[(i32, &str)] = &[(ALG, "alg"), (CRIT, "crit"), (KID, "kid")];
+
+    /// The registered name of a COSE header parameter label (`4` is `"kid"`),
+    /// or `None` for a label not in this module
+    ///
+    /// ```
+    /// use common_access_token::cose_labels;
+    /// assert_eq!(cose_labels::name(cose_labels::ALG), Some("alg"));
+    /// ```
+    pub const fn name(label: i32) -> Option<&'static str> {
+        super::name_of(NAMES, label)
+    }
+
+    /// The label of a COSE header parameter by its registered name (`"kid"`
+    /// is `4`)
+    ///
+    /// The match is exact and case-sensitive: `"KID"` is `None`.
+    pub fn from_name(name: &str) -> Option<i32> {
+        super::code_of(NAMES, name)
+    }
 }
 
 /// COSE algorithm identifiers
@@ -315,4 +477,68 @@ pub mod cose_algs {
     pub const ES256: i32 = -7;
     /// RSASSA-PSS using SHA-256 and MGF1 with SHA-256 (COSE algorithm identifier: -37)
     pub const PS256: i32 = -37;
+}
+
+/// The name of a claim key this library defines (`1` is `"iss"`, `312` is
+/// `"catu"`, `-65538` is `"moqt-reval"`), or `None` for any other key
+///
+/// Covers [`cwt_keys`], [`cat_keys`] and [`moqt_keys`], whose keys and names
+/// don't overlap. Names describe the default keys: `catnetprint`, `moqt` and
+/// `moqt-reval` have provisional keys that a verifier can override
+/// ([`VerificationOptions::catnetprint_label`](crate::VerificationOptions::catnetprint_label),
+/// [`MoqtClaimLabels`](crate::MoqtClaimLabels)), and this doesn't know about
+/// an override.
+///
+/// ```
+/// use common_access_token::{cat_keys, claim_name};
+/// assert_eq!(claim_name(cat_keys::CATREPLAY), Some("catreplay"));
+/// assert_eq!(claim_name(4), Some("exp"));
+/// assert_eq!(claim_name(-65537), Some("moqt"));
+/// assert_eq!(claim_name(100), None);
+/// ```
+pub const fn claim_name(key: i32) -> Option<&'static str> {
+    match cwt_keys::name(key) {
+        Some(name) => Some(name),
+        None => match cat_keys::name(key) {
+            Some(name) => Some(name),
+            None => moqt_keys::name(key),
+        },
+    }
+}
+
+/// The default key of a claim by its name (`"iss"` is `1`, `"catu"` is
+/// `312`), the inverse of [`claim_name`]
+///
+/// The match is exact and case-sensitive. For `catnetprint`, `moqt` and
+/// `moqt-reval` this is the provisional default key.
+///
+/// ```
+/// use common_access_token::{cat_keys, claim_label};
+/// assert_eq!(claim_label("catnetprint"), Some(cat_keys::CATNETPRINT));
+/// assert_eq!(claim_label("Catu"), None);
+/// ```
+pub fn claim_label(name: &str) -> Option<i32> {
+    cwt_keys::from_name(name)
+        .or_else(|| cat_keys::from_name(name))
+        .or_else(|| moqt_keys::from_name(name))
+}
+
+/// The name paired with `code` in a module's table
+const fn name_of(table: &[(i32, &'static str)], code: i32) -> Option<&'static str> {
+    let mut i = 0;
+    while i < table.len() {
+        if table[i].0 == code {
+            return Some(table[i].1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The code paired with `name` in a module's table
+fn code_of(table: &[(i32, &str)], name: &str) -> Option<i32> {
+    table
+        .iter()
+        .find(|&&(_, entry)| entry == name)
+        .map(|&(code, _)| code)
 }

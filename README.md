@@ -661,6 +661,14 @@ The `cat_keys` module provides constants for all CAT-specific claim keys:
 - `CATNETPRINT` - Common Access Token Network Fingerprint (catnetprint) claim
   key; provisional, see below
 
+`cat_keys::name` and `cat_keys::from_name` map these keys to their names and
+back (`cat_keys::name(cat_keys::CATU)` is `Some("catu")`). `cwt_keys`,
+`moqt_keys`, `cose_labels` and `replay_values` have the same pair, and
+`claim_name` / `claim_label` cover every claim key in `cwt_keys`, `cat_keys`
+and `moqt_keys`. Names are matched exactly (case-sensitive), and the names of
+provisional keys (`catnetprint`, `moqt`, `moqt-reval`) describe their default
+keys.
+
 ### CATNETPRINT (Common Access Token Network Fingerprint)
 
 `catnetprint` restricts a token to a client with a given network fingerprint:

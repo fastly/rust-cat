@@ -1,8 +1,11 @@
-//! Claim labels and claim-value codes, exported to JavaScript as enums.
+//! Claim labels and claim-value codes, exported to JavaScript as enums, and
+//! lookups between those codes and their names.
 //!
 //! wasm-bindgen needs literal discriminants, so the values are repeated here;
-//! the test at the bottom checks each one against the core crate.
+//! the test at the bottom checks each one against the core crate. The names
+//! come from the core crate.
 
+use common_access_token as cat;
 use wasm_bindgen::prelude::*;
 
 /// Claim labels: the CWT registered claims, the CAT claims and the MoQ claims.
@@ -149,14 +152,100 @@ pub enum FingerprintType {
     JA4D6 = 12,
 }
 
+/// The name of a claim label: `"iss"` for `ClaimKey.Iss` (1), `"catu"` for
+/// `ClaimKey.Catu` (312), `"moqt-reval"` for `ClaimKey.MoqtReval`. Covers every
+/// `ClaimKey`; `undefined` for any other label.
+///
+/// Names describe the default labels. `catnetprint`, `moqt` and `moqt-reval`
+/// are provisional, and a label passed as `catnetprintLabel` or `moqtLabels`
+/// isn't known here.
+#[wasm_bindgen(js_name = claimName)]
+pub fn claim_name(label: f64) -> Option<String> {
+    cat::claim_name(code(label)?).map(String::from)
+}
+
+/// The default label of a claim by its name: `ClaimKey.Catu` (312) for
+/// `"catu"`, the inverse of `claimName`. Exact and case-sensitive; `undefined`
+/// for any other string.
+#[wasm_bindgen(js_name = claimLabel, unchecked_return_type = "ClaimKey | undefined")]
+pub fn claim_label(name: &str) -> Option<i32> {
+    cat::claim_label(name)
+}
+
+/// The name of a COSE header parameter label: `"alg"` (1), `"crit"` (2) or
+/// `"kid"` (4); `undefined` for any other label.
+#[wasm_bindgen(js_name = headerParamName)]
+pub fn header_param_name(label: f64) -> Option<String> {
+    cat::cose_labels::name(code(label)?).map(String::from)
+}
+
+/// The label of a COSE header parameter by its name (`"kid"` is 4), the
+/// inverse of `headerParamName`. Exact and case-sensitive.
+#[wasm_bindgen(js_name = headerParamLabel)]
+pub fn header_param_label(name: &str) -> Option<i32> {
+    cat::cose_labels::from_name(name)
+}
+
+/// The name of a `catreplay` value: `"permitted"` (`ReplayValue.Permitted`),
+/// `"prohibited"` or `"reuse_detection"`; `undefined` for any other value.
+#[wasm_bindgen(js_name = replayValueName)]
+pub fn replay_value_name(value: f64) -> Option<String> {
+    cat::replay_values::name(code(value)?).map(String::from)
+}
+
+/// The `catreplay` value with this name (`"prohibited"` is
+/// `ReplayValue.Prohibited`), the inverse of `replayValueName`. Exact and
+/// case-sensitive: `"reuse-detection"` is `undefined`.
+#[wasm_bindgen(js_name = replayValueFromName, unchecked_return_type = "ReplayValue | undefined")]
+pub fn replay_value_from_name(name: &str) -> Option<i32> {
+    cat::replay_values::from_name(name)
+}
+
+/// A label or value argument as an `i32`. A non-integer or a number out of
+/// range has no name, rather than being truncated onto one (as an `i32`
+/// parameter would: `ToInt32(2 ** 32 + 312)` is 312).
+fn code(n: f64) -> Option<i32> {
+    (n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX)).then_some(n as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common_access_token as cat;
     use common_access_token::{
         cat_keys, cwt_keys, match_types, moqt_actions, moqt_keys, netprint_params, renewal_params,
         renewal_types, replay_values, uri_components,
     };
+
+    const ALL_CLAIM_KEYS: [ClaimKey; 28] = [
+        ClaimKey::Iss,
+        ClaimKey::Sub,
+        ClaimKey::Aud,
+        ClaimKey::Exp,
+        ClaimKey::Nbf,
+        ClaimKey::Iat,
+        ClaimKey::Cti,
+        ClaimKey::Cnf,
+        ClaimKey::Geohash,
+        ClaimKey::Catreplay,
+        ClaimKey::Catpor,
+        ClaimKey::Catv,
+        ClaimKey::Catnip,
+        ClaimKey::Catu,
+        ClaimKey::Catm,
+        ClaimKey::Catalpn,
+        ClaimKey::Cath,
+        ClaimKey::Catgeoiso3166,
+        ClaimKey::Catgeocoord,
+        ClaimKey::Catgeoalt,
+        ClaimKey::Cattpk,
+        ClaimKey::Catifdata,
+        ClaimKey::Catdpop,
+        ClaimKey::Catif,
+        ClaimKey::Catr,
+        ClaimKey::Catnetprint,
+        ClaimKey::Moqt,
+        ClaimKey::MoqtReval,
+    ];
 
     #[test]
     fn claim_keys_match_core() {
@@ -193,6 +282,67 @@ mod tests {
         for (js, core) in pairs {
             assert_eq!(js as i32, core, "{js:?}");
         }
+    }
+
+    /// `claimName` and `claimLabel` agree with the core crate for every
+    /// `ClaimKey`, and the core crate names every one.
+    #[test]
+    fn claim_names_match_core() {
+        for key in ALL_CLAIM_KEYS {
+            let label = key as i32;
+            let name = cat::claim_name(label).unwrap_or_else(|| panic!("{key:?} has no name"));
+            assert_eq!(
+                claim_name(f64::from(label)).as_deref(),
+                Some(name),
+                "{key:?}"
+            );
+            assert_eq!(claim_label(name), Some(label), "{key:?}");
+        }
+        // The core crate names no other label (they're all in this range), so
+        // ClaimKey has a variant for every claim it names.
+        let listed: Vec<i32> = ALL_CLAIM_KEYS.iter().map(|&key| key as i32).collect();
+        for label in -70_000..=1_000 {
+            if !listed.contains(&label) {
+                assert_eq!(claim_name(f64::from(label)), None, "{label}");
+            }
+        }
+        assert_eq!(claim_name(312.5), None);
+        assert_eq!(claim_name(4_294_967_296.0 + 312.0), None);
+        assert_eq!(claim_name(f64::NAN), None);
+        assert_eq!(claim_name(f64::INFINITY), None);
+        assert_eq!(claim_label("Catu"), None);
+        assert_eq!(claim_label(""), None);
+    }
+
+    #[test]
+    fn header_param_names_match_core() {
+        for label in [
+            common_access_token::cose_labels::ALG,
+            common_access_token::cose_labels::CRIT,
+            common_access_token::cose_labels::KID,
+        ] {
+            let name = cat::cose_labels::name(label).unwrap();
+            assert_eq!(header_param_name(f64::from(label)).as_deref(), Some(name));
+            assert_eq!(header_param_label(name), Some(label));
+        }
+        assert_eq!(header_param_name(3.0), None);
+        assert_eq!(header_param_label("KID"), None);
+    }
+
+    #[test]
+    fn replay_value_names_match_core() {
+        for value in [
+            ReplayValue::Permitted,
+            ReplayValue::Prohibited,
+            ReplayValue::ReuseDetection,
+        ] {
+            let code = value as i32;
+            let name = cat::replay_values::name(code).unwrap_or_else(|| panic!("{value:?}"));
+            assert_eq!(replay_value_name(f64::from(code)).as_deref(), Some(name));
+            assert_eq!(replay_value_from_name(name), Some(code));
+        }
+        assert_eq!(replay_value_name(3.0), None);
+        assert_eq!(replay_value_from_name("reuse-detection"), None);
     }
 
     #[test]
