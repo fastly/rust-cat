@@ -313,6 +313,9 @@ claim only if what it asserts is "true or not relevant to the recipient".
 | `catnip` | `client_ip` and/or `client_asn` |
 | `catnetprint` | `fingerprint_type` and `fingerprint_value` |
 
+If the token travels in the request URI, remove it from the URI before passing
+`uri` (CTA-5007-B §4.6.10).
+
 Passing the context runs the check; the `verify_catu`-style flags are no longer
 needed (they still work, and still require their context). Pass every piece of
 request context you have. A claim that genuinely can't apply to this recipient
@@ -421,6 +424,20 @@ is verified by the caller, so `token.dpop_settings()` returns the settings for
 it to apply: the proof's time `window`, which it must use when present, and
 the `jti` mode (a missing or unrecognised `jti` means the proof's `jti` is
 ignored).
+
+#### Non-conformant opt-outs
+
+By default, verification follows CTA-5007-B. Each of these relaxes one rule,
+isn't conformant, and is for a deployment that has agreed the exception with
+its issuers:
+
+| Option | Use when |
+|---|---|
+| `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
+| `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
+| `not_relevant([...])` | a restrictive claim genuinely can't apply to the recipient ([Restrictive claims](#restrictive-claims)) |
+| `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
+| `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 
 ### Multiple Token Formats Support
 
@@ -767,7 +784,8 @@ See the `examples` directory for complete usage examples:
 - `basic_usage.rs`: Demonstrates basic token creation and verification
 - `cat_specific_claims.rs`: Demonstrates how to use CAT-specific claims (CATU, CATM, CATR, CATREPLAY)
 - `cat_validation.rs`: Shows how to validate CAT-specific claims
-- `extended_cat_claims.rs`: Comprehensive examples of all CAT claims including CATPOR, CATNIP, CATALPN, CATH, CATGEO*, CATTPK, CATDPOP, CATIF
+- `extended_cat_claims.rs`: CATNIP, CATGEOISO3166 and CATV, and the claims that have no builder (built by hand with `custom_cbor`)
+- `asymmetric_signing.rs` and `sample_es256_ps256_tokens.rs`: ES256 and PS256 signing and verification
 - `moqt.rs`: Media over QUIC tokens validated by an edge relay, an ingest relay, and a publisher
 
 ## Benchmarks
