@@ -163,6 +163,49 @@ impl MoqtAction {
         })
     }
 
+    /// Look up an action by its name in draft-ietf-moq-c4m-02 Table 1, as
+    /// [`Display`](std::fmt::Display) writes it
+    ///
+    /// The match is exact and case-sensitive: `"SUBSCRIBE_NAMESPACE"` is
+    /// [`MoqtAction::SubscribeNamespace`], and `"subscribe_namespace"` is
+    /// `None`.
+    ///
+    /// ```
+    /// use common_access_token::MoqtAction;
+    /// assert_eq!(MoqtAction::from_name("FETCH"), Some(MoqtAction::Fetch));
+    /// assert_eq!(MoqtAction::Fetch.to_string(), "FETCH");
+    /// assert_eq!(MoqtAction::from_name("CLIENT_SETUP"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "SETUP" => MoqtAction::Setup,
+            "PUBLISH_NAMESPACE" => MoqtAction::PublishNamespace,
+            "SUBSCRIBE_NAMESPACE" => MoqtAction::SubscribeNamespace,
+            "SUBSCRIBE" => MoqtAction::Subscribe,
+            "REQUEST_UPDATE" => MoqtAction::RequestUpdate,
+            "PUBLISH" => MoqtAction::Publish,
+            "FETCH" => MoqtAction::Fetch,
+            "TRACK_STATUS" => MoqtAction::TrackStatus,
+            "SUBSCRIBE_TRACKS" => MoqtAction::SubscribeTracks,
+            _ => return None,
+        })
+    }
+
+    /// The draft's message name, which `Display` writes
+    fn name(self) -> &'static str {
+        match self {
+            MoqtAction::Setup => "SETUP",
+            MoqtAction::PublishNamespace => "PUBLISH_NAMESPACE",
+            MoqtAction::SubscribeNamespace => "SUBSCRIBE_NAMESPACE",
+            MoqtAction::Subscribe => "SUBSCRIBE",
+            MoqtAction::RequestUpdate => "REQUEST_UPDATE",
+            MoqtAction::Publish => "PUBLISH",
+            MoqtAction::Fetch => "FETCH",
+            MoqtAction::TrackStatus => "TRACK_STATUS",
+            MoqtAction::SubscribeTracks => "SUBSCRIBE_TRACKS",
+        }
+    }
+
     /// Which parts of a scope's matches apply to this action
     ///
     /// The target comes from the action alone, not from the request. A
@@ -624,19 +667,10 @@ impl MoqtRequest {
     }
 }
 
+/// Formats as the draft's message name, such as `SUBSCRIBE_NAMESPACE`
 impl std::fmt::Display for MoqtAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            MoqtAction::Setup => "SETUP",
-            MoqtAction::PublishNamespace => "PUBLISH_NAMESPACE",
-            MoqtAction::SubscribeNamespace => "SUBSCRIBE_NAMESPACE",
-            MoqtAction::Subscribe => "SUBSCRIBE",
-            MoqtAction::RequestUpdate => "REQUEST_UPDATE",
-            MoqtAction::Publish => "PUBLISH",
-            MoqtAction::Fetch => "FETCH",
-            MoqtAction::TrackStatus => "TRACK_STATUS",
-            MoqtAction::SubscribeTracks => "SUBSCRIBE_TRACKS",
-        })
+        f.write_str(self.name())
     }
 }
 

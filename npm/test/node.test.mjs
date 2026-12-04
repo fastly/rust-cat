@@ -12,9 +12,15 @@ import {
   UriComponent,
   base64UrlDecode,
   base64UrlEncode,
+  claimLabel,
+  claimName,
   currentTimestamp,
   decodeToken,
+  headerParamLabel,
+  headerParamName,
   pemToDer,
+  replayValueFromName,
+  replayValueName,
   signToken,
   verifyToken,
 } from "@fastly/common-access-token";
@@ -749,4 +755,60 @@ test("options that would silently disable a check are rejected", () => {
     TypeError,
   );
   throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireExp: true }), "MissingClaim");
+});
+
+// wasm-bindgen enums map names to values and values back to names.
+const enumValues = (e) => Object.values(e).filter((v) => typeof v === "number");
+
+test("claimName and claimLabel cover every ClaimKey", () => {
+  const names = new Set();
+  for (const label of enumValues(ClaimKey)) {
+    const name = claimName(label);
+    assert.equal(typeof name, "string", `ClaimKey ${label}`);
+    assert.equal(claimLabel(name), label, name);
+    names.add(name);
+  }
+  assert.equal(names.size, enumValues(ClaimKey).length, "names are distinct");
+  assert.equal(claimName(ClaimKey.Iss), "iss");
+  assert.equal(claimName(ClaimKey.Catgeoiso3166), "catgeoiso3166");
+  assert.equal(claimName(ClaimKey.Catnetprint), "catnetprint");
+  assert.equal(claimName(ClaimKey.Moqt), "moqt");
+  assert.equal(claimName(ClaimKey.MoqtReval), "moqt-reval");
+  assert.equal(claimLabel("geohash"), ClaimKey.Geohash);
+  for (const label of [0, 100, 324, -65539, 312.5, 2 ** 32 + 312, NaN, Infinity]) {
+    assert.equal(claimName(label), undefined, String(label));
+  }
+  for (const name of ["", "Catu", "CATU", "MoqtReval", "moqt_reval", " iss", "alg"]) {
+    assert.equal(claimLabel(name), undefined, name);
+  }
+});
+
+test("claim names label a decoded payload", () => {
+  const token = signToken(
+    { alg: "HS256", iss: "issuer", exp: 2_000_000_000, moqtReval: 60, claims: { [ClaimKey.Catv]: 1, 900: "x" } },
+    HMAC_KEY,
+  );
+  const named = new Set([...decodeToken(token).payload().keys()].map((label) => claimName(label) ?? label));
+  assert.deepEqual(named, new Set(["iss", "exp", "catv", "moqt-reval", 900]));
+});
+
+test("header parameter and catreplay value names", () => {
+  assert.equal(headerParamName(1), "alg");
+  assert.equal(headerParamName(2), "crit");
+  assert.equal(headerParamName(4), "kid");
+  assert.equal(headerParamName(3), undefined);
+  assert.equal(headerParamLabel("kid"), 4);
+  assert.equal(headerParamLabel("KID"), undefined);
+  const kid = decodeToken(signToken({ alg: "HS256", kid: "k" }, HMAC_KEY));
+  assert.deepEqual([...kid.protectedHeader().keys()].map(headerParamName), ["alg", "kid"]);
+
+  for (const value of enumValues(ReplayValue)) {
+    assert.equal(replayValueFromName(replayValueName(value)), value);
+  }
+  assert.equal(replayValueName(ReplayValue.Permitted), "permitted");
+  assert.equal(replayValueName(ReplayValue.Prohibited), "prohibited");
+  assert.equal(replayValueName(ReplayValue.ReuseDetection), "reuse_detection");
+  assert.equal(replayValueName(3), undefined);
+  assert.equal(replayValueFromName("reuse-detection"), undefined);
+  assert.equal(replayValueFromName("Prohibited"), undefined);
 });

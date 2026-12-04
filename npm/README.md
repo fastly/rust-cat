@@ -149,6 +149,27 @@ signToken(
 );
 ```
 
+`claimName` and `claimLabel` map claim labels to the names the specifications
+use and back, so a decoded payload can be shown by name. `headerParamName` /
+`headerParamLabel` do the same for COSE header parameters (`alg`, `crit`,
+`kid`), and `replayValueName` / `replayValueFromName` for `catreplay` values
+(`permitted`, `prohibited`, `reuse_detection`). Unknown codes and names give
+`undefined`, and names are matched exactly (case-sensitive). The names of
+`catnetprint`, `moqt` and `moqt-reval` describe their provisional default
+labels, not ones passed as `catnetprintLabel` or `moqtLabels`.
+
+```js
+import { ClaimKey, claimLabel, claimName, decodeToken, replayValueName } from "@fastly/common-access-token";
+
+claimName(ClaimKey.MoqtReval); // "moqt-reval"
+claimLabel("catu"); // 312 (ClaimKey.Catu)
+replayValueName(2); // "reuse_detection"
+
+for (const [label, value] of decodeToken(bytes).payload()) {
+  console.log(claimName(label) ?? label, value);
+}
+```
+
 ### Media over QUIC
 
 `moqt` and `moqt-reval` claims from

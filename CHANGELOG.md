@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Names for codes: `cwt_keys`, `cat_keys`, `moqt_keys`, `cose_labels` and
+  `replay_values` each have `name(code)` and `from_name(name)`
+  (`cat_keys::name(312)` is `Some("catu")`), and the crate-level
+  `claim_name(label)` and `claim_label(name)` cover every claim key in
+  `cwt_keys`, `cat_keys` and `moqt_keys`. Names are the spec spellings
+  (`moqt-reval`; `reuse_detection` for catreplay 2, as the `catreplay`
+  builder spells it), and `from_name` is exact and case-sensitive. The names
+  of `catnetprint`, `moqt` and `moqt-reval` describe their provisional
+  default keys, not a label a verifier overrides. `MoqtAction::from_name`
+  reads the draft's names (`"SUBSCRIBE_NAMESPACE"`), as `Display` writes
+  them.
+
 ## [0.6.0] - 2026-12-04
 
 ### Security

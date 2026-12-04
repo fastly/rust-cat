@@ -10,6 +10,7 @@
 //! Claims are used to convey information about the token subject and context, and can be used for
 //! authorization decisions by the token verifier.
 
+use crate::constants::cwt_keys;
 use crate::error::Error;
 use crate::header::CborValue;
 use std::collections::BTreeMap;
@@ -523,25 +524,26 @@ impl RegisteredClaims {
     /// [`Error::InvalidRegisteredClaim`] on failure.
     pub fn try_from_map(map: &ClaimsMap) -> Result<Self, Error> {
         Ok(Self {
-            iss: text_claim(map, keys::ISS, "iss")?,
-            sub: text_claim(map, keys::SUB, "sub")?,
+            iss: text_claim(map, keys::ISS)?,
+            sub: text_claim(map, keys::SUB)?,
             aud: match map.get(&keys::AUD) {
                 None => None,
-                Some(value @ CborValue::Array(_)) => Some(
-                    Audience::from_cbor(value)
-                        .ok_or_else(|| invalid("aud", "array must contain only text strings"))?,
-                ),
+                Some(value @ CborValue::Array(_)) => {
+                    Some(Audience::from_cbor(value).ok_or_else(|| {
+                        invalid(keys::AUD, "array must contain only text strings")
+                    })?)
+                }
                 Some(value) => Some(Audience::from_cbor(value).ok_or_else(|| {
-                    invalid("aud", "must be a text string or array of text strings")
+                    invalid(keys::AUD, "must be a text string or array of text strings")
                 })?),
             },
-            exp: numeric_date(map, keys::EXP, "exp")?,
-            nbf: numeric_date(map, keys::NBF, "nbf")?,
-            iat: numeric_date(map, keys::IAT, "iat")?,
+            exp: numeric_date(map, keys::EXP)?,
+            nbf: numeric_date(map, keys::NBF)?,
+            iat: numeric_date(map, keys::IAT)?,
             cti: match map.get(&keys::CTI) {
                 None => None,
                 Some(CborValue::Bytes(cti)) => Some(cti.clone()),
-                Some(_) => return Err(invalid("cti", "must be a byte string")),
+                Some(_) => return Err(invalid(keys::CTI, "must be a byte string")),
             },
         })
     }
@@ -940,30 +942,34 @@ impl Claims {
     }
 }
 
-fn invalid(claim: &str, reason: &str) -> Error {
-    Error::InvalidRegisteredClaim(format!("{claim} {reason}"))
+/// A malformed registered claim, named as in the CWT registry
+fn invalid(key: i32, reason: &str) -> Error {
+    Error::InvalidRegisteredClaim(match cwt_keys::name(key) {
+        Some(name) => format!("{name} {reason}"),
+        None => format!("claim {key} {reason}"),
+    })
 }
 
-fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, Error> {
+fn text_claim(map: &ClaimsMap, key: i32) -> Result<Option<String>, Error> {
     match map.get(&key) {
         None => Ok(None),
         Some(CborValue::Text(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(invalid(name, "must be a text string")),
+        Some(_) => Err(invalid(key, "must be a text string")),
     }
 }
 
 /// A NumericDate (RFC 8392 §2): seconds since the Unix epoch. CTA-5007-B
 /// allows integers and floats; floats round toward rejection (`nbf` up, `exp`
 /// and `iat` down), and NaN or negative zero is invalid (CTA-5007-B §4.5).
-fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Error> {
+fn numeric_date(map: &ClaimsMap, key: i32) -> Result<Option<u64>, Error> {
     match map.get(&key) {
         None => Ok(None),
         Some(CborValue::Integer(i)) => Ok(Some(clamp_numeric_date(*i))),
         Some(CborValue::Float(f)) if !f.is_finite() || (*f == 0.0 && f.is_sign_negative()) => {
-            Err(invalid(name, "must not be NaN, infinite or negative zero"))
+            Err(invalid(key, "must not be NaN, infinite or negative zero"))
         }
         Some(CborValue::Float(f)) => Ok(Some(float_numeric_date(*f, key == keys::NBF, 0))),
-        Some(_) => Err(invalid(name, "must be a NumericDate")),
+        Some(_) => Err(invalid(key, "must be a NumericDate")),
     }
 }
 

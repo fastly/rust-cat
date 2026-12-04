@@ -154,9 +154,9 @@ pub use cat_claims::{
 };
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
-    cat_keys, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
-    moqt_match_types, netprint_params, renewal_params, renewal_types, replay_values,
-    uri_components, FingerprintType,
+    cat_keys, claim_label, claim_name, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types,
+    moqt_actions, moqt_keys, moqt_match_types, netprint_params, renewal_params, renewal_types,
+    replay_values, uri_components, FingerprintType,
 };
 pub use error::Error;
 pub use header::{Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey};
@@ -206,5 +206,7 @@ mod tests_hmac_context;
 mod tests_kid;
 #[cfg(test)]
 mod tests_moqt;
+#[cfg(test)]
+mod tests_names;
 #[cfg(test)]
 mod tests_restrictive;
