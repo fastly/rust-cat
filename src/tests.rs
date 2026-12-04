@@ -474,12 +474,15 @@ fn test_catm_validation() {
 
     assert!(token.verify_claims(&post_options).is_ok());
 
-    // Test allowed method with different case
+    // Methods are compared case-sensitively (CTA-5007-B 4.6.11, RFC 9110 9.1)
     let get_lowercase_options = VerificationOptions::new()
         .verify_catm(true)
         .http_method("get");
 
-    assert!(token.verify_claims(&get_lowercase_options).is_ok());
+    assert!(matches!(
+        token.verify_claims(&get_lowercase_options),
+        Err(crate::Error::InvalidMethodClaim(_))
+    ));
 
     // Test disallowed method
     let put_options = VerificationOptions::new()
