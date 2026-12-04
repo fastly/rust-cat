@@ -326,7 +326,7 @@ test("cnf-bound tokens need a verified DPoP proof", () => {
   );
   const request = { action: MoqtAction.Setup };
   throwsCat(() => verifyToken(token, "HS256", KEY, { moqt: request }), "MoqtDpopRequired");
-  verifyToken(token, "HS256", KEY, { moqt: request, moqtDpopVerified: true });
+  verifyToken(token, "HS256", KEY, { moqt: request, dpopVerified: true });
 });
 
 test("single-connection tokens need cti and exp", () => {
@@ -384,7 +384,8 @@ test("malformed MoQ input is rejected", () => {
 
   const token = sign({ moqt: [{ actions: [1] }] });
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqt: { action: 99 } }), /unknown MoQ action 99/);
-  assert.throws(() => verifyToken(token, "HS256", KEY, { moqtDpopVerified: true }), /need options.moqt/);
+  // dpopVerified applies to every token, not just MoQ; the old name is gone.
+  assert.throws(() => verifyToken(token, "HS256", KEY, { moqtDpopVerified: true }), /unknown option/);
   assert.throws(() => verifyToken(token, "HS256", KEY, { moqtRevalidation: 60 }), /need options.moqt/);
   // Unknown actions never match, even when a scope lists them.
   const unknown = decodeToken(sign({ moqt: [{ actions: [99] }] }));

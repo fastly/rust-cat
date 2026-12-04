@@ -113,3 +113,23 @@ export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, re
 // Map types are keyed number | string, so text keys can be added later.
 const textKeyed: CborMap = new Map<number | string, CborValue>([[1, "a"]]);
 const objectKeyed: CborMap = { 1: "a" };
+
+// 0.6.0 verify options and accessors
+verifyToken(bytes, "HS256", key, {
+  uri: "https://a.example/",
+  method: "GET",
+  clientIp: "203.0.113.7",
+  clientAsn: 64512,
+  allowUnencryptedPreciseCatnip: true,
+  notRelevant: [ClaimKey.Catnetprint],
+  dpopVerified: true,
+});
+// @ts-expect-error renamed to dpopVerified
+verifyToken(bytes, "HS256", key, { moqtDpopVerified: true });
+const settings = decodeToken(bytes).dpopSettings();
+if (settings) {
+  const jti: "ignore" | "mayDetectReplay" = settings.jti;
+  const window: number | undefined = settings.window;
+}
+const network: CatError["code"] = "InvalidNetworkClaim";
+const geohash: number = ClaimKey.Geohash;

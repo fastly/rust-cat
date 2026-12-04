@@ -73,7 +73,11 @@ Options:
 | `skipCatvCheck` | accept a token whatever its `catv` holds — **not CTA-5007-B conformant**, for issuers known to emit a `catv` other than 1 |
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
 | `uri` | request URI, checked against `catu` |
-| `method` | HTTP method, checked against `catm` |
+| `method` | HTTP method, checked against `catm` (exactly: `GET` isn't `get`) |
+| `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
+| `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
+| `notRelevant` | restrictive claims that can't apply to this recipient (`ClaimKey.Catu`, `Catm`, `Catnip`, `Catnetprint`) |
+| `dpopVerified` | set once you've verified the proof of possession a `cnf`-bound token requires (for `jkt`, its DPoP proof) |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
 | `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
 | `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` |
@@ -88,9 +92,22 @@ version 1. A `catv` other than the unsigned integer 1 is rejected:
 another version with `UnsupportedVersion`, and any other value with
 `InvalidClaimValue`. `skipCatvCheck` opts out.
 
-Each CAT check runs only when you pass what it checks against. A token
-restricted to a URI isn't rejected if you don't pass `uri`, so pass every
-piece of request context you have.
+A token that restricts the request (`catu`, `catm`, `catnip`, `catnetprint`)
+is checked against the context you pass: `uri`, `method`, `clientIp` and
+`clientAsn`, `fingerprint`. If you don't pass it, the token is rejected
+(`UnverifiedClaim`), since CTA-5007-B accepts a claim only if what it asserts
+is true or not relevant to the recipient. Pass every piece of request context
+you have; list a claim that genuinely can't apply to you (such as `catm` for a
+recipient that serves no HTTP methods) in `notRelevant`, which otherwise isn't
+conformant. `catreplay` is checked when you pass `tokenSeenBefore`.
+
+A token with a `cnf` claim is bound to a key, and this library doesn't verify
+proofs of possession: it's rejected unless you verify the proof (for `jkt`, a
+DPoP proof) yourself and pass `dpopVerified: true`. `token.dpopSettings()`
+returns the token's `catdpop` settings (`window`, `jti`) to apply when you do.
+
+Contradictory options (`skipAudienceCheck` with `audience`, or a `notRelevant`
+claim whose context you also pass) throw a `TypeError`.
 
 Unknown option names throw a `TypeError`, so a typo can't silently turn a
 check off.
@@ -166,8 +183,10 @@ const token = verifyToken(bytes, "HS256", key, {
 ```
 
 With `moqt` set, tokens without a `moqt` claim are denied, as are tokens with
-a `cnf` claim unless you pass `moqtDpopVerified: true` after checking the DPoP
-proof yourself.
+`catreplay` 1 unless you pass `tokenSeenBefore` (whether the token was already
+accepted on another connection). `catm` doesn't apply to a MoQ action, but
+`catu` does: pass the connection URI (for WebTransport, the session URL) as
+`uri`.
 
 Approving a namespace action (`SubscribeNamespace`, `SubscribeTracks`) checks
 only the request's namespace, not what the action then delivers. Check each

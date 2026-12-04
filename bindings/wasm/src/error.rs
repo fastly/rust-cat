@@ -45,12 +45,18 @@ pub fn code(error: &Error) -> &'static str {
         Error::MoqtDpopRequired(_) => "MoqtDpopRequired",
         Error::UnverifiedClaim(_) => "UnverifiedClaim",
         Error::UnsupportedVersion(_) => "UnsupportedVersion",
+        Error::InvalidNetworkClaim(_) => "InvalidNetworkClaim",
         _ => "Other",
     }
 }
 
-/// Converts a library error into a JavaScript `CatError`.
+/// Converts a library error into a JavaScript `CatError`, or a `TypeError`
+/// for contradictory verify options, which are bad arguments rather than a
+/// problem with the token.
 pub fn cat_error(error: Error) -> JsValue {
+    if let Error::InvalidOptions(message) = &error {
+        return type_error(&format!("options: {message}"));
+    }
     let js = js_sys::Error::new(&error.to_string());
     js.set_name("CatError");
     // Setting a property on a fresh Error object can't fail.

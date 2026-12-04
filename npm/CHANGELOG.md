@@ -24,14 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CTA-5007-B 4.6.8 requires; `skipCatvCheck` is the non-conformant opt-out.
   `ClaimKey.Catnetprint` (network fingerprint) uses the provisional
   private-use key -66000, and `catnetprintLabel` reads it under another key.
-  Contradictory verify options (`skipAudienceCheck` with `audience`) throw a
-  `TypeError`. Map types are keyed `number | string`; string `Map` keys are
+  Tokens carrying `catu`, `catm`, `catnip` or `catnetprint` are checked
+  against the request context passed (`uri`, `method`, `clientIp` /
+  `clientAsn`, `fingerprint`) and rejected (`UnverifiedClaim`) without it,
+  unless listed in `notRelevant`; `catm` is exact and doesn't apply under
+  `moqt`. `allowUnencryptedPreciseCatnip` is the non-conformant opt-out for
+  precise `catnip` entries. A `cnf`-bound token is rejected unless
+  `dpopVerified` is set, and `Token.dpopSettings()` returns its `catdpop`
+  settings. Under `moqt`, `catreplay` 1 needs `tokenSeenBefore`. New codes:
+  `InvalidNetworkClaim`. `ClaimKey.Geohash` (282). Contradictory verify
+  options (`skipAudienceCheck` with `audience`, `notRelevant` with that
+  claim's context, or a claim `notRelevant` can't list) throw a `TypeError`. Map types are keyed `number | string`; string `Map` keys are
   reserved for text keys and rejected until those are supported.
   `Token.audience` is the `aud` claim as encoded (a string or an array) and
   `Token.audiences` is every audience in either form. `Token.payload()`
   returns every claim as encoded, and CBOR booleans map to
   JS booleans. A string `kid` is written as UTF-8 bytes (COSE requires a byte
   string), and `Token.keyIdText` reads a key ID back as text. One package
-  serves Node.js (22+) and browsers, with
+  serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.6.0, including the `js` feature.

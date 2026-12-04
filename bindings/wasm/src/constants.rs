@@ -17,6 +17,8 @@ pub enum ClaimKey {
     Iat = 6,
     Cti = 7,
     Cnf = 8,
+    /// geohash (CTA-5009, used by CTA-5007-B 4.6.16)
+    Geohash = 282,
     Catreplay = 308,
     Catpor = 309,
     Catv = 310,
@@ -167,6 +169,7 @@ mod tests {
             (ClaimKey::Iat, cwt_keys::IAT),
             (ClaimKey::Cti, cwt_keys::CTI),
             (ClaimKey::Cnf, cwt_keys::CNF),
+            (ClaimKey::Geohash, cat_keys::GEOHASH),
             (ClaimKey::Catreplay, cat_keys::CATREPLAY),
             (ClaimKey::Catpor, cat_keys::CATPOR),
             (ClaimKey::Catv, cat_keys::CATV),

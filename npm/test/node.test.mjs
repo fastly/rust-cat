@@ -340,8 +340,13 @@ test("CAT claims are checked against the request context", () => {
       }),
     "InvalidNetworkFingerprintClaim",
   );
-  // Without the context, the CAT checks don't run.
-  verifyToken(bytes, "HS256", HMAC_KEY);
+  // Without the context, the restrictive claims can't be judged, so the token
+  // is rejected, unless they're declared not relevant.
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(bytes, "HS256", HMAC_KEY, {
+    tokenSeenBefore: false,
+    notRelevant: [ClaimKey.Catu, ClaimKey.Catm, ClaimKey.Catnetprint],
+  });
 });
 
 test("catnetprint uses a provisional key that verifiers can override", () => {
@@ -595,4 +600,100 @@ test("CommonJS require works too", async () => {
   const cat = createRequire(import.meta.url)("@fastly/common-access-token");
   assert.equal(typeof cat.signToken, "function");
   assert.equal(cat.ClaimKey.Catu, 312);
+});
+
+// --- 0.6.0 conformance: cnf, catnip, catm, catreplay under MoQ, notRelevant
+
+test("a cnf-bound token needs a verified proof of possession", () => {
+  const bound = (jkt) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Cnf, { 323: jkt }]]) }, HMAC_KEY);
+  const token = bound(new Uint8Array(32).fill(7));
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(token, "HS256", HMAC_KEY, { dpopVerified: true });
+  // A jkt that isn't a 32-byte thumbprint is malformed either way.
+  throwsCat(
+    () => verifyToken(bound(new Uint8Array(31)), "HS256", HMAC_KEY, { dpopVerified: true }),
+    "InvalidClaimValue",
+  );
+});
+
+test("catdpop settings are exposed for the proof verifier", () => {
+  const token = decodeToken(
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { 0: 30, 1: 1 }]]) }, HMAC_KEY),
+  );
+  assert.deepEqual(token.dpopSettings(), { window: 30, jti: "mayDetectReplay" });
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).dpopSettings(), undefined);
+  const critical = decodeToken(
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { [-1]: [7] }]]) }, HMAC_KEY),
+  );
+  throwsCat(() => critical.dpopSettings(), "InvalidClaimValue");
+});
+
+test("catnip is checked against the client's IP and ASN", () => {
+  const nip = (entries) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catnip, entries]]) }, HMAC_KEY);
+  const prefix24 = { tag: 52, value: [24, new Uint8Array([203, 0, 113])] };
+  const token = nip([prefix24, 64512]);
+  verifyToken(token, "HS256", HMAC_KEY, { clientIp: "203.0.113.7" });
+  verifyToken(token, "HS256", HMAC_KEY, { clientAsn: 64512 });
+  throwsCat(
+    () => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "198.51.100.1", clientAsn: 1 }),
+    "InvalidNetworkClaim",
+  );
+  // No context: unverified. Declared not relevant: accepted.
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(token, "HS256", HMAC_KEY, { notRelevant: [ClaimKey.Catnip] });
+  // A full address is invalid in an unencrypted token, unless opted in.
+  const full = nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]);
+  throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
+  verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
+  assert.throws(() => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "not-an-ip" }), TypeError);
+});
+
+test("catm methods match exactly", () => {
+  const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catm, ["GET"]]]) }, HMAC_KEY);
+  verifyToken(token, "HS256", HMAC_KEY, { method: "GET" });
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY, { method: "get" }), "InvalidMethodClaim");
+});
+
+test("notRelevant is limited and can't contradict the context", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  for (const key of [ClaimKey.Aud, ClaimKey.Catv, ClaimKey.Cnf, ClaimKey.Catreplay]) {
+    assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { notRelevant: [key] }), TypeError);
+  }
+  assert.throws(
+    () => verifyToken(bare, "HS256", HMAC_KEY, { uri: "https://a.example/", notRelevant: [ClaimKey.Catu] }),
+    TypeError,
+  );
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { notRelevant: ["catu"] }), TypeError);
+});
+
+test("ClaimKey.Geohash is the CTA-5009 key", () => {
+  assert.equal(ClaimKey.Geohash, 282);
+});
+
+// --- CTA-5007-B A.3: the same claims signed three ways, against the Annex B
+// keys. The published "ES256" key is on secp256k1 (an erratum); the tokens
+// verify with the P-256 key for the same private scalar.
+
+const ANNEX_B_HMAC_KEY_B64 = "i2p+my+r4Cne2k/1E/Isz6yP/RajEXBAtr+kMlbuZOc=";
+const ANNEX_B_RSA_SPKI_B64 = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAkbPhQmOQgvp6FOfF5Awu83As7VE2PTbienLi7I82W6XUR4brJhEU5ZB7ihJsGzwVZpn+ZJxmWQmPkuGAmJPYClMXDvkkAxlziVAM8x7T17WUcqpuQYaHgBa8/7gy5bZafCQhfAy7sgE5bv7rEoCb+kwwnEt7fhq0XWd3cyj3xdhu1rpZ5/31ifKgEjgCJM3WRSi/6JmFV6IWLCsqNHc/pF+cAKMv2y3AP4/ql5iGxFiNsNmTqN+VVsuMxvidyXplsnJDD4L5ijICK05pK+5XwLeKFCHsDYwF0/K0VBsVXqzGdfomxGlVhThYt+zcdSbi6gjxSovpNRfB7nGuWxz1hH6E1J5U0VJvl0Z0OGCK1uUzwXAng4mEr09RAkukFRp6kFmUmDpxywByrtfNEBCkWtnlkSkm9IVDzlaH6byBIy434HSem5wwPBDvQ1qGeBPC44VtV1JmvQxDzJC7e7MQo6HL5XEHqaXWPhcYkoX4O5W2ToxlOduTEeimYxhCa/FfAgMBAAE=";
+const DERIVED_P256_SPKI_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbg6feR1RyzBApHYf3SCYQlz00+9hNMFTO0w55NgvMqLcuMTM4fI3oJ4tjbLZI7ao6nvqmK7Tk18qr8c0gnOXHg==";
+const A3 = [
+  ["ES256", "0oRDoQEmoFghogQaZVPxABkBOKEDoQFyL2IwNGM4MGJmNzRmZjAyYjQvWEDVGGAUXf_umBNaCwvXTr6vu9zqIuK-N3Cn8AqMq7gJD9PE9V2NyR7Nswch-Y7tY6dDf6gCKGuUEoJXt1PfNudF", DERIVED_P256_SPKI_B64],
+  ["PS256", "0oREoQE4JKBYIaIEGmVT8QAZATihA6EBci9iMDRjODBiZjc0ZmYwMmI0L1kBgAHDw7K6jWc72GXVM9Y0qkShGYZsT7fD6dW3wRKfd7NGM7_ZLizUT3PWOkbpHIOUlKM8XzfFrMO1bfldedskhlb556s2mRNUMwUl-dGYf6yEpcgRsX4vyR1qBuZropgm34-uAot-cdJ2rYibprOITlgVIFskFv_6egRLnPjoEF0hgMBLVAnnP8vqAb_OLGL3FR8WdxLdCom3X1ZpAysYqBMceTC-jdvbx9rNP8mKihlfMQx8zS57tRZNAuLBznPlNEuJjS4kZoIe8URDUYkL9YxU-oU2TX4lj3XSjv7OUaUvAyDNMen2zKCIFzs1m8wE1h1kz2b7JM0E2oFNGy1pBufQI3yjXBjrbwsKhum9tiHbiHeg70abLqWw6PRAVX2agI-YmQ1Fx_c3VZ6GksuUZvd4wOaRYzKSQAhlL7M26mktza6PQxyA5p5ANZrzymK0b4CYWEmgv07reJB_ocEBQ4SU9zEWudcqZle4DUgMRpLU-a-mZ5BAX84do5PTqsBNlQ", ANNEX_B_RSA_SPKI_B64],
+  ["HS256", "0YRDoQEFoFghogQaZVPxABkBOKEDoQFyL2IwNGM4MGJmNzRmZjAyYjQvWCDrzYuMLoWS2FuuX2tHdGlm3EZczlfhU3_lNeALlWhE6Q", ANNEX_B_HMAC_KEY_B64],
+];
+
+test("CTA-5007-B A.3 tokens verify under every algorithm", () => {
+  const uri = "https://cdn.example.com/b04c80bf74ff02b4/manifest.m3u8";
+  for (const [alg, token, key] of A3) {
+    const bytes = base64UrlDecode(token);
+    verifyToken(bytes, alg, fromB64(key), { now: 1699999800, uri });
+    throwsCat(() => verifyToken(bytes, alg, fromB64(key), { now: 1700000000, uri }), "Expired");
+    throwsCat(
+      () => verifyToken(bytes, alg, fromB64(key), { now: 1699999800, uri: "https://cdn.example.com/other/a.m3u8" }),
+      "InvalidUriClaim",
+    );
+  }
 });

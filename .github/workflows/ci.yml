@@ -71,17 +71,17 @@ jobs:
     # runs the full suite under wasmtime, and wasm32-unknown-unknown with the
     # `js` feature runs tests/wasm_js.rs under Node.js. The test runners come
     # from .cargo/config.toml. Then the npm package (npm/) is built and tested
-    # in Node.js 22 and 24, and in headless Chromium directly and bundled by
-    # Vite and webpack.
+    # in Node.js 24, 22 and 26 (the supported LTS lines), and in headless
+    # Chromium directly and bundled by Vite and webpack.
     runs-on: ubuntu-latest
 
     steps:
     - uses: actions/checkout@v7
     - name: Add WebAssembly targets
       run: rustup target add wasm32-wasip1 wasm32-unknown-unknown
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
-        node-version: 22
+        node-version: 24
         cache: npm
         cache-dependency-path: npm/package-lock.json
     - uses: bytecodealliance/actions/wasmtime/setup@v1
@@ -112,7 +112,7 @@ jobs:
       run: |
         npm ci
         npm run build
-    - name: Test the npm package (Node.js 22)
+    - name: Test the npm package (Node.js 24)
       working-directory: npm
       run: |
         npm run test:node
@@ -122,9 +122,15 @@ jobs:
       run: |
         npx playwright install --with-deps chromium
         npm run test:browser
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
-        node-version: 24
-    - name: Test the npm package (Node.js 24)
+        node-version: 22
+    - name: Test the npm package (Node.js 22)
+      working-directory: npm
+      run: npm run test:node
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 26
+    - name: Test the npm package (Node.js 26)
       working-directory: npm
       run: npm run test:node

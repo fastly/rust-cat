@@ -145,10 +145,13 @@ export interface MoqtClaimLabels {
 
 /**
  * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
- * are checked when present. Each CAT check runs when you pass what it checks
- * against: `uri` for catu, `method` for catm, `tokenSeenBefore` for
- * catreplay and `fingerprint` for catnetprint. A token is not rejected for
- * carrying a CAT claim whose check you didn't ask for.
+ * are checked when present. A token that restricts the request (catu, catm,
+ * catnip, catnetprint) is checked against what you pass: `uri`, `method`,
+ * `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
+ * rejected (`UnverifiedClaim`), since its restriction can't be judged; pass
+ * every piece of request context you have, and list a claim that genuinely
+ * can't apply to you in `notRelevant`. catreplay is checked when you pass
+ * `tokenSeenBefore`.
  */
 export interface VerifyOptions {
   /** Current time in Unix seconds. Defaults to `Date.now()`. */
@@ -195,8 +198,30 @@ export interface VerifyOptions {
   skipCatvCheck?: boolean;
   /** Request URI to check the catu claim against. */
   uri?: string;
-  /** HTTP method to check the catm claim against. */
+  /** HTTP method to check the catm claim against (compared exactly). */
   method?: string;
+  /** The client's IP address, to check the catnip claim against. */
+  clientIp?: string;
+  /**
+   * The client's autonomous system number, to check the catnip claim against.
+   * This library can't look it up.
+   */
+  clientAsn?: number;
+  /**
+   * Accept catnip full addresses and prefixes longer than /24 (IPv4) or /56
+   * (IPv6). **Not CTA-5007-B conformant** for an unencrypted token, which
+   * these entries make invalid (to keep precise client addresses out of
+   * tokens); they only narrow access, so this doesn't widen it.
+   */
+  allowUnencryptedPreciseCatnip?: boolean;
+  /**
+   * Restrictive claims that can't apply to this recipient (catu, catm, catnip,
+   * catnetprint, by `ClaimKey`), so tokens carrying them aren't rejected for
+   * want of context. Listing one that does apply is **not CTA-5007-B
+   * conformant**. Any other claim, or one whose context you also pass, throws
+   * a `TypeError`. Under `moqt`, catm is treated as not relevant.
+   */
+  notRelevant?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
   tokenSeenBefore?: boolean;
   /** Network fingerprint to check the catnetprint claim against. */
@@ -209,9 +234,9 @@ export interface VerifyOptions {
   catnetprintLabel?: number;
   /**
    * The MoQ action to authorize against the `moqt` claim. Tokens without a
-   * `moqt` claim are then denied, as are tokens with a `cnf` claim unless
-   * `moqtDpopVerified` is set, and tokens with `catreplay` 1 but no `cti` or
-   * `exp`. Approving a namespace action doesn't limit what it delivers: check
+   * `moqt` claim are then denied, as are tokens with `catreplay` 1 but no `cti`
+   * or `exp`, or without `tokenSeenBefore` (whether the token was accepted on
+   * another connection). Pass the connection URI as `uri` for a catu claim. Approving a namespace action doesn't limit what it delivers: check
    * each delivered namespace or track with `Token.moqtMatchesName`.
    */
   moqt?: MoqtRequest;
@@ -223,8 +248,13 @@ export interface VerifyOptions {
   moqtRevalidation?: number;
   /** Where to read `moqt` and `moqt-reval`, if not the defaults. Requires `moqt`. */
   moqtLabels?: MoqtClaimLabels;
-  /** Set once you've verified the DPoP proof for a `cnf`-bound token. Requires `moqt`. */
-  moqtDpopVerified?: boolean;
+  /**
+   * Set once you've verified the proof of possession a `cnf`-bound token
+   * requires (for `jkt`, its DPoP proof). Every token with a `cnf` claim is
+   * rejected without it (`UnverifiedClaim`, or `MoqtDpopRequired` under
+   * `moqt`): this library doesn't verify proofs. See `Token.dpopSettings`.
+   */
+  dpopVerified?: boolean;
 }
 
 /** `CatError.code` values: the Rust `Error` variant names. */
@@ -254,6 +284,7 @@ export type CatErrorCode =
   | "MoqtDpopRequired"
   | "UnverifiedClaim"
   | "UnsupportedVersion"
+  | "InvalidNetworkClaim"
   | "Other";
 
 /**
@@ -521,6 +552,36 @@ impl Token {
         }
     }
 
+    /// The token's DPoP settings (`catdpop`), checked, or `undefined` without
+    /// the claim. Apply them when verifying the DPoP proof: use `window` (in
+    /// seconds) when present, and treat the proof's `jti` as `jti` says. A
+    /// malformed claim, or a critical setting this library doesn't
+    /// understand, throws a `CatError`.
+    #[wasm_bindgen(
+        js_name = dpopSettings,
+        unchecked_return_type = "{ window?: number; jti: \"ignore\" | \"mayDetectReplay\" } | undefined"
+    )]
+    pub fn dpop_settings(&self) -> Result<JsValue> {
+        use cat::cat_claims::catdpop::JtiMode;
+        let Some(settings) = self.inner.dpop_settings().map_err(cat_error)? else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let object = js_sys::Object::new();
+        let set = |key: &str, value: JsValue| {
+            // Setting a property on a fresh object can't fail.
+            let _ = js_sys::Reflect::set(&object, &key.into(), &value);
+        };
+        if let Some(window) = settings.window {
+            set("window", JsValue::from_f64(window as f64));
+        }
+        let jti = match settings.jti {
+            JtiMode::MayDetectReplay => "mayDetectReplay",
+            _ => "ignore",
+        };
+        set("jti", JsValue::from_str(jti));
+        Ok(object.into())
+    }
+
     /// Every claim exactly as encoded, by label, registered claims included:
     /// an array `aud` stays an array and a float `exp` stays a float. For a
     /// decoded token, this is the claims map that was signed.
@@ -773,10 +834,14 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "tokenSeenBefore",
             "fingerprint",
             "catnetprintLabel",
+            "clientIp",
+            "clientAsn",
+            "allowUnencryptedPreciseCatnip",
+            "notRelevant",
+            "dpopVerified",
             "moqt",
             "moqtRevalidation",
             "moqtLabels",
-            "moqtDpopVerified",
         ],
     )?
     else {
@@ -864,16 +929,52 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
         }
     }
 
+    if let Some(ip) = fields.string("clientIp")? {
+        let ip = ip
+            .parse()
+            .map_err(|_| type_error("options.clientIp: must be an IPv4 or IPv6 address"))?;
+        options = options.client_ip(ip);
+    }
+    if let Some(asn) = fields.uint("clientAsn")? {
+        let asn = u32::try_from(asn)
+            .map_err(|_| type_error("options.clientAsn: must be a 32-bit ASN"))?;
+        options = options.client_asn(asn);
+    }
+    if let Some(v) = fields.boolean("allowUnencryptedPreciseCatnip")? {
+        options = options.allow_unencrypted_precise_catnip(v);
+    }
+    let not_relevant = fields.get("notRelevant")?;
+    if !not_relevant.is_undefined() {
+        let keys = not_relevant
+            .dyn_ref::<Array>()
+            .ok_or_else(|| type_error("options.notRelevant: must be an array of ClaimKey values"))?
+            .iter()
+            .map(|k| {
+                k.as_f64()
+                    .filter(|n| {
+                        n.fract() == 0.0 && *n >= f64::from(i32::MIN) && *n <= f64::from(i32::MAX)
+                    })
+                    .map(|n| n as i32)
+                    .ok_or_else(|| {
+                        type_error("options.notRelevant: must be an array of ClaimKey values")
+                    })
+            })
+            .collect::<Result<Vec<i32>>>()?;
+        options = options.not_relevant(keys);
+    }
+    if let Some(v) = fields.boolean("dpopVerified")? {
+        options = options.dpop_verified(v);
+    }
+
     let request = fields.get("moqt")?;
     let revalidation = fields.uint("moqtRevalidation")?;
     let labels = fields.get("moqtLabels")?;
-    let dpop_verified = fields.boolean("moqtDpopVerified")?;
     if request.is_undefined() {
         // These only apply to the moqt check, so without a request they'd be
         // silently ignored.
-        if revalidation.is_some() || !labels.is_undefined() || dpop_verified.is_some() {
+        if revalidation.is_some() || !labels.is_undefined() {
             return Err(type_error(
-                "options: moqtRevalidation, moqtLabels and moqtDpopVerified need options.moqt",
+                "options: moqtRevalidation and moqtLabels need options.moqt",
             ));
         }
     } else {
@@ -881,8 +982,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             .verify_moqt(true)
             .moqt_request(moqt::parse_request(&request, "options.moqt")?)
             .moqt_revalidation(moqt::revalidation(revalidation))
-            .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?)
-            .dpop_verified(dpop_verified.unwrap_or(false));
+            .moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
     }
     Ok(options)
 }
