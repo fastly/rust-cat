@@ -1,0 +1,752 @@
+// Node.js tests for the built package (run `npm run build` first). They import
+// the package by name, so they exercise the "node" export condition.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import {
+  ClaimKey,
+  FingerprintType,
+  MatchType,
+  ReplayValue,
+  UriComponent,
+  base64UrlDecode,
+  base64UrlEncode,
+  currentTimestamp,
+  decodeToken,
+  pemToDer,
+  signToken,
+  verifyToken,
+} from "@fastly/common-access-token";
+
+// Throwaway test keys, the same ones src/tests.rs uses.
+const ES256_PRIVATE_KEY_B64 = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg7BOlgwBOMKscTUCaG3RmlSCgUznDdxMn+9Pvoqp4pUOhRANCAARWMcvR3DnF1U15IvgcOyAxr3pJPfOHcF7ESuY+H+ya3LCH03PC1d99/XgN1ldF+wmMxVhY0w9iop10N6tNZDTg";
+const ES256_PUBLIC_KEY_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVjHL0dw5xdVNeSL4HDsgMa96ST3zh3BexErmPh/smtywh9NzwtXfff14DdZXRfsJjMVYWNMPYqKddDerTWQ04A==";
+const PS256_PRIVATE_KEY_B64 = "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCHjA5iauwvo2sRB529iV1c+p+WuGFzk5EUGFFLYoIHxAwo/rSmZ2/D00epwb4WzOxA4c8+1QA+0rZIN35Fti9Wiunt0b1DgC0tuSglNzpEE5gjhTDcAWZOBPOCMt9pKEuuQC4eqBRxPoG5Y14dVi46/aQOQSqU5I0T3cbeLliTzjXkrvdqySFXMGpM9/I469SZRxZbDgB8wUcB2nTIuwOokjN/Vp+BpMM5QmR66J6aFNi8LqCmQv3grUI1kM1fqrC3az/YcyXcDvjinagyXsGYgW2ZpXIf2760UXv/bASAOO01sgI8zxbIDdG6Vd+7iPhr4b/v6QIj6rpuURFfns2LAgMBAAECggEAH9CdXbdYCZRzYHNnsGGqEtVWmQNdCEo2Lr/IcQfFmnoHGqYyE67Kmm2gb/VkHyjpOQ9nXAmVvakqlMfFsSoicU84uhPVNx9CO22uwRF18R2iQ5ATGEiR0TUzTLeRHbcSEGvLB3IPHkd8Hl327K7aOglntNrR2lHM1UFkWKkLLGHObPoLBSTQLjX5JkvtpUuBgnPVlfBUc5al9+CH+m/SiC4BvVWo4hiHEKCQgMIQ/Dh8UtS9Vk91FIizqKpqBXE6+PNmAnn9ZwRjZoRNBSLn0paAyiEXXdr5rV8zeYU0ktY40J9qWEFOJmTYII4pUK1U8tukrQ0w4LUm17f8zMkufQKBgQC7MGcSrbFWVjlEwA760sG6NKOZb5sL+2etIVAJyfSoGrwr8H4aQA1WFP+pmmlCWsLZj8qfTYSyocwfT/p9aY9Na7ftyks+q1QSsDF+D7frgxmITJeCSwiPa7jnOTrmReqAEOyPn8IlytHIhJbaPxzDxPf572QIAIBgsWhdygn21QKBgQC5X9agS0u2Joypz36ZIilbgbtgmSvFAE/22U0il+3GgXQbjmxPCip1UZm1cBgmLhq12bxU1xYxJpGVPWhEsmkIrOkEfNf/RYlSvVLzbuZLQxeB1g5FDrFb1EbaegrFznv/rFonyXMeRyJ7PHtDttfN5jxNTxTiV3BQ4uobgsai3wKBgFEiW6q26mSXnt7zuApzi1CgPEDnJPb+kyNxivWTOZ4baHBLHv1VwfILy/zBVtpR6J7QOmzt9pROmOEBk3sEY/6Ur/Y7dn3FWP14rRsMyRUlj82KFSl+SEmR0WU3YxYoO8oii8Z84nPrAx68iX4zWM5p82m7n0nwnbRLcQcl6Ue5AoGACjVN42viEnjS/DLx/MrVzjU5tVsZ/vJCdQyIY+RL8seENlREgKHFrso8lbJDki6tx9/isCVcEn7WO4qzKD1O7WxgNKAPYP5aTpUgcUllIzXhoIPCK2lguPbapANefoAdcfnyyQgd78fpDTJKc3MpNSx9m6BEPSalh77HN5afC68CgYBSHR2vz1GuUzHSgU+3xKqGSc+jlroetJ1dC5913Z+9eawW7QrRfmSod+JfEiJSw8eS+5/rGYjKihMtNPyqzadRvZtp0QGZrrm1k1/vqqeeH5Uq6AgH/2Djql4tUvC3gmgpHjY7RyPDv6v+u+L9C6MP0Nu5vVfQwpAmX9bsjn/Tjw==";
+const PS256_PUBLIC_KEY_B64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAh4wOYmrsL6NrEQedvYldXPqflrhhc5ORFBhRS2KCB8QMKP60pmdvw9NHqcG+FszsQOHPPtUAPtK2SDd+RbYvVorp7dG9Q4AtLbkoJTc6RBOYI4Uw3AFmTgTzgjLfaShLrkAuHqgUcT6BuWNeHVYuOv2kDkEqlOSNE93G3i5Yk8415K73askhVzBqTPfyOOvUmUcWWw4AfMFHAdp0yLsDqJIzf1afgaTDOUJkeuiemhTYvC6gpkL94K1CNZDNX6qwt2s/2HMl3A744p2oMl7BmIFtmaVyH9u+tFF7/2wEgDjtNbICPM8WyA3RulXfu4j4a+G/7+kCI+q6blERX57NiwIDAQAB";
+
+// draft-ietf-moq-c4m-02 Appendix A.7 tokens (also in src/tests_moqt.rs). Their
+// HMAC key is bytes 0x00..0x1f (Appendix A.1), and they're valid at 1700003600.
+const VALID_BASIC_HEX = "d18448a201051063434154a05845a401781868747470733a2f2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f6d041a65554280051a6553f1005820fdf4bdf10d865c1a2ccb998cc3de6178f3f105aea820e5cb34ad190550e3fc62";
+const INVALID_WRONG_AUDIENCE_HEX = "d18448a201051063434154a05845a301781868747470733a2f2f617574682e6578616d706c652e636f6d0381781f68747470733a2f2f6f746865722d72656c61792e6578616d706c652e636f6d041a655542805820e78224924d02468d1c106439d7121555ca34d8f40fc19d1a42e63ab888076a57";
+const INVALID_TAMPERED_SIGNATURE_HEX = "d18448a201051063434154a0583fa301781868747470733a2f2f617574682e6578616d706c652e636f6d0381781968747470733a2f2f72656c61792e6578616d706c652e636f6d041a655542805820e9ca16a2d4e2476528ae858d91b00f257a507fe57284bfb13d7d6ca1f065e230";
+const DRAFT_KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
+const DRAFT_TIME = 1_700_003_600;
+
+const HMAC_KEY = new TextEncoder().encode("node-test-hmac-key-at-least-32-bytes");
+const fromB64 = (b64) => new Uint8Array(Buffer.from(b64, "base64"));
+const fromHex = (hex) => new Uint8Array(Buffer.from(hex, "hex"));
+const pem = (label, b64) =>
+  `-----BEGIN ${label}-----\n${b64.match(/.{1,64}/g).join("\n")}\n-----END ${label}-----\n`;
+
+const ES256 = { priv: fromB64(ES256_PRIVATE_KEY_B64), pub: fromB64(ES256_PUBLIC_KEY_B64) };
+const PS256 = { priv: fromB64(PS256_PRIVATE_KEY_B64), pub: fromB64(PS256_PUBLIC_KEY_B64) };
+
+/** Asserts that `fn` throws a CatError with this code. */
+function throwsCat(fn, code) {
+  assert.throws(fn, (e) => {
+    assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
+    assert.equal(e.code, code, e.message);
+    assert.ok(e instanceof Error);
+    return true;
+  });
+}
+
+// --- Minimal CBOR reading, to rebuild the COSE signing input independently.
+
+function readHead(bytes, at) {
+  const major = bytes[at] >> 5;
+  const info = bytes[at] & 0x1f;
+  if (info < 24) return { major, value: info, next: at + 1 };
+  if (info === 24) return { major, value: bytes[at + 1], next: at + 2 };
+  if (info === 25) return { major, value: (bytes[at + 1] << 8) | bytes[at + 2], next: at + 3 };
+  throw new Error(`unsupported CBOR head ${bytes[at].toString(16)}`);
+}
+
+function readBstr(bytes, at) {
+  const head = readHead(bytes, at);
+  assert.equal(head.major, 2, "expected a byte string");
+  return { value: bytes.subarray(head.next, head.next + head.value), next: head.next + head.value };
+}
+
+function bstrHead(length) {
+  if (length < 24) return [0x40 | length];
+  if (length < 256) return [0x58, length];
+  return [0x59, length >> 8, length & 0xff];
+}
+
+/**
+ * Splits a tagged COSE_Sign1/COSE_Mac0 token (with an empty unprotected
+ * header) and returns its RFC 9052 Sig_structure / MAC_structure bytes.
+ */
+function coseParts(token, context) {
+  let at = 0;
+  assert.deepEqual([...token.subarray(0, 2)], [0xd8, 0x3d], "CWT tag");
+  at = 2;
+  assert.ok(token[at] === 0xd2 || token[at] === 0xd1, "COSE_Sign1 or COSE_Mac0 tag");
+  assert.equal(token[at + 1], 0x84, "4-element array");
+  at += 2;
+  const prot = readBstr(token, at);
+  assert.equal(token[prot.next], 0xa0, "empty unprotected header");
+  const payload = readBstr(token, prot.next + 1);
+  const sig = readBstr(token, payload.next);
+  const ctx = new TextEncoder().encode(context);
+  const toBeSigned = Uint8Array.from([
+    0x84,
+    0x60 | ctx.length,
+    ...ctx,
+    ...bstrHead(prot.value.length),
+    ...prot.value,
+    0x40,
+    ...bstrHead(payload.value.length),
+    ...payload.value,
+  ]);
+  return { toBeSigned, signature: sig.value, signatureAt: payload.next };
+}
+
+// --- Signing and verifying
+
+test("HS256 round trip with registered and custom claims", () => {
+  const now = currentTimestamp();
+  const bytes = signToken(
+    {
+      alg: "HS256",
+      kid: "key-1",
+      iss: "issuer",
+      sub: "subject",
+      aud: "audience",
+      exp: now + 60,
+      nbf: now,
+      iat: now,
+      cti: Uint8Array.of(1, 2, 3),
+      claims: { 100: "custom", 101: 42 },
+    },
+    HMAC_KEY,
+  );
+  assert.ok(bytes instanceof Uint8Array);
+
+  const token = verifyToken(bytes, "HS256", HMAC_KEY, { issuer: "issuer", audience: "audience" });
+  assert.equal(token.algorithm, "HS256");
+  // A string kid is written as UTF-8 bytes, as COSE requires.
+  assert.deepEqual(token.keyId, new TextEncoder().encode("key-1"));
+  assert.equal(token.keyIdText, "key-1");
+  assert.equal(token.issuer, "issuer");
+  assert.equal(token.subject, "subject");
+  assert.equal(token.audience, "audience");
+  assert.deepEqual(token.audiences, ["audience"]);
+  assert.equal(token.expiration, now + 60);
+  assert.equal(token.notBefore, now);
+  assert.equal(token.issuedAt, now);
+  assert.deepEqual(token.cti, Uint8Array.of(1, 2, 3));
+  assert.equal(token.claim(100), "custom");
+  assert.equal(token.claim(101), 42);
+  assert.equal(token.claim(999), undefined);
+  assert.deepEqual(token.claims(), new Map([[100, "custom"], [101, 42]]));
+  assert.equal(token.isExpired(), false);
+  assert.deepEqual(token.toBytes(), bytes);
+  assert.equal(token.signature.length, 32);
+});
+
+test("ES256 and PS256 round trips with PEM keys", () => {
+  for (const [alg, keys] of [["ES256", ES256], ["PS256", PS256]]) {
+    const priv = pemToDer(pem("PRIVATE KEY", Buffer.from(keys.priv).toString("base64")));
+    const pub = pemToDer(pem("PUBLIC KEY", Buffer.from(keys.pub).toString("base64")));
+    assert.deepEqual(priv, keys.priv);
+    assert.deepEqual(pub, keys.pub);
+    const bytes = signToken({ alg, kid: Uint8Array.of(7), iss: "i", expiresIn: 60 }, priv);
+    const token = verifyToken(bytes, alg, pub);
+    assert.equal(token.algorithm, alg);
+    assert.deepEqual(token.keyId, Uint8Array.of(7));
+    assert.ok(Math.abs(token.expiration - (currentTimestamp() + 60)) <= 1);
+  }
+});
+
+test("PS256 signatures use fresh randomness", () => {
+  const sign = () => decodeToken(signToken({ alg: "PS256", iss: "i" }, PS256.priv)).signature;
+  assert.notDeepEqual(sign(), sign());
+});
+
+test("verification failures throw CatErrors with codes", () => {
+  const now = currentTimestamp();
+  const bytes = signToken({ alg: "HS256", iss: "issuer", aud: "a", exp: now + 60 }, HMAC_KEY);
+
+  const otherKey = new TextEncoder().encode("a-different-hmac-key-of-32-bytes!!");
+  throwsCat(() => verifyToken(bytes, "HS256", otherKey), "SignatureVerification");
+  throwsCat(() => verifyToken(bytes, "ES256", ES256.pub), "InvalidAlgorithm");
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY, { now: now + 61 }), "Expired");
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY, { issuer: "other" }), "InvalidIssuer");
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY, { audience: "b" }), "InvalidAudience");
+  throwsCat(() => decodeToken(Uint8Array.of(1, 2, 3)), "CborDecode");
+  // HMAC keys must be at least 32 bytes, for signing and verifying alike.
+  throwsCat(() => signToken({ alg: "HS256" }, HMAC_KEY.subarray(0, 31)), "InvalidKey");
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY.subarray(0, 31)), "InvalidKey");
+  throwsCat(() => signToken({ alg: "ES256" }, Uint8Array.of(1, 2, 3)), "InvalidKey");
+  const es256 = signToken({ alg: "ES256" }, ES256.priv);
+  throwsCat(() => verifyToken(es256, "ES256", Uint8Array.of(1, 2, 3)), "InvalidKey");
+
+  // The same checks one step at a time.
+  const token = decodeToken(bytes);
+  token.verifySignature("HS256", HMAC_KEY);
+  token.verifyClaims({ issuer: "issuer", audience: "a" });
+  throwsCat(() => token.verifySignature("HS256", otherKey), "SignatureVerification");
+  throwsCat(() => token.verifyClaims({ now: now + 61 }), "Expired");
+  // exp is only checked when present, unless required.
+  const noExp = verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
+  throwsCat(() => noExp.verifyClaims({ requireExp: true }), "MissingClaim");
+});
+
+test("an expected issuer or audience requires the claim", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { issuer: "issuer" }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: "a" }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireIss: true }), "MissingClaim");
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireAud: true }), "MissingClaim");
+  verifyToken(bare, "HS256", HMAC_KEY);
+});
+
+test("a key ID can't be in both headers", () => {
+  assert.throws(
+    () => signToken({ alg: "HS256", kid: "a", unprotectedKid: "b" }, HMAC_KEY),
+    (e) => e.name === "CatError",
+  );
+});
+
+test("a present aud must list an audience the verifier names (CTA-5007-B 4.6.2)", () => {
+  const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY), "UnverifiedClaim");
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { requireAud: true }), "UnverifiedClaim");
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { audience: "me" }), "InvalidAudience");
+  verifyToken(forOther, "HS256", HMAC_KEY, { audience: "someone-else" });
+  // Several names: any one matching is enough.
+  verifyToken(forOther, "HS256", HMAC_KEY, { audience: ["me", "someone-else"] });
+  throwsCat(() => verifyToken(forOther, "HS256", HMAC_KEY, { audience: ["me", "you"] }), "InvalidAudience");
+  // An empty array lists no recipient.
+  const empty = signToken({ alg: "HS256", aud: [] }, HMAC_KEY);
+  throwsCat(() => verifyToken(empty, "HS256", HMAC_KEY), "UnverifiedClaim");
+  throwsCat(() => verifyToken(empty, "HS256", HMAC_KEY, { audience: "me" }), "InvalidAudience");
+  // No aud is fine unless one is expected or required.
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  verifyToken(bare, "HS256", HMAC_KEY);
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: "me" }), "MissingClaim");
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: 42 }), TypeError);
+});
+
+test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
+  const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
+  verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });
+  verifyToken(signToken({ alg: "HS256", aud: [] }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true });
+  // Naming an audience and skipping the check contradict each other: a bad
+  // argument, whatever the token.
+  for (const token of [forOther, signToken({ alg: "HS256", exp: 1000 }, HMAC_KEY)]) {
+    assert.throws(
+      () => verifyToken(token, "HS256", HMAC_KEY, { skipAudienceCheck: true, audience: "me" }),
+      (e) => e instanceof TypeError && /skipAudienceCheck and audience/.test(e.message),
+    );
+  }
+  // requireAud still requires presence.
+  throwsCat(
+    () => verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, { skipAudienceCheck: true, requireAud: true }),
+    "MissingClaim",
+  );
+});
+
+test("catv must be 1 unless skipCatvCheck is set", () => {
+  const withCatv = (value) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catv, value]]) }, HMAC_KEY);
+  // A token without catv is version 1.
+  verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
+  verifyToken(withCatv(1), "HS256", HMAC_KEY);
+  throwsCat(() => verifyToken(withCatv(2), "HS256", HMAC_KEY), "UnsupportedVersion");
+  throwsCat(() => verifyToken(withCatv("1"), "HS256", HMAC_KEY), "InvalidClaimValue");
+  // The version is checked before exp.
+  const expired = signToken(
+    { alg: "HS256", exp: 1000, claims: new Map([[ClaimKey.Catv, 2]]) },
+    HMAC_KEY,
+  );
+  throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY), "UnsupportedVersion");
+  // Skipping ignores catv entirely, and leaves the other checks in place.
+  verifyToken(withCatv(2), "HS256", HMAC_KEY, { skipCatvCheck: true });
+  verifyToken(withCatv("1"), "HS256", HMAC_KEY, { skipCatvCheck: true });
+  throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY, { skipCatvCheck: true }), "Expired");
+});
+
+test("not-yet-valid tokens are rejected until nbf", () => {
+  const now = currentTimestamp();
+  const bytes = signToken({ alg: "HS256", nbf: now + 100 }, HMAC_KEY);
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY), "NotYetValid");
+  verifyToken(bytes, "HS256", HMAC_KEY, { now: now + 100 });
+  verifyToken(bytes, "HS256", HMAC_KEY, { verifyNbf: false });
+});
+
+test("array audiences", () => {
+  const bytes = signToken({ alg: "HS256", aud: ["a", "b"] }, HMAC_KEY);
+  const token = verifyToken(bytes, "HS256", HMAC_KEY, { audience: "b" });
+  // audience is the encoded form; audiences treats both forms alike.
+  assert.deepEqual(token.audience, ["a", "b"]);
+  assert.deepEqual(token.audiences, ["a", "b"]);
+  throwsCat(() => token.verifyClaims({ audience: "c" }), "InvalidAudience");
+  // A one-entry array stays an array; a string stays a string.
+  const one = decodeToken(signToken({ alg: "HS256", aud: ["a"] }, HMAC_KEY));
+  assert.deepEqual(one.audience, ["a"]);
+  assert.deepEqual(one.payload().get(3), ["a"]);
+  const text = decodeToken(signToken({ alg: "HS256", aud: "a" }, HMAC_KEY));
+  assert.equal(text.audience, "a");
+  assert.deepEqual(text.audiences, ["a"]);
+});
+
+test("CAT claims are checked against the request context", () => {
+  const bytes = signToken(
+    {
+      alg: "HS256",
+      claims: new Map([
+        [
+          ClaimKey.Catu,
+          {
+            [UriComponent.Scheme]: { [MatchType.Exact]: "https" },
+            [UriComponent.Host]: { [MatchType.Suffix]: ".example.com" },
+          },
+        ],
+        [ClaimKey.Catm, ["GET", "HEAD"]],
+        [ClaimKey.Catreplay, ReplayValue.Prohibited],
+        [ClaimKey.Catnetprint, { 0: FingerprintType.JA4, 1: "t13d1516h2_8daaf6152771_b186095e22b6" }],
+      ]),
+    },
+    HMAC_KEY,
+  );
+  const ok = {
+    uri: "https://cdn.example.com/video.m3u8",
+    method: "GET",
+    tokenSeenBefore: false,
+    fingerprint: { type: FingerprintType.JA4, value: "t13d1516h2_8daaf6152771_b186095e22b6" },
+  };
+  verifyToken(bytes, "HS256", HMAC_KEY, ok);
+  throwsCat(
+    () => verifyToken(bytes, "HS256", HMAC_KEY, { ...ok, uri: "https://evil.test/" }),
+    "InvalidUriClaim",
+  );
+  throwsCat(
+    () => verifyToken(bytes, "HS256", HMAC_KEY, { ...ok, method: "POST" }),
+    "InvalidMethodClaim",
+  );
+  throwsCat(
+    () => verifyToken(bytes, "HS256", HMAC_KEY, { ...ok, tokenSeenBefore: true }),
+    "ReplayViolation",
+  );
+  throwsCat(
+    () =>
+      verifyToken(bytes, "HS256", HMAC_KEY, {
+        ...ok,
+        fingerprint: { type: FingerprintType.JA4, value: "other" },
+      }),
+    "InvalidNetworkFingerprintClaim",
+  );
+  // Without the context, the restrictive claims can't be judged, so the token
+  // is rejected, unless they're declared not relevant.
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(bytes, "HS256", HMAC_KEY, {
+    tokenSeenBefore: false,
+    notRelevant: [ClaimKey.Catu, ClaimKey.Catm, ClaimKey.Catnetprint],
+  });
+});
+
+test("catnetprint uses a provisional key that verifiers can override", () => {
+  assert.equal(ClaimKey.Catnetprint, -66000);
+  const ja4 = "t13d1516h2_8daaf6152771_b186095e22b6";
+  const elsewhere = signToken(
+    { alg: "HS256", claims: new Map([[-70000, { 0: FingerprintType.JA4, 1: ja4 }]]) },
+    HMAC_KEY,
+  );
+  const other = { fingerprint: { type: FingerprintType.JA4, value: "other" } };
+  // Under the default key there's no fingerprint claim to check.
+  verifyToken(elsewhere, "HS256", HMAC_KEY, other);
+  throwsCat(
+    () => verifyToken(elsewhere, "HS256", HMAC_KEY, { ...other, catnetprintLabel: -70000 }),
+    "InvalidNetworkFingerprintClaim",
+  );
+  verifyToken(elsewhere, "HS256", HMAC_KEY, {
+    fingerprint: { type: FingerprintType.JA4, value: ja4 },
+    catnetprintLabel: -70000,
+  });
+  // The label only applies to the fingerprint check, and can't be a registered claim.
+  assert.throws(() => verifyToken(elsewhere, "HS256", HMAC_KEY, { catnetprintLabel: -70000 }), TypeError);
+  assert.throws(() => verifyToken(elsewhere, "HS256", HMAC_KEY, { ...other, catnetprintLabel: 4 }), TypeError);
+});
+
+// --- Argument checking
+
+test("misspelled or mistyped options are rejected", () => {
+  const bytes = signToken({ alg: "HS256" }, HMAC_KEY);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, { expectedIssuer: "x" }), {
+    name: "TypeError",
+    message: /unknown option "expectedIssuer"/,
+  });
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, { now: "soon" }), TypeError);
+  assert.throws(() => verifyToken(bytes, "HS512", HMAC_KEY), TypeError);
+  assert.throws(() => signToken({ alg: "HS256", issuer: "x" }, HMAC_KEY), /unknown option "issuer"/);
+  assert.throws(() => signToken({ alg: "HS256", exp: 1, expiresIn: 1 }, HMAC_KEY), TypeError);
+  assert.throws(() => signToken({ alg: "HS256", claims: { 1: "iss" } }, HMAC_KEY), /registered claim/);
+  assert.throws(() => signToken(undefined, HMAC_KEY), TypeError);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, { fingerprint: { type: 99, value: "" } }), TypeError);
+  // Options must be plain objects: a Map's entries would otherwise be ignored,
+  // skipping the checks they ask for.
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, new Map([["issuer", "x"]])), /plain object/);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, new (class Options { issuer = "x"; })()), /plain object/);
+  assert.throws(() => signToken(new Map([["alg", "HS256"]]), HMAC_KEY), /plain object/);
+  assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, []), /plain object/);
+});
+
+// --- CBOR values
+
+test("claim values round-trip through CBOR", () => {
+  const values = new Map([
+    [200, 0],
+    [201, -1],
+    [202, Number.MAX_SAFE_INTEGER],
+    [203, 9007199254740993n],
+    [204, -9223372036854775808n],
+    [205, 1.5],
+    [206, "text"],
+    [207, Uint8Array.of(0, 255)],
+    [208, null],
+    [209, [1, "two", [3]]],
+    [210, new Map([[-1, "neg"], [1, new Map([[2, "nested"]])]])],
+    [211, { tag: 52, value: Uint8Array.of(192, 0, 2, 1) }],
+    [212, { tag: 2n ** 64n - 1n, value: "big tag" }],
+    [213, { float: 2 }],
+    [214, Buffer.from("buffer")],
+  ]);
+  const token = decodeToken(signToken({ alg: "HS256", claims: values }, HMAC_KEY));
+  const claims = token.claims();
+  assert.equal(claims.get(202), Number.MAX_SAFE_INTEGER);
+  assert.equal(claims.get(203), 9007199254740993n);
+  assert.equal(claims.get(204), -9223372036854775808n);
+  assert.equal(claims.get(205), 1.5);
+  assert.deepEqual(claims.get(207), Uint8Array.of(0, 255));
+  assert.equal(claims.get(208), null);
+  assert.deepEqual(claims.get(209), [1, "two", [3]]);
+  assert.deepEqual(claims.get(210), new Map([[-1, "neg"], [1, new Map([[2, "nested"]])]]));
+  assert.deepEqual(claims.get(211), { tag: 52, value: Uint8Array.of(192, 0, 2, 1) });
+  assert.deepEqual(claims.get(212), { tag: 2n ** 64n - 1n, value: "big tag" });
+  // A float decodes to a plain number, so an integral one reads back as 2.
+  assert.equal(claims.get(213), 2);
+  assert.deepEqual(claims.get(214), new Uint8Array(Buffer.from("buffer")));
+  // Plain objects with integer keys are maps too; decoded maps are Maps.
+  const fromObject = decodeToken(signToken({ alg: "HS256", claims: { 300: { 1: "a", "-2": "b" } } }, HMAC_KEY));
+  assert.deepEqual(fromObject.claim(300), new Map([[-2, "b"], [1, "a"]]));
+});
+
+test("nesting is limited exactly where the decoder's limit is", () => {
+  // The claim value is at depth 1 below the claims map; the decoder rejects
+  // a container or tag at depth 32.
+  const nest = (levels, leaf) => {
+    let value = leaf;
+    for (let i = 0; i < levels; i++) value = [value];
+    return value;
+  };
+  const roundTrip = (value) =>
+    decodeToken(signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY)).claim(100);
+  // 31 levels of arrays sign and decode; a scalar (even a { float }) at depth
+  // 32 is fine.
+  assert.deepEqual(roundTrip(nest(31, 1)), nest(31, 1));
+  assert.deepEqual(roundTrip(nest(31, { float: 1.5 })), nest(31, 1.5));
+  assert.deepEqual(roundTrip(nest(30, { tag: 1, value: 0 })), nest(30, { tag: 1, value: 0 }));
+  // A 32nd container, map or tag is rejected before signing.
+  const tooDeep = /nested at most 31 levels/;
+  assert.throws(() => roundTrip(nest(32, 1)), tooDeep);
+  assert.throws(() => roundTrip(nest(31, new Map([[1, 2]]))), tooDeep);
+  assert.throws(() => roundTrip(nest(31, { 1: 2 })), tooDeep);
+  assert.throws(() => roundTrip(nest(31, { tag: 1, value: 0 })), tooDeep);
+});
+
+test("booleans round-trip as CBOR booleans", () => {
+  const token = decodeToken(signToken({ alg: "HS256", claims: { 100: true, 101: [false, { 1: true }] } }, HMAC_KEY));
+  assert.equal(token.claim(100), true);
+  assert.deepEqual(token.claim(101), [false, new Map([[1, true]])]);
+});
+
+test("payload() has every claim as encoded", () => {
+  const now = currentTimestamp();
+  const token = decodeToken(
+    signToken({ alg: "HS256", iss: "i", aud: ["a", "b"], exp: now + 60, cti: Uint8Array.of(9), claims: { 100: "x" } }, HMAC_KEY),
+  );
+  assert.deepEqual(
+    token.payload(),
+    new Map([
+      [1, "i"],
+      [3, ["a", "b"]],
+      [4, now + 60],
+      [7, Uint8Array.of(9)],
+      [100, "x"],
+    ]),
+  );
+  // claims() leaves out the registered ones.
+  assert.deepEqual(token.claims(), new Map([[100, "x"]]));
+  // A single-string aud stays a string.
+  assert.equal(decodeToken(signToken({ alg: "HS256", aud: "a" }, HMAC_KEY)).payload().get(3), "a");
+});
+
+test("a text-string kid from another issuer reads back as text", () => {
+  // Protected header {1: 5, 4: "abc"}: alg HMAC, kid as a text string.
+  const protectedHeader = Uint8Array.of(0xa2, 0x01, 0x05, 0x04, 0x63, 0x61, 0x62, 0x63);
+  const payload = Uint8Array.of(0xa1, 0x01, 0x61, 0x69); // {1: "i"}
+  const macInput = Uint8Array.of(0x84, 0x64, ...new TextEncoder().encode("MAC0"), 0x48, ...protectedHeader, 0x40, 0x44, ...payload);
+  const tag = crypto.createHmac("sha256", HMAC_KEY).update(macInput).digest();
+  const token = verifyToken(
+    Uint8Array.of(0xd1, 0x84, 0x48, ...protectedHeader, 0xa0, 0x44, ...payload, 0x58, 0x20, ...tag),
+    "HS256",
+    HMAC_KEY,
+  );
+  assert.equal(token.keyId, "abc");
+  assert.equal(token.keyIdText, "abc");
+  // A byte-string kid that isn't UTF-8 has no text form.
+  assert.equal(decodeToken(signToken({ alg: "HS256", kid: Uint8Array.of(0xff) }, HMAC_KEY)).keyIdText, undefined);
+});
+
+test("values CBOR can't hold are rejected", () => {
+  const sign = (value) => signToken({ alg: "HS256", claims: { 100: value } }, HMAC_KEY);
+  assert.throws(() => sign(undefined), /undefined/);
+  assert.throws(() => sign(2 ** 53), /bigint/);
+  assert.throws(() => sign(2n ** 63n), /64-bit/);
+  assert.throws(() => sign({ name: "x" }), /isn't an integer claim label/);
+  assert.throws(() => sign({ tag: 1 }), /exactly \{ tag, value \}/);
+  assert.throws(() => sign(new Map([[1, "a"], [1n, "b"]])), /duplicate map key 1/);
+  // String Map keys are reserved for text keys, not read as labels.
+  assert.throws(() => sign(new Map([["one", 1]])), /text map keys aren't supported yet/);
+  assert.throws(() => sign(new Map([["12", 1]])), /text map keys aren't supported yet/);
+  // A plain object's keys are always labels.
+  assert.deepEqual(
+    decodeToken(signToken({ alg: "HS256", claims: new Map([[900, { 12: 1 }]]) }, HMAC_KEY)).claims().get(900),
+    new Map([[12, 1]]),
+  );
+  assert.throws(() => sign(new Date()), /can't encode/);
+  const cyclic = [];
+  cyclic.push(cyclic);
+  assert.throws(() => sign(cyclic), /nested at most/);
+});
+
+// --- Interop
+
+test("draft-ietf-moq-c4m-02 Appendix A.7 vectors", () => {
+  const options = {
+    now: DRAFT_TIME,
+    issuer: "https://auth.example.com",
+    audience: "https://relay.example.com",
+  };
+  const token = verifyToken(fromHex(VALID_BASIC_HEX), "HS256", DRAFT_KEY, options);
+  assert.equal(token.issuer, "https://auth.example.com");
+  throwsCat(
+    () => verifyToken(fromHex(INVALID_WRONG_AUDIENCE_HEX), "HS256", DRAFT_KEY, options),
+    "InvalidAudience",
+  );
+  throwsCat(
+    () => verifyToken(fromHex(INVALID_TAMPERED_SIGNATURE_HEX), "HS256", DRAFT_KEY, options),
+    "SignatureVerification",
+  );
+});
+
+test("node:crypto checks our HS256 MAC and PS256 signature over the RFC 9052 input", () => {
+  const mac0 = signToken({ alg: "HS256", iss: "i" }, HMAC_KEY);
+  const { toBeSigned: macInput, signature: tag } = coseParts(mac0, "MAC0");
+  assert.deepEqual(new Uint8Array(crypto.createHmac("sha256", HMAC_KEY).update(macInput).digest()), tag);
+
+  const sign1 = signToken({ alg: "PS256", iss: "i" }, PS256.priv);
+  const { toBeSigned, signature } = coseParts(sign1, "Signature1");
+  const publicKey = crypto.createPublicKey({ key: Buffer.from(PS256.pub), format: "der", type: "spki" });
+  assert.ok(
+    crypto.verify("sha256", toBeSigned, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 }, signature),
+  );
+});
+
+// node:crypto (like WebCrypto) doesn't normalize ECDSA signatures, so about
+// half are high-S. COSE doesn't require low-S and this library accepts both,
+// so tokens other ES256 signers produce verify either way.
+test("ES256 tokens signed by node:crypto verify, low-S and high-S", () => {
+  const n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+  const template = signToken({ alg: "ES256", iss: "node" }, ES256.priv);
+  const { toBeSigned, signatureAt } = coseParts(template, "Signature1");
+  const privateKey = crypto.createPrivateKey({ key: Buffer.from(ES256.priv), format: "der", type: "pkcs8" });
+
+  const seen = { low: 0, high: 0 };
+  for (let i = 0; i < 64 && (seen.low === 0 || seen.high === 0); i++) {
+    const signature = crypto.sign("sha256", toBeSigned, { key: privateKey, dsaEncoding: "ieee-p1363" });
+    const s = BigInt(`0x${signature.subarray(32).toString("hex")}`);
+    seen[s > n / 2n ? "high" : "low"]++;
+    const token = Uint8Array.from(template);
+    token.set(signature, signatureAt + 2); // after the 2-byte bstr head
+    assert.equal(verifyToken(token, "ES256", ES256.pub).issuer, "node");
+  }
+  assert.ok(seen.low > 0 && seen.high > 0, `expected both kinds: ${JSON.stringify(seen)}`);
+});
+
+// --- Helpers
+
+test("base64url helpers", () => {
+  const bytes = Uint8Array.of(0xfb, 0xff, 0x00, 0x10);
+  const text = base64UrlEncode(bytes);
+  assert.equal(text, "-_8AEA");
+  assert.deepEqual(base64UrlDecode(text), bytes);
+  assert.deepEqual(base64UrlDecode(`${text}==`), bytes);
+  assert.throws(() => base64UrlDecode("not base64!"), TypeError);
+});
+
+test("pemToDer rejects key formats the library can't use", () => {
+  assert.throws(() => pemToDer("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"), /PKCS#1\/SEC1/);
+  assert.throws(() => pemToDer("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"), /unsupported PEM type/);
+  assert.throws(() => pemToDer("no pem here"), TypeError);
+});
+
+test("CommonJS require works too", async () => {
+  const { createRequire } = await import("node:module");
+  const cat = createRequire(import.meta.url)("@fastly/common-access-token");
+  assert.equal(typeof cat.signToken, "function");
+  assert.equal(cat.ClaimKey.Catu, 312);
+});
+
+// --- 0.6.0 conformance: cnf, catnip, catm, catreplay under MoQ, notRelevant
+
+test("a cnf-bound token needs a verified proof of possession", () => {
+  const bound = (jkt) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Cnf, { 323: jkt }]]) }, HMAC_KEY);
+  const token = bound(new Uint8Array(32).fill(7));
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(token, "HS256", HMAC_KEY, { dpopVerified: true });
+  // A jkt that isn't a 32-byte thumbprint is malformed either way.
+  throwsCat(
+    () => verifyToken(bound(new Uint8Array(31)), "HS256", HMAC_KEY, { dpopVerified: true }),
+    "InvalidClaimValue",
+  );
+});
+
+test("catdpop settings are exposed for the proof verifier", () => {
+  const token = decodeToken(
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { 0: 30, 1: 1 }]]) }, HMAC_KEY),
+  );
+  assert.deepEqual(token.dpopSettings(), { window: 30, jti: "mayDetectReplay" });
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).dpopSettings(), undefined);
+  const critical = decodeToken(
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { [-1]: [7] }]]) }, HMAC_KEY),
+  );
+  throwsCat(() => critical.dpopSettings(), "InvalidClaimValue");
+});
+
+test("catnip is checked against the client's IP and ASN", () => {
+  const nip = (entries) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catnip, entries]]) }, HMAC_KEY);
+  const prefix24 = { tag: 52, value: [24, new Uint8Array([203, 0, 113])] };
+  const token = nip([prefix24, 64512]);
+  verifyToken(token, "HS256", HMAC_KEY, { clientIp: "203.0.113.7" });
+  verifyToken(token, "HS256", HMAC_KEY, { clientAsn: 64512 });
+  throwsCat(
+    () => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "198.51.100.1", clientAsn: 1 }),
+    "InvalidNetworkClaim",
+  );
+  // No context: unverified. Declared not relevant: accepted.
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
+  verifyToken(token, "HS256", HMAC_KEY, { notRelevant: [ClaimKey.Catnip] });
+  // A full address is invalid in an unencrypted token, unless opted in.
+  const full = nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]);
+  throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
+  verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
+  assert.throws(() => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "not-an-ip" }), TypeError);
+});
+
+test("catm methods match exactly", () => {
+  const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catm, ["GET"]]]) }, HMAC_KEY);
+  verifyToken(token, "HS256", HMAC_KEY, { method: "GET" });
+  throwsCat(() => verifyToken(token, "HS256", HMAC_KEY, { method: "get" }), "InvalidMethodClaim");
+});
+
+test("notRelevant is limited and can't contradict the context", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  for (const key of [ClaimKey.Aud, ClaimKey.Catv, ClaimKey.Cnf, ClaimKey.Catreplay]) {
+    assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { notRelevant: [key] }), TypeError);
+  }
+  assert.throws(
+    () => verifyToken(bare, "HS256", HMAC_KEY, { uri: "https://a.example/", notRelevant: [ClaimKey.Catu] }),
+    TypeError,
+  );
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { notRelevant: ["catu"] }), TypeError);
+});
+
+test("ClaimKey.Geohash is the CTA-5009 key", () => {
+  assert.equal(ClaimKey.Geohash, 282);
+});
+
+// --- CTA-5007-B A.3: the same claims signed three ways, against the Annex B
+// keys. The published "ES256" key is on secp256k1 (an erratum); the tokens
+// verify with the P-256 key for the same private scalar.
+
+const ANNEX_B_HMAC_KEY_B64 = "i2p+my+r4Cne2k/1E/Isz6yP/RajEXBAtr+kMlbuZOc=";
+const ANNEX_B_RSA_SPKI_B64 = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAkbPhQmOQgvp6FOfF5Awu83As7VE2PTbienLi7I82W6XUR4brJhEU5ZB7ihJsGzwVZpn+ZJxmWQmPkuGAmJPYClMXDvkkAxlziVAM8x7T17WUcqpuQYaHgBa8/7gy5bZafCQhfAy7sgE5bv7rEoCb+kwwnEt7fhq0XWd3cyj3xdhu1rpZ5/31ifKgEjgCJM3WRSi/6JmFV6IWLCsqNHc/pF+cAKMv2y3AP4/ql5iGxFiNsNmTqN+VVsuMxvidyXplsnJDD4L5ijICK05pK+5XwLeKFCHsDYwF0/K0VBsVXqzGdfomxGlVhThYt+zcdSbi6gjxSovpNRfB7nGuWxz1hH6E1J5U0VJvl0Z0OGCK1uUzwXAng4mEr09RAkukFRp6kFmUmDpxywByrtfNEBCkWtnlkSkm9IVDzlaH6byBIy434HSem5wwPBDvQ1qGeBPC44VtV1JmvQxDzJC7e7MQo6HL5XEHqaXWPhcYkoX4O5W2ToxlOduTEeimYxhCa/FfAgMBAAE=";
+const DERIVED_P256_SPKI_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbg6feR1RyzBApHYf3SCYQlz00+9hNMFTO0w55NgvMqLcuMTM4fI3oJ4tjbLZI7ao6nvqmK7Tk18qr8c0gnOXHg==";
+const A3 = [
+  ["ES256", "0oRDoQEmoFghogQaZVPxABkBOKEDoQFyL2IwNGM4MGJmNzRmZjAyYjQvWEDVGGAUXf_umBNaCwvXTr6vu9zqIuK-N3Cn8AqMq7gJD9PE9V2NyR7Nswch-Y7tY6dDf6gCKGuUEoJXt1PfNudF", DERIVED_P256_SPKI_B64],
+  ["PS256", "0oREoQE4JKBYIaIEGmVT8QAZATihA6EBci9iMDRjODBiZjc0ZmYwMmI0L1kBgAHDw7K6jWc72GXVM9Y0qkShGYZsT7fD6dW3wRKfd7NGM7_ZLizUT3PWOkbpHIOUlKM8XzfFrMO1bfldedskhlb556s2mRNUMwUl-dGYf6yEpcgRsX4vyR1qBuZropgm34-uAot-cdJ2rYibprOITlgVIFskFv_6egRLnPjoEF0hgMBLVAnnP8vqAb_OLGL3FR8WdxLdCom3X1ZpAysYqBMceTC-jdvbx9rNP8mKihlfMQx8zS57tRZNAuLBznPlNEuJjS4kZoIe8URDUYkL9YxU-oU2TX4lj3XSjv7OUaUvAyDNMen2zKCIFzs1m8wE1h1kz2b7JM0E2oFNGy1pBufQI3yjXBjrbwsKhum9tiHbiHeg70abLqWw6PRAVX2agI-YmQ1Fx_c3VZ6GksuUZvd4wOaRYzKSQAhlL7M26mktza6PQxyA5p5ANZrzymK0b4CYWEmgv07reJB_ocEBQ4SU9zEWudcqZle4DUgMRpLU-a-mZ5BAX84do5PTqsBNlQ", ANNEX_B_RSA_SPKI_B64],
+  ["HS256", "0YRDoQEFoFghogQaZVPxABkBOKEDoQFyL2IwNGM4MGJmNzRmZjAyYjQvWCDrzYuMLoWS2FuuX2tHdGlm3EZczlfhU3_lNeALlWhE6Q", ANNEX_B_HMAC_KEY_B64],
+];
+
+test("CTA-5007-B A.3 tokens verify under every algorithm", () => {
+  const uri = "https://cdn.example.com/b04c80bf74ff02b4/manifest.m3u8";
+  for (const [alg, token, key] of A3) {
+    const bytes = base64UrlDecode(token);
+    verifyToken(bytes, alg, fromB64(key), { now: 1699999800, uri });
+    throwsCat(() => verifyToken(bytes, alg, fromB64(key), { now: 1700000000, uri }), "Expired");
+    throwsCat(
+      () => verifyToken(bytes, alg, fromB64(key), { now: 1699999800, uri: "https://cdn.example.com/other/a.m3u8" }),
+      "InvalidUriClaim",
+    );
+  }
+});
+
+test("error messages use the JavaScript option names", () => {
+  const nip = signToken(
+    { alg: "HS256", claims: new Map([[ClaimKey.Catnip, [64512]]]) },
+    HMAC_KEY,
+  );
+  assert.throws(
+    () => verifyToken(nip, "HS256", HMAC_KEY, { clientIp: "203.0.113.7", notRelevant: [ClaimKey.Catnip] }),
+    (e) => e instanceof TypeError && /notRelevant/.test(e.message) && /clientIp/.test(e.message) && !/_/.test(e.message.replace(/options: /, "")),
+  );
+  assert.throws(
+    () => verifyToken(nip, "HS256", HMAC_KEY),
+    (e) => e.code === "UnverifiedClaim" && /clientIp or clientAsn/.test(e.message) && /notRelevant/.test(e.message),
+  );
+  const bound = signToken(
+    { alg: "HS256", claims: new Map([[ClaimKey.Cnf, { 323: new Uint8Array(32) }]]) },
+    HMAC_KEY,
+  );
+  assert.throws(
+    () => verifyToken(bound, "HS256", HMAC_KEY),
+    (e) => e.code === "UnverifiedClaim" && /dpopVerified/.test(e.message),
+  );
+});
+
+test("byte arguments must be Uint8Arrays", () => {
+  // wasm-bindgen would copy a string as zero bytes: as an HMAC key, a secret
+  // anyone could MAC with.
+  const zeroKey = new Uint8Array(32);
+  const forged = signToken({ alg: "HS256" }, zeroKey);
+  const stringKey = "abcdefghijklmnopqrstuvwxyzabcdef";
+  for (const call of [
+    () => verifyToken(forged, "HS256", stringKey),
+    () => decodeToken(forged).verifySignature("HS256", stringKey),
+    () => signToken({ alg: "HS256" }, stringKey),
+    () => verifyToken(base64UrlEncode(forged), "HS256", zeroKey),
+    () => decodeToken(Array.from(forged)),
+    () => base64UrlEncode("abc"),
+  ]) {
+    assert.throws(call, (e) => e instanceof TypeError && /must be a Uint8Array/.test(e.message));
+  }
+  // A Node.js Buffer is a Uint8Array.
+  verifyToken(Buffer.from(forged), "HS256", Buffer.from(zeroKey));
+});
+
+test("options that would silently disable a check are rejected", () => {
+  const bare = signToken({ alg: "HS256" }, HMAC_KEY);
+  assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: [] }), TypeError);
+  assert.throws(
+    () => verifyToken(bare, "HS256", HMAC_KEY, { verifyExp: false, requireExp: true }),
+    TypeError,
+  );
+  throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { requireExp: true }), "MissingClaim");
+});

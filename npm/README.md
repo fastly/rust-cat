@@ -1,0 +1,279 @@
+# @fastly/common-access-token
+
+Create and verify [Common Access Tokens](https://github.com/fastly/rust-cat)
+(CAT: CBOR, COSE and CWT tokens for HTTP authorization) from JavaScript and
+TypeScript, in browsers and Node.js 22 or later. It's the
+[`common-access-token`](https://crates.io/crates/common-access-token) Rust
+crate compiled to WebAssembly, so the two produce and accept the same tokens.
+
+Supports HS256 (HMAC-SHA256), ES256 (ECDSA P-256) and PS256 (RSASSA-PSS).
+
+**Fastly Compute:** JavaScript on Fastly Compute can't load WebAssembly modules
+(its runtime has no `WebAssembly` global), so this package doesn't run there.
+Fastly Compute services written in Rust can use the `common-access-token`
+crate directly.
+
+## Usage
+
+```js
+import { signToken, verifyToken, base64UrlEncode } from "@fastly/common-access-token";
+
+const key = new TextEncoder().encode("a-shared-secret-of-at-least-32-bytes");
+
+const bytes = signToken(
+  { alg: "HS256", kid: "key-1", iss: "https://auth.example.com", expiresIn: 3600 },
+  key,
+);
+const header = base64UrlEncode(bytes); // to send in a URL or header
+
+// Checks the signature, then the claims: exp and nbf, plus any you ask for.
+const token = verifyToken(bytes, "HS256", key, { issuer: "https://auth.example.com" });
+console.log(token.issuer, token.expiration);
+```
+
+The same import works in Node.js (ESM or `require`) and in browsers and
+bundlers. There is no `init()` to call: the browser build loads the
+WebAssembly module before its exports are used.
+
+### Signing
+
+`signToken(spec, key)` returns the token's CBOR bytes. `spec` fields:
+
+| Field | Type | |
+|---|---|---|
+| `alg` | `"HS256" \| "ES256" \| "PS256"` | required |
+| `kid`, `unprotectedKid` | `string \| Uint8Array` | key ID in the protected or unprotected header (not both); a string is written as UTF-8 bytes, as COSE requires |
+| `iss`, `sub` | `string` | |
+| `aud` | `string \| string[]` | |
+| `exp`, `nbf`, `iat` | `number` | Unix seconds |
+| `expiresIn` | `number` | seconds from now; instead of `exp` |
+| `cti` | `Uint8Array` | |
+| `claims` | `Map` or object | other claims by integer label, such as the CAT claims |
+
+### Verifying
+
+`verifyToken(bytes, alg, key, options?)` decodes the token, checks that its
+`alg` is the one you expect, verifies the signature, and checks the claims. It
+returns a `Token`, or throws.
+
+`decodeToken(bytes)` decodes without verifying. Treat what you read from it as
+untrusted until `token.verifySignature(alg, key)` and
+`token.verifyClaims(options)` pass.
+
+Options:
+
+| Option | |
+|---|---|
+| `now` | the current time in Unix seconds (default `Date.now()`) |
+| `verifyExp`, `verifyNbf` | check `exp` / `nbf` when present (default `true`) |
+| `requireExp` | reject tokens without `exp` |
+| `issuer` | expected `iss`; tokens without one are rejected |
+| `audience` | the audience, or audiences (`string[]`), this recipient answers to; a token whose `aud` lists none of them, or that has no `aud`, is rejected |
+| `skipAudienceCheck` | accept a token's `aud` without matching it — **not CTA-5007-B conformant**, for deployments that have agreed with their issuers not to enforce `aud` |
+| `skipCatvCheck` | accept a token whatever its `catv` holds — **not CTA-5007-B conformant**, for issuers known to emit a `catv` other than 1 |
+| `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
+| `uri` | request URI, checked against `catu` |
+| `method` | HTTP method, checked against `catm` (exactly: `GET` isn't `get`) |
+| `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
+| `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
+| `notRelevant` | restrictive claims that can't apply to this recipient (`ClaimKey.Catu`, `Catm`, `Catnip`, `Catnetprint`) |
+| `dpopVerified` | set once you've verified the proof of possession a `cnf`-bound token requires (for `jkt`, its DPoP proof) |
+| `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
+| `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
+| `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` |
+
+`aud` is different: CTA-5007-B requires every recipient to check it, so a
+token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
+`audience` (or opt out with `skipAudienceCheck`). A token without an `aud`
+is accepted unless `audience` or `requireAud` is set.
+
+`catv` is always checked too, before any other claim. A token without one is
+version 1. A `catv` other than the unsigned integer 1 is rejected:
+another version with `UnsupportedVersion`, and any other value with
+`InvalidClaimValue`. `skipCatvCheck` opts out.
+
+A token that restricts the request (`catu`, `catm`, `catnip`, `catnetprint`)
+is checked against the context you pass: `uri`, `method`, `clientIp` and
+`clientAsn`, `fingerprint`. If you don't pass it, the token is rejected
+(`UnverifiedClaim`), since CTA-5007-B accepts a claim only if what it asserts
+is true or not relevant to the recipient. Pass every piece of request context
+you have; list a claim that genuinely can't apply to you (such as `catm` for a
+recipient that serves no HTTP methods) in `notRelevant`, which otherwise isn't
+conformant. `catreplay` is checked when you pass `tokenSeenBefore`.
+
+A token with a `cnf` claim is bound to a key, and this library doesn't verify
+proofs of possession: it's rejected unless you verify the proof (for `jkt`, a
+DPoP proof) yourself and pass `dpopVerified: true`. `token.dpopSettings()`
+returns the token's `catdpop` settings (`window`, `jti`) to apply when you do.
+
+Contradictory options (`skipAudienceCheck` with `audience`, or a `notRelevant`
+claim whose context you also pass) throw a `TypeError`.
+
+Unknown option names throw a `TypeError`, so a typo can't silently turn a
+check off.
+
+### Keys
+
+- **HS256**: the raw shared secret, at least 32 bytes.
+- **ES256 / PS256**: a PKCS#8 DER private key to sign, and an SPKI DER public
+  key to verify. `pemToDer` converts `PRIVATE KEY` and `PUBLIC KEY` PEM blocks.
+  WebCrypto exports these formats directly
+  (`crypto.subtle.exportKey("pkcs8" | "spki", key)`).
+
+Don't sign HS256 tokens in a browser: anyone who can read the page can read
+the secret. Verify ES256 or PS256 tokens there, and sign on a server.
+
+### CAT claims and constants
+
+Claim labels and claim-value codes are exported as enums: `ClaimKey`,
+`UriComponent`, `MatchType`, `ReplayValue`, `RenewalType`, `RenewalParam`,
+`NetprintParam`, `FingerprintType` and `MoqtAction`.
+
+```js
+import { ClaimKey, MatchType, ReplayValue, UriComponent, signToken } from "@fastly/common-access-token";
+
+signToken(
+  {
+    alg: "HS256",
+    expiresIn: 300,
+    claims: {
+      [ClaimKey.Catu]: {
+        [UriComponent.Scheme]: { [MatchType.Exact]: "https" },
+        [UriComponent.Host]: { [MatchType.Suffix]: ".example.com" },
+      },
+      [ClaimKey.Catm]: ["GET", "HEAD"],
+      [ClaimKey.Catreplay]: ReplayValue.Prohibited,
+    },
+  },
+  key,
+);
+```
+
+### Media over QUIC
+
+`moqt` and `moqt-reval` claims from
+[draft-ietf-moq-c4m-02](https://datatracker.ietf.org/doc/draft-ietf-moq-c4m/02/)
+have typed fields. Namespace fields and track names are strings (UTF-8) or
+`Uint8Array`s, and matching is bytewise.
+
+```js
+import { MoqtAction, signToken, verifyToken } from "@fastly/common-access-token";
+
+const bytes = signToken(
+  {
+    alg: "HS256",
+    expiresIn: 3600,
+    moqt: [
+      {
+        actions: [MoqtAction.PublishNamespace, MoqtAction.Publish],
+        namespace: ["example.com", "alice"], // exact matches
+        track: { prefix: "video-" },          // or { exact }, { suffix }
+      },
+    ],
+    moqtReval: 300, // recipients must revalidate every 300 s
+  },
+  key,
+);
+
+// A relay authorizing one action:
+const token = verifyToken(bytes, "HS256", key, {
+  moqt: { action: MoqtAction.Publish, namespace: ["example.com", "alice"], track: "video-hd" },
+  moqtRevalidation: 60, // omit if you can't revalidate; such tokens are then rejected
+});
+```
+
+With `moqt` set, tokens without a `moqt` claim are denied, as are tokens with
+`catreplay` 1 unless you pass `tokenSeenBefore` (whether the token was already
+accepted on another connection). `catm` doesn't apply to a MoQ action, but
+`catu` does: pass the connection URI (for WebTransport, the session URL) as
+`uri`.
+
+Approving a namespace action (`SubscribeNamespace`, `SubscribeTracks`) checks
+only the request's namespace, not what the action then delivers. Check each
+namespace or track before delivering it:
+
+```js
+if (token.moqtMatchesName(MoqtAction.SubscribeTracks, ["live"], trackName)) {
+  deliver(trackName);
+}
+```
+
+`token.moqtClaim()` and `token.moqtReval()` read the claims. IANA hasn't
+assigned their labels yet, so the defaults are the draft's placeholders
+(`ClaimKey.Moqt`, `ClaimKey.MoqtReval`); pass `moqtLabels` when signing or
+verifying, or a label to the readers, to use others.
+
+### Claim values
+
+| CBOR | JavaScript |
+|---|---|
+| integer | `number`, or `bigint` beyond ±(2^53 − 1) |
+| float | `number`, or `{ float: n }` to encode an integral value as a float |
+| text / byte string | `string` / `Uint8Array` (a Node.js `Buffer` works) |
+| array | `Array` |
+| map | `Map` with `number` keys, or a plain object with integer keys |
+| tag | `{ tag, value }` |
+| null | `null` |
+| boolean | `boolean` |
+
+Decoded maps are always `Map`s, and decoded floats are plain numbers.
+`undefined` isn't supported. Map types are keyed `number | string`: a
+`number` key is an integer label, and `string` keys are reserved for CBOR text
+keys, which aren't supported yet (a `Map` with a string key throws a
+`TypeError`; it isn't read as a label).
+
+`token.audience` is the `aud` claim as encoded: a string, or an array of
+strings. To match audiences use `token.audiences`, which is every audience in
+either form, or the `audience` verify option.
+
+`token.claims()` returns the claims other than the registered ones (1–7),
+which have their own getters (`issuer`, `audiences`, `expiration`, …).
+`token.payload()` returns every claim exactly as encoded, so an array `aud`
+stays an array. `token.keyId` is the key ID as encoded (usually a
+`Uint8Array`); `token.keyIdText` reads it as UTF-8 text.
+
+### Errors
+
+Tokens that fail to decode, sign or verify throw an `Error` with
+`name === "CatError"` and a `code`, such as `"Expired"`,
+`"SignatureVerification"` or `"InvalidUriClaim"` (the `CatErrorCode` type
+lists them all). Bad arguments throw a `TypeError`.
+
+```js
+try {
+  verifyToken(bytes, "ES256", publicKey, { uri: request.url });
+} catch (e) {
+  if (e.name === "CatError" && e.code === "Expired") {
+    // ask for a new token
+  }
+  throw e;
+}
+```
+
+## Bundlers
+
+The browser build finds its `.wasm` file with
+`new URL("…_bg.wasm", import.meta.url)` and uses top-level await. Vite and
+webpack 5 handle both without configuration (the tests bundle an app with
+each and run it in Chromium). Other tools may need to be told to copy the
+`.wasm` file next to the JavaScript.
+
+## Building from source
+
+From this directory, with the `wasm32-unknown-unknown` Rust target and
+`wasm-bindgen-cli` at the version of the `wasm-bindgen` crate in `Cargo.lock`
+(the build prints the install command if it's missing):
+
+```sh
+npm install
+npm run build        # or build:dev for a faster, unoptimized build
+npm test             # Node.js tests, type checks, and headless Chromium tests
+                     # (the web build directly, and bundled by Vite and webpack)
+```
+
+Set `CAT_BROWSER_CHANNEL=chrome` to run the browser test in an installed
+Chrome instead of Playwright's Chromium (`npx playwright install chromium`).
+
+## License
+
+MIT

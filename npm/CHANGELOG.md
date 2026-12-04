@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to `@fastly/common-access-token` are documented in this
+file. It's versioned separately from the `common-access-token` crate.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- The first version: `signToken`, `verifyToken`, `decodeToken` and the `Token`
+  class for HS256, ES256 and PS256 tokens; `CatError` codes; claim-label and
+  claim-value enums; `base64UrlEncode`, `base64UrlDecode`, `pemToDer` and
+  `currentTimestamp`. Typed Media over QUIC (draft-ietf-moq-c4m-02) support:
+  `moqt` / `moqtReval` when signing, `moqt` requests and their options when
+  verifying, and `Token.moqtClaim`, `moqtReval` and `moqtMatchesName`.
+  A token that has an `aud` is rejected (`UnverifiedClaim`) unless
+  `verifyToken` is given the `audience` (a string or several) the recipient
+  answers to, as CTA-5007-B 4.6.2 requires; `skipAudienceCheck` is an explicit,
+  non-conformant opt-out. A `catv` other than 1 is rejected
+  (`UnsupportedVersion`, or `InvalidClaimValue` for another type), as
+  CTA-5007-B 4.6.8 requires; `skipCatvCheck` is the non-conformant opt-out.
+  `ClaimKey.Catnetprint` (network fingerprint) uses the provisional
+  private-use key -66000, and `catnetprintLabel` reads it under another key.
+  Tokens carrying `catu`, `catm`, `catnip` or `catnetprint` are checked
+  against the request context passed (`uri`, `method`, `clientIp` /
+  `clientAsn`, `fingerprint`) and rejected (`UnverifiedClaim`) without it,
+  unless listed in `notRelevant`; `catm` is exact and doesn't apply under
+  `moqt`. `allowUnencryptedPreciseCatnip` is the non-conformant opt-out for
+  precise `catnip` entries. A `cnf`-bound token is rejected unless
+  `dpopVerified` is set, and `Token.dpopSettings()` returns its `catdpop`
+  settings. Under `moqt`, `catreplay` 1 needs `tokenSeenBefore`. New codes:
+  `InvalidNetworkClaim`. `ClaimKey.Geohash` (282). Contradictory verify
+  options (`skipAudienceCheck` with `audience`, `notRelevant` with that
+  claim's context, or a claim `notRelevant` can't list) throw a `TypeError`.
+  Byte arguments (keys and token bytes) must be `Uint8Array`s (a Node.js
+  `Buffer` is one); anything else throws a `TypeError`, rather than being
+  copied as zero bytes. An empty `audience` array, and `requireExp` with
+  `verifyExp: false`, throw a `TypeError` rather than silently disabling the
+  check. Map types are keyed `number | string`; string `Map` keys are
+  reserved for text keys and rejected until those are supported.
+  `Token.audience` is the `aud` claim as encoded (a string or an array) and
+  `Token.audiences` is every audience in either form. `Token.payload()`
+  returns every claim as encoded, and CBOR booleans map to
+  JS booleans. A string `kid` is written as UTF-8 bytes (COSE requires a byte
+  string), and `Token.keyIdText` reads a key ID back as text. One package
+  serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
+  TypeScript declarations. Built from the unreleased `common-access-token`
+  0.6.0, including the `js` feature.
