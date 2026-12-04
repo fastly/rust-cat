@@ -499,10 +499,11 @@ token
 
 ### Claim support
 
-Every claim CTA-5007-B defines has a builder, which refuses values the
+Every CAT claim with an assigned key has a builder, which refuses values the
 specification doesn't allow, and `TokenBuilder::validate_claims` applies the
-same checks to claims built by hand. Verification handles each as the
-specification requires:
+same checks to claims built by hand. The composition claims (such as `or` and
+`and`) aren't supported yet, as their keys are still to be assigned.
+Verification handles each claim as the specification requires:
 
 | Claim | Key | Builder | Verification |
 |---|---|---|---|
@@ -526,6 +527,7 @@ specification requires:
 | `catnetprint` | -66000 (provisional) | `catnetprint::create` | restrictive: `fingerprint_type` and `fingerprint_value` |
 | `cnf` | 8 | `custom_cbor` | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
 | `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |
+| composition (`or`, `and`) | not yet assigned | none | not supported; ignored as unknown claims |
 
 "Restrictive" claims reject a token when their context isn't passed, unless
 declared `not_relevant` (see [Restrictive claims](#restrictive-claims)).

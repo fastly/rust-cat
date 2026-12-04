@@ -128,10 +128,8 @@ nothing by default.
   where there's no HTTP request at all (for example, MoQ over native QUIC).
 - An issuer that compares `moqt` claims byte for byte, or hard-codes their
   encoding, should expect scope actions sorted and deduplicated.
-- `VerificationOptions` has new public fields (`request_headers`, `alpn`,
-  `client_country`, `client_region`, `client_geohash` and the precise-geohash
-  opt-out), so a struct literal must end in `..VerificationOptions::new()`,
-  as since 0.5; the builder methods are unaffected.
+- The new verification options are builder methods on `VerificationOptions`,
+  which is `#[non_exhaustive]`, so adding them breaks no caller.
 
 ### Added
 
