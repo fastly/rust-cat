@@ -133,6 +133,7 @@ fn an_invalid_catgeoiso3166_code_makes_the_token_invalid() {
     for options in [
         VerificationOptions::new().client_region("CA"),
         VerificationOptions::new().client_country("ZZ"),
+        VerificationOptions::new().client_country("US-CA"),
         VerificationOptions::new()
             .client_country("US")
             .client_region("CALIF"),

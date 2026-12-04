@@ -1602,6 +1602,14 @@ impl VerificationOptions {
                 ))
             }
             (Some(country), region) => {
+                // The region goes in client_region; a subdivision code here
+                // would otherwise only fail once a claim is matched.
+                if country.contains('-') {
+                    return Err(Error::InvalidOptions(format!(
+                        "client_country: {country:?} isn't a country code; give the country \
+                         alone (\"US\") and the region with client_region (\"CA\")"
+                    )));
+                }
                 let code = match region {
                     Some(region) => format!("{country}-{region}"),
                     None => country.clone(),

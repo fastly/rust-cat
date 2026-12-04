@@ -1152,6 +1152,10 @@ test("catalpn, catgeoiso3166 and geohash are checked only when their context is 
     (e) => e instanceof TypeError && /clientRegion needs clientCountry/.test(e.message),
   );
   assert.throws(() => verify(geo, { clientCountry: "ZZ" }), (e) => e instanceof TypeError && /clientCountry/.test(e.message));
+  assert.throws(
+    () => verify(geo, { clientCountry: "US-CA" }),
+    (e) => e instanceof TypeError && /clientCountry: "US-CA" isn't a country code/.test(e.message),
+  );
 
   // geohash: prefix match; longer than 4 characters needs opt-ins on both sides
   const hash = sign([[ClaimKey.Geohash, ["9q8y", "dr5r"]]]);
