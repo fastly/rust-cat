@@ -286,9 +286,14 @@ can be declared with `not_relevant`, by claim key:
 ```rust
 let options = VerificationOptions::new()
     .uri("https://cdn.example.com/video.m3u8")
-    .http_method("GET")
-    .not_relevant([cat_keys::CATNIP]); // this recipient never sees client IPs
+    .client_ip("203.0.113.7".parse().unwrap())
+    // This recipient serves a protocol with no HTTP methods.
+    .not_relevant([cat_keys::CATM]);
 ```
+
+Missing context isn't the same as a claim not applying: a recipient that
+doesn't know the client's IP should still reject a token restricted to some
+networks, which is the default.
 
 Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
 those four claims can be listed, and not while their context is also passed
@@ -296,8 +301,9 @@ those four claims can be listed, and not while their context is also passed
 since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
 WebTransport, the session URL).
 
-`catreplay` is checked when you pass `token_seen_before` (CTA-5007-B makes
-rejecting a replay a MAY), except under MoQ (see below). Claims this library
+`catreplay` is checked only with `verify_catreplay(true)` and
+`token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
+MAY; `token_seen_before` alone does nothing. Claims this library
 doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
 recipient doesn't understand: `catpor`, `catalpn`, `cath`, `catgeoiso3166`,
 `catgeocoord`, `geohash`, `catgeoalt`, `cattpk`, `catif`, `catifdata` and
