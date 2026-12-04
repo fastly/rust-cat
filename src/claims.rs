@@ -35,8 +35,8 @@ pub mod keys {
 }
 
 /// Type alias for claims map
-/// Type alias for claims map. Keys are [`MapKey`]s: CTA-5007-B §4.3.1 allows
-/// text claim labels as well as integers.
+/// Type alias for claims map. Keys are [`MapKey`]s: CWT claim labels can be
+/// text as well as integers (RFC 8392).
 pub type ClaimsMap = BTreeMap<MapKey, CborValue>;
 
 /// The `aud` (audience) claim: one audience or several

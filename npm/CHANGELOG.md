@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place. An empty `audience` array, and `requireExp` with
   `verifyExp: false`, throw a `TypeError` rather than silently disabling the
   check. Map keys (`MapKey`) are integers, text or arrays of those
-  (CTA-5007-B §4.3.1): a `Map`'s `string` keys are text, and a plain
+  (RFC 8392, RFC 9052; CTA-5007-B §4.6.13 and §4.9.1): a `Map`'s `string` keys are text, and a plain
   object's canonical integer keys (`/^(0|-?[1-9][0-9]*)$/`, within
   ±`Number.MAX_SAFE_INTEGER`) are integers and its other keys text. Decoded
   array keys are frozen arrays. `Token.claim` takes any `MapKey`. CBOR's

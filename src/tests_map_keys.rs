@@ -1,4 +1,5 @@
-//! Text and array map keys (CTA-5007-B §4.3.1), and CBOR simple values.
+//! Text and array map keys (RFC 8392, RFC 9052; CTA-5007-B §4.6.13 and
+//! §4.9.1), and CBOR simple values.
 
 use crate::claims::ClaimsMap;
 use crate::tests::build_mac0_token_bytes;
@@ -292,6 +293,24 @@ fn two_byte_encodings_of_one_byte_simple_values_are_rejected() {
             "f8 {n:02x}"
         );
     }
+}
+
+#[test]
+fn a_one_byte_simple_value_after_an_f8_byte_decodes() {
+    // The f8 check looks at the simple value's own initial byte, not the
+    // byte before it: here f8 ends the previous item.
+    // {248: simple 16}
+    let token = decode_payload(&[0xa1, 0x18, 0xf8, 0xf0]).unwrap();
+    assert_eq!(token.get_custom_claim(248), Some(&CborValue::Simple(16)));
+    // {100: [simple 248, simple 16]}
+    let token = decode_payload(&[0xa1, 0x18, 0x64, 0x82, 0xf8, 0xf8, 0xf0]).unwrap();
+    assert_eq!(
+        token.get_custom_claim(100),
+        Some(&CborValue::Array(vec![
+            CborValue::Simple(248),
+            CborValue::Simple(16)
+        ]))
+    );
 }
 
 #[test]

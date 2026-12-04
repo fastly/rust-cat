@@ -13,7 +13,7 @@
 //! | undefined, other simple values | `{ simple: number }` (undefined is 23)   |
 //! | tag                  | `{ tag: number \| bigint, value: … }`              |
 //!
-//! Map keys (CTA-5007-B §4.3.1) are integers, text, or arrays of those:
+//! Map keys (`MapKey`) are integers, text, or arrays of those:
 //!
 //! - A `Map`'s `number` and `bigint` keys are integers, its `string` keys are
 //!   text, and its array keys (of numbers, bigints and strings) are arrays.
@@ -286,7 +286,7 @@ fn simple_from_number(n: f64, path: &str) -> Result<CborValue> {
     }
 }
 
-/// Reads a map key (CTA-5007-B §4.3.1) from JavaScript: a number or bigint
+/// Reads a map key ([`MapKey`]) from JavaScript: a number or bigint
 /// (integer), a string (text), or an array of those. `path` names the map in
 /// errors.
 pub fn key_from_js(key: &JsValue, path: &str) -> Result<MapKey> {

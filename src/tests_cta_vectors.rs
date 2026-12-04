@@ -580,8 +580,8 @@ fn s4_9_1_2_malformed_catu_is_rejected() {
 fn a2_catif_with_text_header_names() {
     // A.2's catif claim (322), both at the top level and inside the
     // composite claim at key 0, maps exp to [status, {header name: value}].
-    // The header names ("Location") are text map keys, which CTA-5007-B
-    // §4.3.1 allows; before 0.7.0 the whole token was refused.
+    // The header names ("Location") are text map keys, as CTA-5007-B §4.9.1
+    // specifies; before 0.7.0 the whole token was refused.
     //
     // Separately (spec erratum, not part of the token): the base64
     // "return=" value in A.2's example redirect decodes with a trailing

@@ -89,7 +89,7 @@ fn create_token_with_nested_map(key: &[u8]) -> common_access_token::Token {
     let now = current_timestamp();
 
     // Create a second level nested map. Map keys can be integers or, since
-    // 0.7.0, text (CTA-5007-B §4.3.1).
+    // 0.7.0, text (RFC 8392).
     let second_level_map = CborValue::map([
         (
             MapKey::from(1),

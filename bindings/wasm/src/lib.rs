@@ -57,7 +57,7 @@ export type CborValue =
   | { simple: number };
 
 /**
- * A map key (CTA-5007-B §4.3.1): an integer (`number`, or `bigint`), text
+ * A map key: an integer (`number`, or `bigint`), text
  * (`string`), or an array of those. Decoded array keys are frozen arrays,
  * which `Map.get` only finds by identity: look them up by iterating.
  */

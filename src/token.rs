@@ -3132,16 +3132,17 @@ fn decode_value(dec: &mut Decoder<'_>, depth: usize) -> Result<CborValue, Error>
         }
         // Unassigned simple values (0-19, 32-255); 20-23 decode as Bool,
         // Null and Undefined above
-        Type::Simple => match dec.simple()? {
+        Type::Simple => match (dec.input()[dec.position()], dec.simple()?) {
             // RFC 8949 §3.3: values below 32 take the one-byte form, so a
-            // two-byte f8 encoding of one isn't well-formed
-            n if n < 32 && dec.input().get(dec.position() - 2) == Some(&0xf8) => {
+            // two-byte f8 encoding of one isn't well-formed. The initial
+            // byte is read before simple() consumes the value.
+            (0xf8, n) if n < 32 => {
                 return Err(Error::InvalidFormat(format!(
                     "simple value {n} encoded in two bytes isn't well-formed CBOR"
                 )))
             }
-            n @ (0..=19 | 32..=255) => CborValue::Simple(n),
-            n => {
+            (_, n @ (0..=19 | 32..=255)) => CborValue::Simple(n),
+            (_, n) => {
                 return Err(Error::InvalidFormat(format!(
                     "invalid CBOR simple value {n}"
                 )))

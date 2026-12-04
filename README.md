@@ -242,8 +242,10 @@ decoded
 ### Nested Map Claims
 
 You can include complex structured data in tokens using nested maps. Map keys
-are `MapKey`s: integers, text, or arrays of those, as CTA-5007-B §4.3.1
-allows. Claim labels can be text too, though the registered and CAT claims all
+are `MapKey`s: integers, text, or arrays of those. CWT and COSE labels can be
+integers or text (RFC 8392, RFC 9052), `cath` (CTA-5007-B §4.6.13) is keyed
+by header names, and `catif` (§4.9.1) by text and arrays. Claim labels can be
+text too, though the registered and CAT claims all
 use integers.
 
 ```rust

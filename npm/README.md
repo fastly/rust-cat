@@ -222,8 +222,9 @@ Decoded maps are always `Map`s, and decoded floats are plain numbers. JS
 Simple values 20–22 are `false`, `true` and `null`, and 24–31 are reserved
 and throw a `TypeError`.
 
-Map keys (the `MapKey` type) are integers, text, or arrays of those, as
-CTA-5007-B §4.3.1 allows:
+Map keys (the `MapKey` type) are integers, text, or arrays of those. CWT and
+COSE labels can be integers or text (RFC 8392, RFC 9052), `cath` is keyed by
+header names (CTA-5007-B §4.6.13), and `catif` by text and arrays (§4.9.1):
 
 - A `Map`'s `number` and `bigint` keys are integers, its `string` keys are
   text (even `"12"`), and its array keys (`[322, "Location"]`) are arrays.
