@@ -311,8 +311,15 @@ fn a7_geohash() {
         token.get_custom_claim(cat_keys::CATU),
         Some(&catu1(3, 1, "/path/to/content/"))
     );
-    // geohash isn't evaluated by verify_claims: it's only decoded
-    assert!(token.verify_claims(&at(BEFORE_EXP)).is_ok());
+    // geohash isn't evaluated by verify_claims: it's only decoded. The
+    // token restricts the path (catu), so the request URI must be given.
+    assert!(token
+        .verify_claims(&at(BEFORE_EXP).uri("https://cdn.example.com/path/to/content/a.m3u8"))
+        .is_ok());
+    assert!(matches!(
+        token.verify_claims(&at(BEFORE_EXP)),
+        Err(Error::UnverifiedClaim(_))
+    ));
 }
 
 /// The composite ("or") claim in A.8, A.11 and A.12: two alternative claim
@@ -560,8 +567,12 @@ fn s4_9_1_2_malformed_catu_is_rejected() {
         Err(Error::InvalidUriClaim(msg)) => assert!(msg.contains("not a map"), "{msg}"),
         other => panic!("expected InvalidUriClaim, got {other:?}"),
     }
-    // Without catu verification it's accepted (it has no exp)
-    assert!(token.verify_claims(&at(1_700_000_010)).is_ok());
+    // Without a URI the catu claim can't be judged, so the token fails
+    // closed (it has no exp, so nothing else would reject it).
+    assert!(matches!(
+        token.verify_claims(&at(1_700_000_010)),
+        Err(Error::UnverifiedClaim(_))
+    ));
 }
 
 #[test]

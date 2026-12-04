@@ -157,7 +157,7 @@ fn claims_this_crate_does_not_implement_are_ignored() {
         TokenBuilder::new()
             .custom_array(cat_keys::CATGEOISO3166, vec![CborValue::Text("US".into())])
             .custom_array(cat_keys::CATALPN, vec![CborValue::Bytes(b"h2".to_vec())])
-            .custom_cbor(282, CborValue::Text("9q8yy".into())) // geohash
+            .custom_cbor(cat_keys::GEOHASH, CborValue::Text("9q8yy".into()))
             .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(1)),
     );
     // catreplay outside MoQ stays opt-in (4.6.6 makes rejection a MAY).
