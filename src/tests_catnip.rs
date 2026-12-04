@@ -270,4 +270,11 @@ fn precise_entries_need_the_non_conformant_opt_in() {
         ));
     }
     assert!(!VerificationOptions::new().allow_unencrypted_precise_catnip);
+    // A full address needs the client's IP like a prefix does: with only an
+    // ASN given, the claim is unverified, not a mismatch.
+    let address_only = networks(&[NetworkIdentifier::Address(ip("203.0.113.50"))]);
+    match address_only.verify_claims(&allow().client_asn(64512)) {
+        Err(Error::UnverifiedClaim(m)) => assert!(m.contains("client_ip"), "{m}"),
+        other => panic!("{other:?}"),
+    }
 }

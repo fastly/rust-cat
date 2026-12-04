@@ -696,9 +696,14 @@ impl Token {
         let lists_asns = networks
             .iter()
             .any(|n| matches!(n, NetworkIdentifier::Asn(_)));
-        let lists_prefixes = networks
-            .iter()
-            .any(|n| matches!(n, NetworkIdentifier::Prefix(..)));
+        // Addresses only parse with allow_unencrypted_precise_catnip, and
+        // need the client's IP just as prefixes do.
+        let lists_prefixes = networks.iter().any(|n| {
+            matches!(
+                n,
+                NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
+            )
+        });
         if (lists_asns && options.client_asn.is_none())
             || (lists_prefixes && options.client_ip.is_none())
         {
