@@ -1499,7 +1499,8 @@ impl Token {
 pub struct VerificationOptions {
     /// Verify expiration claim
     pub verify_exp: bool,
-    /// Require expiration claim
+    /// Require expiration claim. It's checked as part of the `exp` check, so
+    /// it can't be set with `verify_exp` off (`Error::InvalidOptions`).
     pub require_exp: bool,
     /// Verify not before claim
     pub verify_nbf: bool,
@@ -1621,6 +1622,11 @@ impl Default for VerificationOptions {
 impl VerificationOptions {
     /// Reject options that contradict each other
     fn validate(&self) -> Result<(), Error> {
+        if self.require_exp && !self.verify_exp {
+            return Err(Error::InvalidOptions(
+                "require_exp needs verify_exp, which checks exp".to_string(),
+            ));
+        }
         if self.skip_audience_check && !self.expected_audiences.is_empty() {
             return Err(Error::InvalidOptions(
                 "skip_audience_check and expected audiences can't both be set".to_string(),
@@ -1732,12 +1738,20 @@ impl VerificationOptions {
     }
 
     /// Set whether to verify expiration
+    ///
+    /// Turning this off while [`VerificationOptions::require_exp`] is set is
+    /// rejected with `Error::InvalidOptions`: the requirement is checked as
+    /// part of the `exp` check.
     pub fn verify_exp(mut self, verify: bool) -> Self {
         self.verify_exp = verify;
         self
     }
 
-    /// Set whether to require expiration
+    /// Set whether to require an `exp` claim
+    ///
+    /// It needs [`VerificationOptions::verify_exp`] (on by default), which
+    /// checks `exp`: setting it with `verify_exp` off is rejected with
+    /// `Error::InvalidOptions`, rather than silently ignored.
     pub fn require_exp(mut self, require: bool) -> Self {
         self.require_exp = require;
         self

@@ -188,3 +188,27 @@ fn contradictory_options_are_reported_whatever_the_token() {
         ));
     }
 }
+
+#[test]
+fn require_exp_without_verify_exp_is_contradictory() {
+    let with_exp = token(RegisteredClaims::new().with_expiration(4_000_000_000));
+    let without_exp = token(RegisteredClaims::new());
+    // The pair is rejected whatever the token holds.
+    for t in [&with_exp, &without_exp] {
+        assert!(matches!(
+            t.verify_claims(&VerificationOptions::new().verify_exp(false).require_exp(true)),
+            Err(Error::InvalidOptions(m)) if m.contains("require_exp needs verify_exp")
+        ));
+    }
+    // Each on its own behaves as before.
+    assert!(matches!(
+        without_exp.verify_claims(&VerificationOptions::new().require_exp(true)),
+        Err(Error::MissingClaim(c)) if c == "exp"
+    ));
+    with_exp
+        .verify_claims(&VerificationOptions::new().require_exp(true))
+        .unwrap();
+    without_exp
+        .verify_claims(&VerificationOptions::new().verify_exp(false))
+        .unwrap();
+}
