@@ -236,7 +236,7 @@ fn action_code(value: &JsValue, path: &str) -> Result<i64> {
 
 /// A namespace field or track name: a string (UTF-8) or a `Uint8Array`.
 fn name(value: &JsValue, path: &str) -> Result<Vec<u8>> {
-    if let Some(s) = value.as_string() {
+    if let Some(s) = crate::cbor::js_string(value, path)? {
         Ok(s.into_bytes())
     } else if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
         Ok(bytes.to_vec())

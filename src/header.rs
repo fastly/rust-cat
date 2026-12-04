@@ -307,6 +307,98 @@ impl std::hash::Hash for KeyId {
     }
 }
 
+/// A CBOR map key: an integer, a text string, or an array of them
+///
+/// CWT claims and COSE header parameters are labelled by integers or text
+/// (RFC 8392, RFC 9052), CTA-5007-B's `cath` keys are header names, and its
+/// `catif` keys are claim labels or arrays of them. Keys convert from
+/// integers and strings, so `token.get_custom_claim(cat_keys::CATU)` and
+/// `claims.custom.get(&cat_keys::CATU.into())` both work.
+///
+/// Keys are ordered integers first (numerically), then text (bytewise), then
+/// arrays (element by element), which is also the order maps are encoded in.
+/// That keeps integer-keyed maps in the order earlier versions encoded them;
+/// CTA-5007-B 4.3.1 doesn't require maps to be in bytewise lexicographic or
+/// length-first key order. Equality and hashing are structural, so `1` and
+/// `"1"` are different keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MapKey {
+    /// An integer key
+    Int(i64),
+    /// A text key
+    Text(String),
+    /// An array of integer and text keys, such as a `catif` label set
+    Array(Vec<MapKey>),
+}
+
+impl MapKey {
+    /// The key as an integer, if it is one
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            MapKey::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// The key as text, if it is text
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            MapKey::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl From<i32> for MapKey {
+    fn from(i: i32) -> Self {
+        MapKey::Int(i.into())
+    }
+}
+
+impl From<i64> for MapKey {
+    fn from(i: i64) -> Self {
+        MapKey::Int(i)
+    }
+}
+
+impl From<&str> for MapKey {
+    fn from(s: &str) -> Self {
+        MapKey::Text(s.to_string())
+    }
+}
+
+impl From<String> for MapKey {
+    fn from(s: String) -> Self {
+        MapKey::Text(s)
+    }
+}
+
+impl From<Vec<MapKey>> for MapKey {
+    fn from(keys: Vec<MapKey>) -> Self {
+        MapKey::Array(keys)
+    }
+}
+
+impl std::fmt::Display for MapKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MapKey::Int(i) => write!(f, "{i}"),
+            MapKey::Text(s) => write!(f, "{s:?}"),
+            MapKey::Array(keys) => {
+                write!(f, "[")?;
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}")?;
+                }
+                write!(f, "]")
+            }
+        }
+    }
+}
+
 /// CBOR value type for header and claim values.
 ///
 /// This enum represents the different types of values that can be stored
@@ -330,10 +422,10 @@ impl std::hash::Hash for KeyId {
 /// // Byte string value
 /// let bytes_value = CborValue::Bytes(vec![0x01, 0x02, 0x03]);
 ///
-/// // Map value (nested CBOR map)
-/// let mut map = BTreeMap::new();
-/// map.insert(1, CborValue::Text("nested value".to_string()));
-/// let map_value = CborValue::Map(map);
+/// // Map value (nested CBOR map), keyed by integers and/or text
+/// let map_value = CborValue::map([(1, CborValue::Text("nested value".to_string()))]);
+/// assert_eq!(map_value.get(1), Some(&CborValue::Text("nested value".to_string())));
+/// let header_map = CborValue::map([("User-Agent", CborValue::Text("x".into()))]);
 ///
 /// // Tagged value: an RFC 9164 IPv4 address, as used by the catnip claim
 /// let tagged = CborValue::Tag(52, Box::new(CborValue::Bytes(vec![192, 0, 2, 1])));
@@ -351,8 +443,8 @@ pub enum CborValue {
     Bytes(Vec<u8>),
     /// Text string value (UTF-8 encoded string)
     Text(String),
-    /// Map value (nested CBOR map with integer keys and CBOR values)
-    Map(BTreeMap<i32, CborValue>),
+    /// Map value (nested CBOR map), keyed by integers, text or arrays of them
+    Map(BTreeMap<MapKey, CborValue>),
     /// Array value (list of CBOR values)
     Array(Vec<CborValue>),
     /// Null value
@@ -373,6 +465,33 @@ pub enum CborValue {
     /// Tags can appear anywhere in a claim value. For example, `catnip`
     /// encodes IP addresses with the RFC 9164 tags 52 (IPv4) and 54 (IPv6).
     Tag(u64, Box<CborValue>),
+    /// The CBOR simple value `undefined` (simple value 23)
+    ///
+    /// No CTA-5007-B claim uses it, but a claim from another specification
+    /// can, and a recipient must decode such a token to ignore the claim.
+    Undefined,
+    /// An unassigned CBOR simple value (0-19 or 32-255)
+    ///
+    /// `false`, `true`, `null` and `undefined` (20-23) are [`CborValue::Bool`],
+    /// [`CborValue::Null`] and [`CborValue::Undefined`]; 24-31 aren't valid
+    /// simple values.
+    Simple(u8),
+}
+
+impl CborValue {
+    /// A map value from `(key, value)` pairs, with keys that convert to
+    /// [`MapKey`] (integers, strings)
+    pub fn map<K: Into<MapKey>>(entries: impl IntoIterator<Item = (K, CborValue)>) -> CborValue {
+        CborValue::Map(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    /// The value under `key`, if this is a map that has one
+    pub fn get(&self, key: impl Into<MapKey>) -> Option<&CborValue> {
+        match self {
+            CborValue::Map(map) => map.get(&key.into()),
+            _ => None,
+        }
+    }
 }
 
 // Floats compare by bit pattern, not IEEE equality. Decoded tokens are
@@ -392,13 +511,15 @@ impl PartialEq for CborValue {
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             (Self::Tag(a, x), Self::Tag(b, y)) => a == b && x == y,
+            (Self::Undefined, Self::Undefined) => true,
+            (Self::Simple(a), Self::Simple(b)) => a == b,
             _ => false,
         }
     }
 }
 
 /// Type alias for header maps
-pub type HeaderMap = BTreeMap<i32, CborValue>;
+pub type HeaderMap = BTreeMap<MapKey, CborValue>;
 
 /// COSE header parameter labels
 pub mod labels {
@@ -475,8 +596,10 @@ impl Header {
     /// assert_eq!(header.algorithm(), Some(Algorithm::HmacSha256));
     /// ```
     pub fn with_algorithm(mut self, alg: Algorithm) -> Self {
-        self.protected
-            .insert(labels::ALG, CborValue::Integer(alg.identifier() as i64));
+        self.protected.insert(
+            labels::ALG.into(),
+            CborValue::Integer(alg.identifier() as i64),
+        );
         self
     }
 
@@ -502,7 +625,8 @@ impl Header {
             KeyId::Binary(data) => data,
             KeyId::String(data) => data.into_bytes(),
         };
-        self.protected.insert(labels::KID, CborValue::Bytes(bytes));
+        self.protected
+            .insert(labels::KID.into(), CborValue::Bytes(bytes));
         self
     }
 
@@ -529,7 +653,7 @@ impl Header {
             KeyId::String(data) => data.into_bytes(),
         };
         self.unprotected
-            .insert(labels::KID, CborValue::Bytes(bytes));
+            .insert(labels::KID.into(), CborValue::Bytes(bytes));
         self
     }
 
@@ -549,7 +673,7 @@ impl Header {
     /// assert_eq!(empty_header.algorithm(), None);
     /// ```
     pub fn algorithm(&self) -> Option<Algorithm> {
-        if let Some(CborValue::Integer(alg)) = self.protected.get(&labels::ALG) {
+        if let Some(CborValue::Integer(alg)) = self.protected.get(&labels::ALG.into()) {
             // Out-of-range values must not truncate onto a valid identifier
             i32::try_from(*alg)
                 .ok()
@@ -584,7 +708,7 @@ impl Header {
     /// `KeyId::String`, still decodes, as `KeyId::String`.
     pub fn key_id(&self) -> Option<KeyId> {
         // First check protected header
-        if let Some(kid) = self.protected.get(&labels::KID) {
+        if let Some(kid) = self.protected.get(&labels::KID.into()) {
             return match kid {
                 CborValue::Bytes(data) => Some(KeyId::Binary(data.clone())),
                 CborValue::Text(data) => Some(KeyId::String(data.clone())),
@@ -593,7 +717,7 @@ impl Header {
         }
 
         // Then check unprotected header
-        if let Some(kid) = self.unprotected.get(&labels::KID) {
+        if let Some(kid) = self.unprotected.get(&labels::KID.into()) {
             return match kid {
                 CborValue::Bytes(data) => Some(KeyId::Binary(data.clone())),
                 CborValue::Text(data) => Some(KeyId::String(data.clone())),

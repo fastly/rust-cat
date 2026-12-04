@@ -138,15 +138,15 @@ if let Some(iss) = &token.claims.registered.iss {
 }
 
 // Access custom claims
-if let Some(CborValue::Text(text)) = token.claims.custom.get(&100) {
+if let Some(text) = token.get_custom_string(100) {
     println!("Custom string: {}", text);
 }
 
 // Access nested map claims
-if let Some(CborValue::Map(map)) = token.claims.custom.get(&103) {
+if let Some(nested @ CborValue::Map(map)) = token.get_custom_claim(103) {
     println!("Found nested map with {} entries", map.len());
 
-    if let Some(CborValue::Text(text)) = map.get(&1) {
+    if let Some(CborValue::Text(text)) = nested.get(1) {
         println!("Nested text: {}", text);
     }
 }
@@ -241,25 +241,40 @@ decoded
 
 ### Nested Map Claims
 
-You can include complex structured data in tokens using nested maps:
+You can include complex structured data in tokens using nested maps. Map keys
+are `MapKey`s: integers, text, or arrays of those. CWT and COSE labels can be
+integers or text (RFC 8392, RFC 9052), `cath` (CTA-5007-B §4.6.13) is keyed
+by header names, and `catif` (§4.9.1) by text and arrays. Claim labels can be
+text too, though the registered and CAT claims all
+use integers.
 
 ```rust
-use common_access_token::{CborValue, TokenBuilder};
-use std::collections::BTreeMap;
+use common_access_token::{CborValue, MapKey, TokenBuilder};
 
 // Create a nested map
-let mut location_data = BTreeMap::new();
-location_data.insert(1, CborValue::Text("coordinates".to_string()));
-location_data.insert(2, CborValue::Integer(40));
-location_data.insert(3, CborValue::Integer(-74));
+let location_data = CborValue::map([
+    (MapKey::from(1), CborValue::Text("coordinates".to_string())),
+    (MapKey::from("lat"), CborValue::Integer(40)),
+    (MapKey::from("lon"), CborValue::Integer(-74)),
+]);
 
 // Add it to a token
 let token = TokenBuilder::new()
     // ... other token configuration ...
-    .custom_map(200, location_data)
+    .custom_cbor(200, location_data)
     .sign(key)
     .expect("Failed to sign token");
+
+// Read it back
+let location = token.get_custom_claim(200).unwrap();
+assert_eq!(location.get("lat"), Some(&CborValue::Integer(40)));
 ```
+
+Maps encode with integer keys first, then text keys, then array keys. Lookups
+on the maps themselves (`claims.custom`, `header.protected`, a
+`CborValue::Map`) take a `MapKey`: `claims.custom.get(&MapKey::from(100))`.
+Claims with text labels are never registered claims (a text `"aud"` isn't
+`aud`), and verification ignores them like any unknown claim.
 
 ### Token Verification Options
 
@@ -474,18 +489,18 @@ The Common Access Token (CAT) specification defines several CAT-specific claims 
 - CATDPOP (Common Access Token DPoP Settings) - DPoP configuration (`catdpop::create`)
 - CATNETPRINT - network fingerprint restrictions (not part of CTA-5007-B; see below)
 
-The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Most can be built by hand with `custom_cbor`, following CTA-5007-B; CATH and CATIF can't be yet, since they need text map keys (and CATIF array map keys), which `CborValue` doesn't support:
+The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. They can be built by hand with `custom_cbor` and `CborValue::map`, following CTA-5007-B. This crate doesn't verify CATH yet: a token carrying it is accepted without its headers being checked.
 
 | Claim | Key | CTA-5007-B |
 |---|---|---|
 | CATPOR (probability of rejection) | 309 | §4.6.7 |
 | CATALPN (TLS ALPN) | 314 | §4.6.12 |
-| CATH (HTTP headers) | 315 | §4.6.13 (needs text map keys, not yet supported) |
+| CATH (HTTP headers) | 315 | §4.6.13 |
 | CATGEOCOORD (coordinates) | 317 | §4.6.15 |
 | CATGEOALT (altitude) | 318 | §4.6.17 |
 | CATTPK (TLS public key) | 319 | §4.6.18 |
 | CATIFDATA (if data) | 320 | §4.7.3 |
-| CATIF (if) | 322 | §4.9.1 (needs text and array map keys, not yet supported) |
+| CATIF (if) | 322 | §4.9.1 |
 
 ### CATU (Common Access Token URI)
 
@@ -519,7 +534,7 @@ The CATU module provides several match types:
 - `prefix_match` - prefix match
 - `suffix_match` - suffix match
 - `contains_match` - contains match
-- `regex_match` - regular expression match (claims requiring capture-group values are rejected; see the CHANGELOG). Patterns are POSIX extended regular expressions, as CTA-5007-B §4.6.10 specifies. Syntax that POSIX and the Rust regex engine read differently is rejected rather than reinterpreted: a backslash inside `[...]`, escapes such as `\d`, `\w` and `\b`, `(?` groups and flags, `{,n}`, and non-POSIX bracket syntax. Escaped punctuation (`\.`, `\/`) and POSIX classes (`[[:digit:]]`) are accepted.
+- `regex_match` - regular expression match (claims requiring capture-group values are rejected; see the CHANGELOG). Patterns are POSIX extended regular expressions, as CTA-5007-B §4.6.10 specifies. Syntax that POSIX and the Rust regex engine read differently is rejected rather than reinterpreted: a backslash inside `[...]`, escapes such as `\d`, `\w` and `\b`, `(?` groups and flags, `{,n}`, and non-POSIX bracket syntax. Escaped punctuation (`\.`, `\/`) and POSIX classes (`[[:digit:]]`) are accepted. Patterns are compiled within resource limits (`MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE`, `MAX_CATU_REGEX_NEST`), and one over them is rejected.
 - `sha256_match` - SHA-256 match
 - `sha512_256_match` - SHA-512/256 match
 

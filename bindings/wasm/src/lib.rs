@@ -16,7 +16,7 @@ mod moqt;
 
 use common_access_token as cat;
 use common_access_token::{
-    cwt_keys, Algorithm, Audience, CborValue, KeyId, RegisteredClaims, TokenBuilder,
+    cwt_keys, Algorithm, Audience, CborValue, KeyId, MapKey, RegisteredClaims, TokenBuilder,
     VerificationOptions, VerifyingKey,
 };
 use js_sys::{Array, Map, Uint8Array};
@@ -37,8 +37,9 @@ export type Algorithm = "HS256" | "ES256" | "PS256";
  *
  * - integers are `number`, or `bigint` beyond ±(2^53 - 1)
  * - floats are `number`; wrap an integral value as `{ float: 2 }` to encode it as a float
- * - maps have integer keys: a `Map`, or a plain object such as `{ [UriComponent.Host]: ... }`
+ * - maps are a `Map`, or a plain object such as `{ [UriComponent.Host]: ... }` (see `CborMap`)
  * - tags are `{ tag, value }`
+ * - undefined and other CBOR simple values are `{ simple: n }` (undefined is 23)
  *
  * Decoded maps are always `Map`s.
  */
@@ -52,14 +53,25 @@ export type CborValue =
   | CborValue[]
   | CborMap
   | { tag: number | bigint; value: CborValue }
-  | { float: number };
+  | { float: number }
+  | { simple: number };
 
 /**
- * A map. `number` (or `bigint`) keys are integer labels, and `string` keys
- * will be text keys, which aren't supported yet: passing one throws a
- * `TypeError`. A plain object's keys are always read as integer labels.
+ * A map key: an integer (`number`, or `bigint`), text
+ * (`string`), or an array of those. Decoded array keys are frozen arrays,
+ * which `Map.get` only finds by identity: look them up by iterating.
  */
-export type CborMap = Map<number | string, CborValue> | { [label: number]: CborValue };
+export type MapKey = number | bigint | string | readonly (number | bigint | string)[];
+
+/**
+ * A map. A `Map`'s keys are read as `MapKey`s. A plain object's keys are
+ * strings: a canonical integer (`/^(0|-?[1-9][0-9]*)$/`, within
+ * ±`Number.MAX_SAFE_INTEGER`) is an integer key, and any other string a text
+ * key. A text key that looks like an integer, or a text-keyed map with a key
+ * named `tag`, `float` or `simple` (the special forms of `CborValue`), needs
+ * a `Map`.
+ */
+export type CborMap = Map<MapKey, CborValue> | { [label: string | number]: CborValue };
 
 /** What to put in a token. Times are Unix seconds. */
 export interface TokenSpec {
@@ -371,13 +383,16 @@ pub fn sign_token(
             return Err(type_error("spec.claims: must be a Map or a plain object"));
         };
         for (label, value) in entries {
-            if (cwt_keys::ISS..=cwt_keys::CTI).contains(&label) {
+            let registered = label.as_int().is_some_and(|l| {
+                (i64::from(cwt_keys::ISS)..=i64::from(cwt_keys::CTI)).contains(&l)
+            });
+            if registered {
                 return Err(type_error(&format!(
                     "spec.claims: label {label} is a registered claim; use the iss, sub, aud, \
                      exp, nbf, iat or cti field"
                 )));
             }
-            custom_labels.push((label, "claims"));
+            custom_labels.push((label.clone(), "claims"));
             builder = builder.custom_cbor(label, value);
         }
     }
@@ -400,12 +415,15 @@ pub fn sign_token(
     for (field, label, value) in moqt_claims {
         // parse_labels keeps moqt and moqtReval apart, but name whichever
         // field the label came from so the message can't blame the wrong one.
-        if let Some((_, source)) = custom_labels.iter().find(|(l, _)| *l == label) {
+        if let Some((_, source)) = custom_labels
+            .iter()
+            .find(|(l, _)| *l == MapKey::from(label))
+        {
             return Err(type_error(&format!(
                 "spec.{field}: label {label} is also set in spec.{source}"
             )));
         }
-        custom_labels.push((label, field));
+        custom_labels.push((label.into(), field));
         builder = builder.custom_cbor(label, value);
     }
 
@@ -601,7 +619,7 @@ impl Token {
     /// Every claim exactly as encoded, by label, registered claims included:
     /// an array `aud` stays an array and a float `exp` stays a float. For a
     /// decoded token, this is the claims map that was signed.
-    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
+    #[wasm_bindgen(unchecked_return_type = "Map<MapKey, CborValue>")]
     pub fn payload(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.claims_map().map_err(cat_error)?)
     }
@@ -671,9 +689,14 @@ impl Token {
     }
 
     /// The claim with this label, other than registered claims 1-7 (read those
-    /// through their own getters).
+    /// through their own getters). The label is an integer, a text label, or
+    /// an array of those.
     #[wasm_bindgen(unchecked_return_type = "CborValue | undefined")]
-    pub fn claim(&self, label: i32) -> Result<JsValue> {
+    pub fn claim(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] label: JsValue,
+    ) -> Result<JsValue> {
+        let label = cbor::key_from_js(&label, "label")?;
         match self.inner.get_custom_claim(label) {
             Some(value) => cbor::to_js(value),
             None => Ok(JsValue::UNDEFINED),
@@ -682,19 +705,19 @@ impl Token {
 
     /// All claims other than registered claims 1-7, by label. See `payload`
     /// for every claim, as encoded.
-    #[wasm_bindgen(unchecked_return_type = "Map<number | string, CborValue>")]
+    #[wasm_bindgen(unchecked_return_type = "Map<MapKey, CborValue>")]
     pub fn claims(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.claims.custom)
     }
 
     /// The protected header parameters, by label.
-    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
+    #[wasm_bindgen(js_name = protectedHeader, unchecked_return_type = "Map<MapKey, CborValue>")]
     pub fn protected_header(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.header.protected)
     }
 
     /// The unprotected header parameters, by label. They aren't signed.
-    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<number | string, CborValue>")]
+    #[wasm_bindgen(js_name = unprotectedHeader, unchecked_return_type = "Map<MapKey, CborValue>")]
     pub fn unprotected_header(&self) -> Result<Map> {
         cbor::map_to_js(&self.inner.header.unprotected)
     }
@@ -800,15 +823,18 @@ fn parse_audience(value: &JsValue) -> Result<Option<Audience>> {
     if value.is_undefined() {
         return Ok(None);
     }
-    if let Some(s) = value.as_string() {
+    if let Some(s) = cbor::js_string(value, "spec.aud")? {
         return Ok(Some(Audience::One(s)));
     }
     if Array::is_array(value) {
         let list = Array::from(value)
             .iter()
-            .map(|item| item.as_string())
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| type_error("spec.aud: every audience must be a string"))?;
+            .enumerate()
+            .map(|(i, item)| {
+                cbor::js_string(&item, &format!("spec.aud[{i}]"))?
+                    .ok_or_else(|| type_error("spec.aud: every audience must be a string"))
+            })
+            .collect::<Result<Vec<_>>>()?;
         return Ok(Some(Audience::Many(list)));
     }
     Err(type_error(
