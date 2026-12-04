@@ -145,12 +145,11 @@ pub mod utils;
 mod tests_clock;
 
 pub use cat_claims::{
-    catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
-    catnetprint, catnip, catpor, catr, catreplay, cattpk, catu, catv,
+    catdpop, catgeoiso3166, catm, catnetprint, catnip, catr, catreplay, catu, catv,
 };
 pub use claims::{Audience, Claims, RegisteredClaims};
 pub use constants::{
-    cat_keys, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
+    cat_keys, cnf_methods, cose_algs, cose_labels, cwt_keys, match_types, moqt_actions, moqt_keys,
     moqt_match_types, netprint_params, renewal_params, renewal_types, replay_values,
     uri_components, FingerprintType,
 };
@@ -175,7 +174,13 @@ mod tests;
 #[cfg(test)]
 mod tests_audience;
 #[cfg(test)]
+mod tests_catdpop;
+#[cfg(test)]
+mod tests_catm;
+#[cfg(test)]
 mod tests_catnetprint;
+#[cfg(test)]
+mod tests_catnip;
 #[cfg(test)]
 mod tests_catu;
 #[cfg(test)]
@@ -185,6 +190,12 @@ mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_claims_map;
 #[cfg(test)]
+mod tests_cnf;
+#[cfg(test)]
 mod tests_cta_vectors;
+#[cfg(test)]
+mod tests_hmac_context;
+#[cfg(test)]
+mod tests_kid;
 #[cfg(test)]
 mod tests_moqt;

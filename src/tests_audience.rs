@@ -34,7 +34,7 @@ fn outcome(token: &Token, options: VerificationOptions) -> Outcome {
         Err(Error::MissingClaim(c)) if c == "aud" => Outcome::Missing,
         Err(Error::UnverifiedClaim(c)) if c.starts_with("aud") => Outcome::Unverified,
         Err(Error::InvalidAudience) => Outcome::Invalid,
-        Err(Error::InvalidClaimValue(m)) if m.contains("skip_audience_check") => {
+        Err(Error::InvalidOptions(m)) if m.contains("skip_audience_check") => {
             Outcome::Contradictory
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -164,4 +164,27 @@ fn skipping_the_audience_check_is_explicit() {
     // Off by default, in new() and Default alike.
     assert!(!VerificationOptions::new().skip_audience_check);
     assert!(!VerificationOptions::default().skip_audience_check);
+}
+
+#[test]
+fn contradictory_options_are_reported_whatever_the_token() {
+    let contradictory = || opts().skip_audience_check(true).expected_audience("me");
+    // A token that fails an earlier check (exp, catv) still reports the
+    // misconfiguration, as does one with no claims at all.
+    let expired = token(RegisteredClaims::new().with_expiration(1000));
+    let newer_version = {
+        let built = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(crate::cat_keys::CATV, crate::CborValue::Integer(2))
+            .sign(KEY)
+            .unwrap();
+        Token::from_bytes(&built.to_bytes().unwrap()).unwrap()
+    };
+    let bare = token(RegisteredClaims::new());
+    for t in [&expired, &newer_version, &bare] {
+        assert!(matches!(
+            t.verify_claims(&contradictory().now(2000)),
+            Err(Error::InvalidOptions(_))
+        ));
+    }
 }
