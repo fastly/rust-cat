@@ -306,8 +306,7 @@ fn a7_geohash() {
     assert_kid_abc123(&token);
     assert_eq!(token.issuer(), Some("brand.example.com"));
     assert_eq!(token.expiration(), Some(AT_EXP));
-    // geohash is claim key 282
-    assert_eq!(token.get_custom_string(282), Some("9vc0"));
+    assert_eq!(token.get_custom_string(cat_keys::GEOHASH), Some("9vc0"));
     assert_eq!(
         token.get_custom_claim(cat_keys::CATU),
         Some(&catu1(3, 1, "/path/to/content/"))
