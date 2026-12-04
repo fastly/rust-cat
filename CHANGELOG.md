@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
   `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
   Before, patterns compiled with the regex engine's much larger defaults.
+- `verify_claims` parses the `catu` claim with `CatuClaim::from_cbor` before
+  evaluating any match, so a malformed claim is reported as malformed even
+  when an earlier match also fails. Before, verification stopped
+  at the first failure in claim order. Which tokens are accepted is
+  unchanged, and so are the error variant (`InvalidUriClaim`) and messages.
 
 #### Migrating from 0.6
 
@@ -84,6 +89,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default keys, not a label a verifier overrides. `MoqtAction::from_name`
   reads the draft's names (`"SUBSCRIBE_NAMESPACE"`), as `Display` writes
   them.
+- A typed `catu` (URI) claim, `CatuClaim`, with `UriComponent` (`code`,
+  `from_code`, `as_str`, `FromStr`, `Display`) and `UriMatch` (`Exact`,
+  `Prefix`, `Suffix`, `Contains`, `Regex`, `Sha256`, `Sha512_256`, with
+  `match_type` and `type_name`). Build one with `CatuClaim::new().with(..)`
+  and set it with `TokenBuilder::catu`; read one back with
+  `Token::catu_claim`. `CatuClaim::from_cbor` applies the verifier's shape
+  rules with its messages, and `to_cbor` encodes as the `catu::*` builders
+  do, which still work. A component holds at most one match of each type, so
+  `with` fails with `Error::InvalidUriClaim` for a second match of a type
+  the component already has, rather than dropping a restriction.
+  `with_unrestricted` lists a component with no match, as a decoded claim
+  can, so it re-encodes as signed.
 
 ### Fixed
 

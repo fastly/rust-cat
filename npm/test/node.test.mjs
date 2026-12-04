@@ -355,6 +355,157 @@ test("CAT claims are checked against the request context", () => {
   });
 });
 
+test("catu is typed by component name and reads back the same way", () => {
+  const sha = new Uint8Array(32).fill(7);
+  const bytes = signToken(
+    {
+      alg: "HS256",
+      catu: {
+        scheme: { exact: "https" },
+        host: { suffix: ".example.com" },
+        path: [{ prefix: "/videos/" }, { contains: "/hd/" }],
+        filename: { regex: "^seg-([0-9]+)\\.ts$", groups: [null] },
+        query: { sha256: sha },
+        stem: { sha512_256: sha },
+      },
+    },
+    HMAC_KEY,
+  );
+  const token = decodeToken(bytes);
+  const claim = token.catuClaim();
+  assert.deepEqual(claim, {
+    scheme: [{ exact: "https" }],
+    host: [{ suffix: ".example.com" }],
+    path: [{ prefix: "/videos/" }, { contains: "/hd/" }],
+    query: [{ sha256: sha }],
+    filename: [{ regex: "^seg-([0-9]+)\\.ts$", groups: [null] }],
+    stem: [{ sha512_256: sha }],
+  });
+  // The same claim as raw CBOR, by integer code.
+  assert.deepEqual(
+    token.claim(ClaimKey.Catu).get(UriComponent.Path),
+    new Map([
+      [MatchType.Prefix, "/videos/"],
+      [MatchType.Contains, "/hd/"],
+    ]),
+  );
+  // A decoded claim signs again to the same bytes.
+  const again = signToken({ alg: "HS256", catu: claim }, HMAC_KEY);
+  assert.deepEqual(decodeToken(again).claim(ClaimKey.Catu), token.claim(ClaimKey.Catu));
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).catuClaim(), undefined);
+});
+
+test("a typed catu claim is checked against the uri", () => {
+  const bytes = signToken(
+    {
+      alg: "HS256",
+      catu: {
+        scheme: { exact: "https" },
+        host: { suffix: ".example.com" },
+        path: [{ prefix: "/videos/" }, { suffix: ".m3u8" }],
+      },
+    },
+    HMAC_KEY,
+  );
+  verifyToken(bytes, "HS256", HMAC_KEY, { uri: "https://cdn.example.com/videos/a.m3u8" });
+  for (const uri of [
+    "http://cdn.example.com/videos/a.m3u8",
+    "https://cdn.example.org/videos/a.m3u8",
+    "https://cdn.example.com/audio/a.m3u8",
+    "https://cdn.example.com/videos/a.ts",
+  ]) {
+    throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY, { uri }), "InvalidUriClaim");
+  }
+  throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY), "UnverifiedClaim");
+
+  // Text group values are representable, but verifiers reject them.
+  const grouped = signToken({ alg: "HS256", catu: { path: { regex: "^/(a)", groups: ["a"] } } }, HMAC_KEY);
+  assert.deepEqual(decodeToken(grouped).catuClaim(), { path: [{ regex: "^/(a)", groups: ["a"] }] });
+  assert.throws(
+    () => verifyToken(grouped, "HS256", HMAC_KEY, { uri: "https://x.example/a" }),
+    (e) => e.code === "InvalidUriClaim" && /group constraint/.test(e.message),
+  );
+});
+
+test("catuClaim throws a CatError for a malformed claim", () => {
+  for (const raw of [
+    "https",
+    { 9: { [MatchType.Exact]: "x" } },
+    { [UriComponent.Host]: { 5: "x" } },
+    { [UriComponent.Host]: { [MatchType.Exact]: new Uint8Array(1) } },
+  ]) {
+    const token = decodeToken(signToken({ alg: "HS256", claims: { [ClaimKey.Catu]: raw } }, HMAC_KEY));
+    throwsCat(() => token.catuClaim(), "InvalidUriClaim");
+  }
+});
+
+test("catu specs are checked when signing", () => {
+  const sign = (catu, claims) => () => signToken({ alg: "HS256", catu, claims }, HMAC_KEY);
+  // catu is claim 312: it can't also be set in claims.
+  assert.throws(sign({ host: { exact: "a" } }, { [ClaimKey.Catu]: {} }), {
+    name: "TypeError",
+    message: /spec\.catu: label 312 is also set in spec\.claims/,
+  });
+  assert.throws(sign({ host: { exact: "a" } }, new Map([[ClaimKey.Catu, {}]])), TypeError);
+  // A moqt label of 312 collides with catu, and the message names spec.catu.
+  assert.throws(
+    () => signToken({ alg: "HS256", catu: { host: { exact: "a" } }, moqtReval: 5, moqtLabels: { reval: ClaimKey.Catu } }, HMAC_KEY),
+    { name: "TypeError", message: /^spec\.moqtReval: label 312 is also set in spec\.catu$/ },
+  );
+  for (const [catu, message] of [
+    [{ hostname: { exact: "a" } }, /unknown option "hostname"/],
+    [{ Host: { exact: "a" } }, /unknown option "Host"/],
+    [{ [UriComponent.Host]: { exact: "a" } }, /unknown option "1"/],
+    [{ host: { equals: "a" } }, /unknown option "equals"/],
+    [{ host: {} }, /exactly one of/],
+    [{ host: { prefix: undefined } }, /exactly one of/],
+    [{ host: { exact: "a", prefix: "b" } }, /exactly one of/],
+    [{ host: [{ exact: "a" }, { exact: "b" }] }, /more than one exact match/],
+    [{ host: { exact: 1 } }, /spec\.catu\.host\.exact: must be a string/],
+    [{ host: { sha256: "00" } }, /must be a Uint8Array/],
+    [{ host: { exact: "a", groups: [] } }, /only a regex match has groups/],
+    [{ path: { regex: "^/", groups: [1] } }, /groups\[0\]: must be a string or null/],
+    [{ path: { regex: "^/", groups: "a" } }, /must be an array/],
+    [{ path: "/a" }, /plain object/],
+    ["https", /plain object/],
+  ]) {
+    assert.throws(sign(catu), (e) => e instanceof TypeError && message.test(e.message), JSON.stringify(catu));
+  }
+
+  // Each match is read once: a getter can't pass the check with one value
+  // and be converted with another (here undefined, which once became "",
+  // a prefix matching every path).
+  let reads = 0;
+  const flaky = {
+    get prefix() {
+      reads += 1;
+      return reads === 1 ? "/private/" : undefined;
+    },
+  };
+  const token = decodeToken(signToken({ alg: "HS256", catu: { path: flaky } }, HMAC_KEY));
+  assert.equal(reads, 1);
+  assert.deepEqual(token.catuClaim(), { path: [{ prefix: "/private/" }] });
+  // A getter that throws isn't treated as unset.
+  const throwing = {
+    get prefix() {
+      throw new Error("getter failed");
+    },
+  };
+  assert.throws(sign({ path: throwing }), /getter failed/);
+});
+
+test("an empty component round-trips through catuClaim and signToken", () => {
+  // {312: {3: {}}}: a component with no match restricts nothing, and is
+  // kept, so the claim signs back to the same bytes.
+  const raw = decodeToken(signToken({ alg: "HS256", claims: { [ClaimKey.Catu]: { [UriComponent.Path]: {} } } }, HMAC_KEY));
+  assert.deepEqual(raw.catuClaim(), { path: [] });
+  const again = decodeToken(signToken({ alg: "HS256", catu: raw.catuClaim() }, HMAC_KEY));
+  assert.deepEqual(again.payload(), raw.payload());
+  const typed = decodeToken(signToken({ alg: "HS256", catu: { host: { exact: "a.example" }, path: [] } }, HMAC_KEY));
+  assert.deepEqual(typed.catuClaim(), { host: [{ exact: "a.example" }], path: [] });
+  verifyToken(signToken({ alg: "HS256", catu: { path: [] } }, HMAC_KEY), "HS256", HMAC_KEY, { uri: "https://a.example/x" });
+});
+
 test("catnetprint uses a provisional key that verifiers can override", () => {
   assert.equal(ClaimKey.Catnetprint, -66000);
   const ja4 = "t13d1516h2_8daaf6152771_b186095e22b6";
@@ -537,6 +688,8 @@ test("strings with a lone surrogate are refused, not altered", () => {
   assert.throws(() => sign({ claims: new Map([[900, new Map([[["\ud800"], 1]])]]) }), lone);
   assert.throws(() => sign({ claims: { 900: "a\ud800" } }), lone);
   assert.throws(() => sign({ iss: "\udfff" }), lone);
+  assert.throws(() => sign({ catu: { path: { prefix: "/a\ud800" } } }), lone);
+  assert.throws(() => sign({ catu: { path: { regex: "^/(a)", groups: ["\udc00"] } } }), lone);
   assert.throws(() => sign({ aud: ["ok", "\ud800"] }), /spec\.aud\[1\]: a string with a lone surrogate/);
   // A well-formed surrogate pair is fine
   const token = decodeToken(sign({ iss: "\ud83d\ude00", claims: { 900: { "\ud83d\ude00": 1 } } }));
