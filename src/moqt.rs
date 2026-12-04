@@ -89,7 +89,7 @@
 
 use crate::constants::{moqt_actions, moqt_claim_keys, moqt_keys, moqt_match_types};
 use crate::error::Error;
-use crate::header::CborValue;
+use crate::header::{CborValue, MapKey};
 use std::collections::BTreeMap;
 
 /// A MoQ Transport action (draft-ietf-moq-c4m-02, Table 1)
@@ -549,7 +549,7 @@ impl MoqtClaim {
             moqt_claim_keys::SCOPES,
             CborValue::Array(self.scopes.iter().map(MoqtScope::to_cbor).collect()),
         );
-        CborValue::Map(map)
+        CborValue::map(map)
     }
 
     /// Parse a claim from a CBOR value
@@ -572,10 +572,13 @@ impl MoqtClaim {
             }
             _ => return Err(invalid("moqt claim must be a map")),
         };
-        if let Some(key) = map.keys().find(|k| **k != moqt_claim_keys::SCOPES) {
+        if let Some(key) = map
+            .keys()
+            .find(|k| **k != MapKey::from(moqt_claim_keys::SCOPES))
+        {
             return Err(invalid(&format!("unknown key {key} in moqt claim")));
         }
-        match map.get(&moqt_claim_keys::SCOPES) {
+        match map.get(&MapKey::from(moqt_claim_keys::SCOPES)) {
             Some(CborValue::Array(scopes)) if !scopes.is_empty() => Ok(Self {
                 scopes: scopes
                     .iter()

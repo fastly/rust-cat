@@ -7,8 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** map keys can be text, or arrays of integers and text, as well
+  as integers. CWT and COSE labels are integers or text (RFC 8392, RFC 9052),
+  `cath` keys are header names (CTA-5007-B §4.6.13), and `catif` keys can be
+  text or arrays (§4.9.1). Maps are keyed by the new
+  `MapKey` type: `CborValue::Map`, `ClaimsMap` (so `Claims::custom`) and
+  `HeaderMap` (so `Header::protected` and `unprotected`) are now
+  `BTreeMap<MapKey, CborValue>`. Before, a token with any non-integer map key
+  failed to decode, including CTA-5007-B's own example A.2 (a `catif` claim
+  with a `Location` header) and any token with a `cath` claim.
+  - Claims and header parameters with text labels decode into `custom` and
+    the header maps, and are ignored by verification like any unknown claim.
+    They're never registered claims: a text `"aud"` isn't `aud` (3).
+  - A text header label listed in `crit` is not understood, so the token is
+    rejected, as for any unknown critical label.
+  - Map keys of any other type (byte strings, floats, booleans, null, maps,
+    tags, and arrays nested in an array key) are rejected with
+    `Error::InvalidFormat`. An array key counts as one nesting level toward
+    `MAX_NESTING_DEPTH`.
+  - Maps encode with integer keys first (numerically), then text keys
+    (bytewise), then array keys, so integer-keyed maps encode as before.
+- **Breaking:** CATU regular expressions are compiled within resource limits,
+  as CTA-5007-B 4.6.10 requires of recipients: a pattern longer than
+  `MAX_CATU_REGEX_LEN` (1024 bytes), whose compiled form exceeds
+  `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
+  `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
+  Before, patterns compiled with the regex engine's much larger defaults.
+- `MoqtScope::new` and `MoqtScope::from_action_codes` sort a scope's action
+  codes in ascending order and drop duplicates, so a `moqt` claim has one
+  encoding. Tokens built from unsorted or repeated actions encode differently
+  than before, but authorize the same requests: the actions are a set.
+  Decoding is unchanged, and still accepts any order and duplicates.
+- The claim helpers and the verifier share their `catm` and `catreplay`
+  checks, so their error messages now match: `catm::create` reports the
+  verifier's (`CATM claim lists no methods`, for example), and the verifier
+  reports `catreplay::create`'s (`catreplay 7 isn't defined; use 0, 1 or 2`).
+  The error variants are unchanged.
+
+#### Migrating from 0.6
+
+- The claim accessors and builder methods take `impl Into<MapKey>`, so calls
+  with integer labels compile unchanged: `get_custom_claim`,
+  `get_custom_string`, `get_custom_int`, `get_custom_binary`,
+  `has_custom_claim`, `Claims::with_custom_*`, and `TokenBuilder::custom_*`.
+  `custom_map` and `with_custom_map` take any iterator of `(impl
+  Into<MapKey>, CborValue)` pairs, so a `BTreeMap<i32, CborValue>` still
+  works.
+- Direct map lookups need a `MapKey`:
+  `claims.custom.get(&100)` becomes `claims.custom.get(&MapKey::from(100))`
+  (or `token.get_custom_claim(100)`), and `header.protected.get(&labels::KID)`
+  becomes `header.protected.get(&MapKey::from(labels::KID))`. Inserting takes
+  `.into()`: `map.insert(labels::KID.into(), value)`.
+- Building a nested map: `CborValue::Map(btree_map_of_i32)` becomes
+  `CborValue::map(btree_map_of_i32)`, which takes any iterator of
+  `(impl Into<MapKey>, CborValue)` pairs.
+- Reading a nested map: `CborValue::get(key)` looks up a key in a map value,
+  so `if let CborValue::Map(m) = v { m.get(&1) }` can become `v.get(1)`.
+- Matching on a key: `match *key { 1 => .. }` becomes
+  `match key.as_int() { Some(1) => .. }`, or match on `MapKey::Int(1)`.
+- The `catu`, `catr`, `catdpop` and `catnetprint` builders still take
+  integer-keyed maps.
+- An issuer whose CATU regexes exceed these limits must simplify them.
+  Ordinary path, host and extension patterns are far below them.
+
 ### Added
 
+- `MapKey`, with `as_int`, `as_text`, `From` conversions from integers,
+  strings and `Vec<MapKey>`, and `Display`.
+- `CborValue::map` and `CborValue::get`.
+- `CborValue::Undefined` and `CborValue::Simple(u8)`: CBOR's `undefined` and
+  unassigned simple values (0-19 and 32-255) decode and re-encode, so an
+  unknown claim holding one no longer makes the token undecodable. The
+  reserved values 24-31 are still rejected. `Simple(20)` to `Simple(23)`
+  encode as `false`, `true`, `null` and `undefined`.
+- `MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE` and `MAX_CATU_REGEX_NEST`.
 - `TokenBuilder::validate_claims`, an opt-in check at `sign` of the claims
   verifiers would reject for their format, whatever wrote them, including
   `custom_cbor`, `custom_int` and `custom_array`. It applies the claim
@@ -30,18 +104,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CTA-5007-B conformant**, as for the verifier option. ASN ranges and ASN 0
   are still refused.
 
-### Changed
+### Fixed
 
-- `MoqtScope::new` and `MoqtScope::from_action_codes` sort a scope's action
-  codes in ascending order and drop duplicates, so a `moqt` claim has one
-  encoding. Tokens built from unsorted or repeated actions encode differently
-  than before, but authorize the same requests: the actions are a set.
-  Decoding is unchanged, and still accepts any order and duplicates.
-- The claim helpers and the verifier share their `catm` and `catreplay`
-  checks, so their error messages now match: `catm::create` reports the
-  verifier's (`CATM claim lists no methods`, for example), and the verifier
-  reports `catreplay::create`'s (`catreplay 7 isn't defined; use 0, 1 or 2`).
-  The error variants are unchanged.
+- Signing or encoding a token whose claim or header values nest deeper than
+  the decoder accepts (`MAX_NESTING_DEPTH`, counted the same way) fails with
+  `Error::InvalidFormat`. Before, such a token signed but could never be
+  decoded, and encoding recursed without a bound. The depth is checked
+  before the claims are copied or encoded, so neither recurses past the
+  limit.
 
 ## [0.6.0] - 2026-12-04
 

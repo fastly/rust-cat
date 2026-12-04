@@ -2,8 +2,8 @@
 
 use crate::tests::build_mac0_token_bytes;
 use crate::{
-    cat_keys, header::Algorithm, token::TokenBuilder, Audience, CborValue, RegisteredClaims, Token,
-    VerificationOptions, VerifyingKey,
+    cat_keys, header::Algorithm, token::TokenBuilder, Audience, CborValue, MapKey,
+    RegisteredClaims, Token, VerificationOptions, VerifyingKey,
 };
 
 const KEY: &[u8] = b"test-key-for-hmac-sha256-algorithm";
@@ -32,7 +32,7 @@ fn unknown_claims_with_booleans_are_decoded_and_ignored() {
         token.get_custom_claim(1000),
         Some(&CborValue::Array(vec![
             CborValue::Bool(false),
-            CborValue::Map(nested)
+            CborValue::map(nested)
         ]))
     );
     // Re-encoding reproduces the signed bytes.
@@ -48,8 +48,8 @@ fn boolean_claims_encode_as_cbor_simple_values() {
         .sign(KEY)
         .unwrap();
     let map = token.claims_map().unwrap();
-    assert_eq!(map.get(&999), Some(&CborValue::Bool(true)));
-    assert_eq!(map.get(&1000), Some(&CborValue::Bool(false)));
+    assert_eq!(map.get(&MapKey::from(999)), Some(&CborValue::Bool(true)));
+    assert_eq!(map.get(&MapKey::from(1000)), Some(&CborValue::Bool(false)));
     let decoded = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
     decoded
         .verify_with_key(VerifyingKey::HmacSha256(KEY))
@@ -73,17 +73,23 @@ fn claims_map_keeps_registered_claims_as_encoded() {
     let token = Token::from_bytes(&build_mac0_token_bytes(PROTECTED, &payload, KEY)).unwrap();
 
     let map = token.claims_map().unwrap();
-    assert_eq!(map.get(&1), Some(&CborValue::Text("iss".into())));
     assert_eq!(
-        map.get(&3),
+        map.get(&MapKey::from(1)),
+        Some(&CborValue::Text("iss".into()))
+    );
+    assert_eq!(
+        map.get(&MapKey::from(3)),
         Some(&CborValue::Array(vec![
             CborValue::Text("a".into()),
             CborValue::Text("b".into())
         ]))
     );
-    assert_eq!(map.get(&4), Some(&CborValue::Float(1_900_000_000.5)));
     assert_eq!(
-        map.get(&cat_keys::CATU),
+        map.get(&MapKey::from(4)),
+        Some(&CborValue::Float(1_900_000_000.5))
+    );
+    assert_eq!(
+        map.get(&MapKey::from(cat_keys::CATU)),
         Some(&CborValue::Map(Default::default()))
     );
     assert_eq!(map.len(), 4);
@@ -105,14 +111,17 @@ fn claims_map_follows_modified_claims() {
         .sign(KEY)
         .unwrap();
     assert_eq!(
-        token.claims_map().unwrap().get(&1),
+        token.claims_map().unwrap().get(&MapKey::from(1)),
         Some(&CborValue::Text("before".into()))
     );
     token.claims.registered.iss = Some("after".into());
-    token.claims.custom.remove(&100);
+    token.claims.custom.remove(&MapKey::from(100));
     let map = token.claims_map().unwrap();
-    assert_eq!(map.get(&1), Some(&CborValue::Text("after".into())));
-    assert_eq!(map.get(&100), None);
+    assert_eq!(
+        map.get(&MapKey::from(1)),
+        Some(&CborValue::Text("after".into()))
+    );
+    assert_eq!(map.get(&MapKey::from(100)), None);
 }
 
 #[test]
@@ -132,7 +141,7 @@ fn modifying_claims_keeps_an_array_aud() {
     assert_eq!(rebuilt.expiration(), Some(2_000_000_300));
     assert_eq!(rebuilt.audiences(), vec!["relay-a", "relay-b"]);
     assert_eq!(
-        rebuilt.claims_map().unwrap().get(&3),
+        rebuilt.claims_map().unwrap().get(&MapKey::from(3)),
         Some(&CborValue::Array(vec![
             CborValue::Text("relay-a".into()),
             CborValue::Text("relay-b".into())
@@ -170,7 +179,10 @@ fn audiences_can_be_built_in_either_form() {
             .sign(KEY)
             .unwrap();
         let decoded = Token::from_bytes(&built.to_bytes().unwrap()).unwrap();
-        assert_eq!(decoded.claims_map().unwrap().get(&3), Some(&form));
+        assert_eq!(
+            decoded.claims_map().unwrap().get(&MapKey::from(3)),
+            Some(&form)
+        );
         assert_eq!(decoded.audience(), built.audience());
     }
     // An empty array names no audience: present, but matching nothing.

@@ -387,7 +387,7 @@ fn invalid_claims() -> Vec<InvalidClaim> {
         (
             "catr without an expiration extension",
             cat_keys::CATR,
-            CborValue::Map(renewal(&[(
+            CborValue::map(renewal(&[(
                 renewal_params::TYPE,
                 CborValue::Integer(renewal_types::AUTOMATIC as i64),
             )])),
@@ -402,7 +402,7 @@ fn invalid_claims() -> Vec<InvalidClaim> {
         (
             "catdpop crit 7",
             cat_keys::CATDPOP,
-            CborValue::Map(BTreeMap::from([(
+            CborValue::map(BTreeMap::from([(
                 catdpop::CRIT,
                 CborValue::Array(vec![CborValue::Integer(7)]),
             )])),
@@ -473,7 +473,7 @@ fn validate_claims_accepts_valid_claims() {
         .sign(SIGNING_KEY)
         .unwrap();
     assert_eq!(
-        token.claims.custom.get(&cat_keys::CATREPLAY),
+        token.claims.custom.get(&cat_keys::CATREPLAY.into()),
         Some(&CborValue::Integer(1))
     );
     for v in [0, 1, 2] {

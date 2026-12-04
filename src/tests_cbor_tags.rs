@@ -73,7 +73,7 @@ fn test_tags_decode_in_arrays_maps_and_nested_tags() {
         token.get_custom_claim(900),
         Some(&CborValue::Array(vec![
             tag(52, CborValue::Bytes(vec![192, 0, 2, 1])),
-            CborValue::Map(inner),
+            CborValue::map(inner),
             tag(1, tag(2, CborValue::Bytes(vec![0]))),
         ]))
     );

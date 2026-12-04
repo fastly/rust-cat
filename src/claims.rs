@@ -11,7 +11,7 @@
 //! authorization decisions by the token verifier.
 
 use crate::error::Error;
-use crate::header::CborValue;
+use crate::header::{CborValue, MapKey};
 use std::collections::BTreeMap;
 
 /// CWT claim keys as defined in RFC 8392
@@ -35,7 +35,9 @@ pub mod keys {
 }
 
 /// Type alias for claims map
-pub type ClaimsMap = BTreeMap<i32, CborValue>;
+/// Type alias for claims map. Keys are [`MapKey`]s: CWT claim labels can be
+/// text as well as integers (RFC 8392).
+pub type ClaimsMap = BTreeMap<MapKey, CborValue>;
 
 /// The `aud` (audience) claim: one audience or several
 ///
@@ -460,7 +462,7 @@ impl RegisteredClaims {
     ///
     /// ```
     /// use common_access_token::RegisteredClaims;
-    /// use common_access_token::header::CborValue;
+    /// use common_access_token::header::{CborValue, MapKey};
     /// use common_access_token::claims::keys;
     ///
     /// let claims = RegisteredClaims::new()
@@ -468,38 +470,38 @@ impl RegisteredClaims {
     ///     .with_subject("user-123");
     ///
     /// let map = claims.to_map();
-    /// assert!(matches!(map.get(&keys::ISS), Some(CborValue::Text(s)) if s == "example-issuer"));
-    /// assert!(matches!(map.get(&keys::SUB), Some(CborValue::Text(s)) if s == "user-123"));
+    /// assert!(matches!(map.get(&MapKey::from(keys::ISS)), Some(CborValue::Text(s)) if s == "example-issuer"));
+    /// assert!(matches!(map.get(&MapKey::from(keys::SUB)), Some(CborValue::Text(s)) if s == "user-123"));
     /// ```
     pub fn to_map(&self) -> ClaimsMap {
         let mut map = ClaimsMap::new();
 
         if let Some(iss) = &self.iss {
-            map.insert(keys::ISS, CborValue::Text(iss.clone()));
+            map.insert(keys::ISS.into(), CborValue::Text(iss.clone()));
         }
 
         if let Some(sub) = &self.sub {
-            map.insert(keys::SUB, CborValue::Text(sub.clone()));
+            map.insert(keys::SUB.into(), CborValue::Text(sub.clone()));
         }
 
         if let Some(aud) = &self.aud {
-            map.insert(keys::AUD, aud.to_cbor());
+            map.insert(keys::AUD.into(), aud.to_cbor());
         }
 
         if let Some(exp) = self.exp {
-            map.insert(keys::EXP, encode_numeric_date(exp));
+            map.insert(keys::EXP.into(), encode_numeric_date(exp));
         }
 
         if let Some(nbf) = self.nbf {
-            map.insert(keys::NBF, encode_numeric_date(nbf));
+            map.insert(keys::NBF.into(), encode_numeric_date(nbf));
         }
 
         if let Some(iat) = self.iat {
-            map.insert(keys::IAT, encode_numeric_date(iat));
+            map.insert(keys::IAT.into(), encode_numeric_date(iat));
         }
 
         if let Some(cti) = &self.cti {
-            map.insert(keys::CTI, CborValue::Bytes(cti.clone()));
+            map.insert(keys::CTI.into(), CborValue::Bytes(cti.clone()));
         }
 
         map
@@ -525,7 +527,7 @@ impl RegisteredClaims {
         Ok(Self {
             iss: text_claim(map, keys::ISS, "iss")?,
             sub: text_claim(map, keys::SUB, "sub")?,
-            aud: match map.get(&keys::AUD) {
+            aud: match map.get(&MapKey::from(keys::AUD)) {
                 None => None,
                 Some(value @ CborValue::Array(_)) => Some(
                     Audience::from_cbor(value)
@@ -538,7 +540,7 @@ impl RegisteredClaims {
             exp: numeric_date(map, keys::EXP, "exp")?,
             nbf: numeric_date(map, keys::NBF, "nbf")?,
             iat: numeric_date(map, keys::IAT, "iat")?,
-            cti: match map.get(&keys::CTI) {
+            cti: match map.get(&MapKey::from(keys::CTI)) {
                 None => None,
                 Some(CborValue::Bytes(cti)) => Some(cti.clone()),
                 Some(_) => return Err(invalid("cti", "must be a byte string")),
@@ -560,8 +562,8 @@ impl RegisteredClaims {
     /// use common_access_token::claims::{keys, ClaimsMap};
     ///
     /// let mut map = ClaimsMap::new();
-    /// map.insert(keys::ISS, CborValue::Text("example-issuer".to_string()));
-    /// map.insert(keys::SUB, CborValue::Text("user-123".to_string()));
+    /// map.insert(keys::ISS.into(), CborValue::Text("example-issuer".to_string()));
+    /// map.insert(keys::SUB.into(), CborValue::Text("user-123".to_string()));
     ///
     /// let claims = RegisteredClaims::from_map(&map);
     /// assert_eq!(claims.iss, Some("example-issuer".to_string()));
@@ -570,25 +572,27 @@ impl RegisteredClaims {
     pub fn from_map(map: &ClaimsMap) -> Self {
         let mut claims = Self::new();
 
-        if let Some(CborValue::Text(iss)) = map.get(&keys::ISS) {
+        if let Some(CborValue::Text(iss)) = map.get(&MapKey::from(keys::ISS)) {
             claims.iss = Some(iss.clone());
         }
 
-        if let Some(CborValue::Text(sub)) = map.get(&keys::SUB) {
+        if let Some(CborValue::Text(sub)) = map.get(&MapKey::from(keys::SUB)) {
             claims.sub = Some(sub.clone());
         }
 
-        claims.aud = map.get(&keys::AUD).and_then(Audience::from_cbor);
+        claims.aud = map
+            .get(&MapKey::from(keys::AUD))
+            .and_then(Audience::from_cbor);
 
         // A negative NumericDate is before the epoch, so it clamps to 0
         // (casting would turn exp = -1 into "never expires").
-        match map.get(&keys::EXP) {
+        match map.get(&MapKey::from(keys::EXP)) {
             Some(CborValue::Integer(exp)) => claims.exp = Some(clamp_numeric_date(*exp)),
             Some(CborValue::Float(exp)) => claims.exp = Some(float_numeric_date(*exp, false, 0)),
             _ => {}
         }
 
-        match map.get(&keys::NBF) {
+        match map.get(&MapKey::from(keys::NBF)) {
             Some(CborValue::Integer(nbf)) => claims.nbf = Some(clamp_numeric_date(*nbf)),
             Some(CborValue::Float(nbf)) => {
                 claims.nbf = Some(float_numeric_date(*nbf, true, u64::MAX))
@@ -596,13 +600,13 @@ impl RegisteredClaims {
             _ => {}
         }
 
-        match map.get(&keys::IAT) {
+        match map.get(&MapKey::from(keys::IAT)) {
             Some(CborValue::Integer(iat)) => claims.iat = Some(clamp_numeric_date(*iat)),
             Some(CborValue::Float(iat)) => claims.iat = Some(float_numeric_date(*iat, false, 0)),
             _ => {}
         }
 
-        if let Some(CborValue::Bytes(cti)) = map.get(&keys::CTI) {
+        if let Some(CborValue::Bytes(cti)) = map.get(&MapKey::from(keys::CTI)) {
             claims.cti = Some(cti.clone());
         }
 
@@ -710,10 +714,11 @@ impl Claims {
     /// use common_access_token::header::CborValue;
     ///
     /// let claims = Claims::new().with_custom_string(100, "custom-value");
-    /// assert!(matches!(claims.custom.get(&100), Some(CborValue::Text(s)) if s == "custom-value"));
+    /// assert!(matches!(claims.get_custom_claim(100), Some(CborValue::Text(s)) if s == "custom-value"));
     /// ```
-    pub fn with_custom_string<S: Into<String>>(mut self, key: i32, value: S) -> Self {
-        self.custom.insert(key, CborValue::Text(value.into()));
+    pub fn with_custom_string<S: Into<String>>(mut self, key: impl Into<MapKey>, value: S) -> Self {
+        self.custom
+            .insert(key.into(), CborValue::Text(value.into()));
         self
     }
 
@@ -727,10 +732,15 @@ impl Claims {
     ///
     /// let binary_data = vec![0x01, 0x02, 0x03];
     /// let claims = Claims::new().with_custom_binary(101, binary_data.clone());
-    /// assert!(matches!(claims.custom.get(&101), Some(CborValue::Bytes(b)) if b == &binary_data));
+    /// assert!(matches!(claims.get_custom_claim(101), Some(CborValue::Bytes(b)) if b == &binary_data));
     /// ```
-    pub fn with_custom_binary<B: Into<Vec<u8>>>(mut self, key: i32, value: B) -> Self {
-        self.custom.insert(key, CborValue::Bytes(value.into()));
+    pub fn with_custom_binary<B: Into<Vec<u8>>>(
+        mut self,
+        key: impl Into<MapKey>,
+        value: B,
+    ) -> Self {
+        self.custom
+            .insert(key.into(), CborValue::Bytes(value.into()));
         self
     }
 
@@ -743,10 +753,10 @@ impl Claims {
     /// use common_access_token::header::CborValue;
     ///
     /// let claims = Claims::new().with_custom_int(102, 42);
-    /// assert!(matches!(claims.custom.get(&102), Some(CborValue::Integer(i)) if *i == 42));
+    /// assert!(matches!(claims.get_custom_claim(102), Some(CborValue::Integer(i)) if *i == 42));
     /// ```
-    pub fn with_custom_int(mut self, key: i32, value: i64) -> Self {
-        self.custom.insert(key, CborValue::Integer(value));
+    pub fn with_custom_int(mut self, key: impl Into<MapKey>, value: i64) -> Self {
+        self.custom.insert(key.into(), CborValue::Integer(value));
         self
     }
 
@@ -764,14 +774,15 @@ impl Claims {
     /// nested_map.insert(1, CborValue::Text("nested-value".to_string()));
     ///
     /// let claims = Claims::new().with_custom_map(103, nested_map);
-    /// if let Some(CborValue::Map(map)) = claims.custom.get(&103) {
-    ///     if let Some(CborValue::Text(value)) = map.get(&1) {
-    ///         assert_eq!(value, "nested-value");
-    ///     }
-    /// }
+    /// let nested = claims.get_custom_claim(103).unwrap();
+    /// assert!(matches!(nested.get(1), Some(CborValue::Text(v)) if v == "nested-value"));
     /// ```
-    pub fn with_custom_map(mut self, key: i32, value: BTreeMap<i32, CborValue>) -> Self {
-        self.custom.insert(key, CborValue::Map(value));
+    pub fn with_custom_map<K: Into<MapKey>>(
+        mut self,
+        key: impl Into<MapKey>,
+        value: impl IntoIterator<Item = (K, CborValue)>,
+    ) -> Self {
+        self.custom.insert(key.into(), CborValue::map(value));
         self
     }
 
@@ -788,8 +799,8 @@ impl Claims {
     /// assert_eq!(claims.get_custom_string(100), Some("custom-value"));
     /// assert_eq!(claims.get_custom_string(999), None);
     /// ```
-    pub fn get_custom_string(&self, key: i32) -> Option<&str> {
-        match self.custom.get(&key) {
+    pub fn get_custom_string(&self, key: impl Into<MapKey>) -> Option<&str> {
+        match self.custom.get(&key.into()) {
             Some(CborValue::Text(s)) => Some(s.as_str()),
             _ => None,
         }
@@ -808,8 +819,8 @@ impl Claims {
     /// assert_eq!(claims.get_custom_int(100), Some(42));
     /// assert_eq!(claims.get_custom_int(999), None);
     /// ```
-    pub fn get_custom_int(&self, key: i32) -> Option<i64> {
-        match self.custom.get(&key) {
+    pub fn get_custom_int(&self, key: impl Into<MapKey>) -> Option<i64> {
+        match self.custom.get(&key.into()) {
             Some(CborValue::Integer(i)) => Some(*i),
             _ => None,
         }
@@ -829,8 +840,8 @@ impl Claims {
     /// assert_eq!(claims.get_custom_binary(100), Some(data.as_slice()));
     /// assert_eq!(claims.get_custom_binary(999), None);
     /// ```
-    pub fn get_custom_binary(&self, key: i32) -> Option<&[u8]> {
-        match self.custom.get(&key) {
+    pub fn get_custom_binary(&self, key: impl Into<MapKey>) -> Option<&[u8]> {
+        match self.custom.get(&key.into()) {
             Some(CborValue::Bytes(b)) => Some(b.as_slice()),
             _ => None,
         }
@@ -850,8 +861,8 @@ impl Claims {
     ///     assert_eq!(s, "value");
     /// }
     /// ```
-    pub fn get_custom_claim(&self, key: i32) -> Option<&CborValue> {
-        self.custom.get(&key)
+    pub fn get_custom_claim(&self, key: impl Into<MapKey>) -> Option<&CborValue> {
+        self.custom.get(&key.into())
     }
 
     /// Check if a custom claim exists
@@ -865,8 +876,8 @@ impl Claims {
     /// assert!(claims.has_custom_claim(100));
     /// assert!(!claims.has_custom_claim(999));
     /// ```
-    pub fn has_custom_claim(&self, key: i32) -> bool {
-        self.custom.contains_key(&key)
+    pub fn has_custom_claim(&self, key: impl Into<MapKey>) -> bool {
+        self.custom.contains_key(&key.into())
     }
 
     /// Converts all claims (registered and custom) to a combined claims map.
@@ -890,7 +901,7 @@ impl Claims {
 
         // Add custom claims
         for (key, value) in &self.custom {
-            map.insert(*key, value.clone());
+            map.insert(key.clone(), value.clone());
         }
 
         map
@@ -915,12 +926,12 @@ impl Claims {
     /// use common_access_token::claims::{keys, ClaimsMap};
     ///
     /// let mut map = ClaimsMap::new();
-    /// map.insert(keys::ISS, CborValue::Text("example-issuer".to_string()));
-    /// map.insert(100, CborValue::Text("custom-value".to_string()));
+    /// map.insert(keys::ISS.into(), CborValue::Text("example-issuer".to_string()));
+    /// map.insert(100.into(), CborValue::Text("custom-value".to_string()));
     ///
     /// let claims = Claims::from_map(&map);
     /// assert_eq!(claims.registered.iss, Some("example-issuer".to_string()));
-    /// assert!(claims.custom.contains_key(&100));
+    /// assert!(claims.has_custom_claim(100));
     /// ```
     pub fn from_map(map: &ClaimsMap) -> Self {
         let registered = RegisteredClaims::from_map(map);
@@ -928,11 +939,23 @@ impl Claims {
         // Extract custom claims (all keys not in the registered claims)
         let mut custom = ClaimsMap::new();
         for (key, value) in map {
-            if !matches!(
-                *key,
-                keys::ISS | keys::SUB | keys::AUD | keys::EXP | keys::NBF | keys::IAT | keys::CTI
-            ) {
-                custom.insert(*key, value.clone());
+            let registered = key
+                .as_int()
+                .and_then(|k| i32::try_from(k).ok())
+                .is_some_and(|k| {
+                    matches!(
+                        k,
+                        keys::ISS
+                            | keys::SUB
+                            | keys::AUD
+                            | keys::EXP
+                            | keys::NBF
+                            | keys::IAT
+                            | keys::CTI
+                    )
+                });
+            if !registered {
+                custom.insert(key.clone(), value.clone());
             }
         }
 
@@ -955,7 +978,12 @@ impl Claims {
     ) -> Result<(), Error> {
         use crate::cat_claims::{catdpop, catm, catnip, catr, catreplay};
         use crate::constants::cat_keys;
-        for (&label, value) in &self.custom {
+        for (key, value) in &self.custom {
+            // The CAT claims have integer labels; a text or array label is
+            // never one of them.
+            let Some(label) = key.as_int().and_then(|l| i32::try_from(l).ok()) else {
+                continue;
+            };
             match label {
                 cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
                 cat_keys::CATM => catm::validate(value).map(drop)?,
@@ -967,7 +995,7 @@ impl Claims {
         }
         if moqt_labels
             .iter()
-            .any(|label| self.custom.contains_key(label))
+            .any(|&label| self.custom.contains_key(&MapKey::from(label)))
         {
             self.check_moqt_single_connection()?;
         }
@@ -979,7 +1007,7 @@ impl Claims {
     pub(crate) fn check_moqt_single_connection(&self) -> Result<(), Error> {
         use crate::constants::{cat_keys, replay_values};
         if matches!(
-            self.custom.get(&cat_keys::CATREPLAY),
+            self.custom.get(&MapKey::from(cat_keys::CATREPLAY)),
             Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
         ) && (self.registered.cti.is_none() || self.registered.exp.is_none())
         {
@@ -996,7 +1024,7 @@ fn invalid(claim: &str, reason: &str) -> Error {
 }
 
 fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, Error> {
-    match map.get(&key) {
+    match map.get(&MapKey::from(key)) {
         None => Ok(None),
         Some(CborValue::Text(s)) => Ok(Some(s.clone())),
         Some(_) => Err(invalid(name, "must be a text string")),
@@ -1007,7 +1035,7 @@ fn text_claim(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<String>, E
 /// allows integers and floats; floats round toward rejection (`nbf` up, `exp`
 /// and `iat` down), and NaN or negative zero is invalid (CTA-5007-B §4.5).
 fn numeric_date(map: &ClaimsMap, key: i32, name: &str) -> Result<Option<u64>, Error> {
-    match map.get(&key) {
+    match map.get(&MapKey::from(key)) {
         None => Ok(None),
         Some(CborValue::Integer(i)) => Ok(Some(clamp_numeric_date(*i))),
         Some(CborValue::Float(f)) if !f.is_finite() || (*f == 0.0 && f.is_sign_negative()) => {
@@ -1047,7 +1075,7 @@ mod strict_decoding_tests {
     /// a malformed registered claim.
     fn token_bytes_with(key: i32, value: CborValue) -> Vec<u8> {
         let mut map = super::ClaimsMap::new();
-        map.insert(key, value);
+        map.insert(key.into(), value);
         let payload = crate::token::encode_map(&map).unwrap();
         // Protected header { 1 (alg): 5 (HS256) }
         crate::tests::build_mac0_token_bytes(&[0xa1, 0x01, 0x05], &payload, KEY)
@@ -1152,8 +1180,8 @@ mod strict_decoding_tests {
     #[test]
     fn test_lenient_from_map_skips_malformed_claims() {
         let mut map = super::ClaimsMap::new();
-        map.insert(keys::EXP, CborValue::Integer(-1));
-        map.insert(keys::ISS, CborValue::Bytes(b"x".to_vec()));
+        map.insert(keys::EXP.into(), CborValue::Integer(-1));
+        map.insert(keys::ISS.into(), CborValue::Bytes(b"x".to_vec()));
         let claims = super::RegisteredClaims::from_map(&map);
         assert_eq!(claims.exp, Some(0));
         assert_eq!(claims.iss, None);

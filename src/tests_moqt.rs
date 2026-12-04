@@ -4,7 +4,7 @@ use crate::{
     catdpop,
     claims::{Claims, RegisteredClaims},
     constants::{cat_keys, cnf_methods, cwt_keys, moqt_keys},
-    header::{Algorithm, CborValue, Header, VerifyingKey},
+    header::{Algorithm, CborValue, Header, MapKey, VerifyingKey},
     moqt::{
         BinMatch, MoqtAction, MoqtClaim, MoqtClaimLabels, MoqtRequest, MoqtRevalidation, MoqtScope,
         MoqtTarget,
@@ -47,7 +47,7 @@ fn moqt_map(scopes: Vec<CborValue>) -> CborValue {
 }
 
 fn map(entries: Vec<(i32, CborValue)>) -> CborValue {
-    CborValue::Map(entries.into_iter().collect::<BTreeMap<_, _>>())
+    CborValue::map(entries.into_iter().collect::<BTreeMap<_, _>>())
 }
 
 fn track(action: MoqtAction, ns: &[&str], name: &str) -> MoqtRequest {
@@ -1450,9 +1450,9 @@ fn test_float_numeric_dates_are_enforced() {
 fn test_float_numeric_dates_round_toward_rejection() {
     use crate::claims::keys;
     let map = BTreeMap::from([
-        (keys::EXP, CborValue::Float(1_700_000_000.5)),
-        (keys::NBF, CborValue::Float(1_700_000_000.5)),
-        (keys::IAT, CborValue::Float(-5.0)),
+        (keys::EXP.into(), CborValue::Float(1_700_000_000.5)),
+        (keys::NBF.into(), CborValue::Float(1_700_000_000.5)),
+        (keys::IAT.into(), CborValue::Float(-5.0)),
     ]);
     let claims = RegisteredClaims::from_map(&map);
     assert_eq!(claims.exp, Some(1_700_000_000));
@@ -1462,9 +1462,9 @@ fn test_float_numeric_dates_round_toward_rejection() {
     // Non-finite values take the same path as NaN (0 for exp and iat,
     // u64::MAX for nbf) instead of saturating
     let map = BTreeMap::from([
-        (keys::EXP, CborValue::Float(f64::INFINITY)),
-        (keys::NBF, CborValue::Float(f64::NEG_INFINITY)),
-        (keys::IAT, CborValue::Float(f64::INFINITY)),
+        (keys::EXP.into(), CborValue::Float(f64::INFINITY)),
+        (keys::NBF.into(), CborValue::Float(f64::NEG_INFINITY)),
+        (keys::IAT.into(), CborValue::Float(f64::INFINITY)),
     ]);
     let claims = RegisteredClaims::from_map(&map);
     assert_eq!(claims.exp, Some(0));
@@ -1856,7 +1856,7 @@ fn test_draft02_es256_vector_signature_is_reproducible() {
     // assembled with Token::new and signed with the ES256 primitive that
     // TokenBuilder::sign uses.
     let mut header = Header::new().with_algorithm(Algorithm::Es256);
-    header.protected.insert(16, text("CAT"));
+    header.protected.insert(16.into(), text("CAT"));
 
     let mut claims = Claims::new().with_registered_claims(
         RegisteredClaims::new()
@@ -1864,11 +1864,12 @@ fn test_draft02_es256_vector_signature_is_reproducible() {
             .with_expiration(1_700_086_400),
     );
     // aud is an array here, which RegisteredClaims can't hold yet
-    claims
-        .custom
-        .insert(cwt_keys::AUD, arr(vec![text("https://relay.example.com")]));
     claims.custom.insert(
-        cwt_keys::CNF,
+        cwt_keys::AUD.into(),
+        arr(vec![text("https://relay.example.com")]),
+    );
+    claims.custom.insert(
+        cwt_keys::CNF.into(),
         map(vec![(
             323,
             CborValue::Bytes(hex(
@@ -1877,7 +1878,7 @@ fn test_draft02_es256_vector_signature_is_reproducible() {
         )]),
     );
     claims.custom.insert(
-        cat_keys::CATDPOP,
+        cat_keys::CATDPOP.into(),
         map(vec![(catdpop::WINDOW, CborValue::Integer(120))]),
     );
 
@@ -2138,8 +2139,8 @@ fn test_draft02_composite_vectors_are_unknown_claims() {
         );
         assert_eq!(token.expiration(), Some(1_700_086_400), "{}", vector.id);
         assert_eq!(
-            token.claims.custom.keys().copied().collect::<Vec<_>>(),
-            vec![0],
+            token.claims.custom.keys().cloned().collect::<Vec<_>>(),
+            vec![MapKey::Int(0)],
             "{}: only the composite claim is left unrecognised",
             vector.id
         );
@@ -2233,7 +2234,7 @@ fn test_moqt_actions_are_encoded_sorted_and_deduplicated() {
         .unwrap();
     let decoded = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
     assert_eq!(
-        decoded.claims.custom.get(&moqt_keys::MOQT),
+        decoded.claims.custom.get(&MapKey::from(moqt_keys::MOQT)),
         Some(&moqt_map(vec![arr(vec![ints(&[1, 4])])]))
     );
 }

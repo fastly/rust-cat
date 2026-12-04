@@ -111,7 +111,7 @@
 //! let catnetprint_claim = catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6");
 //! ```
 
-use crate::header::CborValue;
+use crate::header::{CborValue, MapKey};
 use std::collections::BTreeMap;
 
 /// CAT-specific claim keys
@@ -171,7 +171,7 @@ pub mod catnetprint {
             netprint_params::FINGERPRINT_VALUE,
             CborValue::Text(fingerprint_value.to_string()),
         );
-        CborValue::Map(params)
+        CborValue::map(params)
     }
 }
 
@@ -182,15 +182,11 @@ pub mod catu {
 
     /// Creates a CATU claim with the specified URI component restrictions
     pub fn create(components: BTreeMap<i32, BTreeMap<i32, CborValue>>) -> CborValue {
-        let mut map = BTreeMap::new();
-        for (component_key, match_map) in components {
-            let mut inner_map = BTreeMap::new();
-            for (match_type, match_value) in match_map {
-                inner_map.insert(match_type, match_value);
-            }
-            map.insert(component_key, CborValue::Map(inner_map));
-        }
-        CborValue::Map(map)
+        CborValue::map(
+            components
+                .into_iter()
+                .map(|(component_key, match_map)| (component_key, CborValue::map(match_map))),
+        )
     }
 
     /// Creates a match condition for exact text matching
@@ -290,7 +286,7 @@ pub mod catr {
     /// deadline requires the token to have an `exp` claim, which this can't
     /// check.
     pub fn create(params: BTreeMap<i32, CborValue>) -> Result<CborValue, crate::error::Error> {
-        let claim = CborValue::Map(params);
+        let claim = CborValue::map(params);
         validate(&claim)?;
         Ok(claim)
     }
@@ -305,8 +301,9 @@ pub mod catr {
                 "expected a map of renewal parameters, got {value:?}"
             )));
         };
+        let get = |label: i32| params.get(&crate::header::MapKey::from(label));
         let non_negative = |label: i32, name: &str| -> Result<(), crate::error::Error> {
-            match params.get(&label) {
+            match get(label) {
                 None => Ok(()),
                 Some(CborValue::Integer(v)) if *v >= 0 => Ok(()),
                 Some(CborValue::Float(v)) if *v >= 0.0 && v.is_finite() => Ok(()),
@@ -315,7 +312,7 @@ pub mod catr {
                 ))),
             }
         };
-        let renewal_type = match params.get(&renewal_params::TYPE) {
+        let renewal_type = match get(renewal_params::TYPE) {
             Some(CborValue::Integer(t)) => *t,
             Some(other) => {
                 return Err(invalid(format!(
@@ -324,7 +321,7 @@ pub mod catr {
             }
             None => return Err(invalid("the renewal type (0) is required".to_string())),
         };
-        if !params.contains_key(&renewal_params::EXPADD) {
+        if get(renewal_params::EXPADD).is_none() {
             return Err(invalid(
                 "the expiration extension (1) is required".to_string(),
             ));
@@ -349,7 +346,12 @@ pub mod catr {
             _ => None,
         };
         if let Some(allowed) = allowed {
-            for &label in params.keys() {
+            // Text, array and out-of-range keys aren't parameters this
+            // checks, like negative and unknown labels.
+            for label in params
+                .keys()
+                .filter_map(|key| key.as_int().and_then(|l| i32::try_from(l).ok()))
+            {
                 let typed =
                     (renewal_params::COOKIE_NAME..=renewal_params::STATUS_CODE).contains(&label);
                 if typed && !allowed.contains(&label) {
@@ -361,14 +363,14 @@ pub mod catr {
         }
 
         let text = |label: i32, name: &str| -> Result<Option<&str>, crate::error::Error> {
-            match params.get(&label) {
+            match get(label) {
                 None => Ok(None),
                 Some(CborValue::Text(s)) => Ok(Some(s.as_str())),
                 Some(other) => Err(invalid(format!("{name} must be text, got {other:?}"))),
             }
         };
         let texts = |label: i32, name: &str| -> Result<Vec<&str>, crate::error::Error> {
-            match params.get(&label) {
+            match get(label) {
                 None => Ok(Vec::new()),
                 Some(CborValue::Array(items)) => items
                     .iter()
@@ -408,7 +410,7 @@ pub mod catr {
                 )));
             }
         }
-        match params.get(&renewal_params::STATUS_CODE) {
+        match get(renewal_params::STATUS_CODE) {
             None => {}
             Some(CborValue::Integer(code)) if (300..=399).contains(code) => {}
             Some(other) => {
@@ -1349,7 +1351,7 @@ pub mod catdpop {
     /// issuer marking a private setting critical for a recipient that does
     /// understand it has to build the map by hand, with `custom_cbor`.
     pub fn create(config: BTreeMap<i32, CborValue>) -> Result<CborValue, Error> {
-        let claim = CborValue::Map(config);
+        let claim = CborValue::map(config);
         validate(&claim)?;
         Ok(claim)
     }
@@ -1408,7 +1410,7 @@ pub mod catdpop {
         let CborValue::Map(settings) = value else {
             return Err(invalid("expected a map of settings".to_string()));
         };
-        if let Some(crit) = settings.get(&CRIT) {
+        if let Some(crit) = settings.get(&MapKey::from(CRIT)) {
             let CborValue::Array(keys) = crit else {
                 return Err(invalid("crit must be an array of setting keys".to_string()));
             };
@@ -1429,7 +1431,7 @@ pub mod catdpop {
             }
         }
         let uint = |key: i32, name: &str| -> Result<Option<u64>, Error> {
-            match settings.get(&key) {
+            match settings.get(&MapKey::from(key)) {
                 None => Ok(None),
                 Some(CborValue::Integer(v)) if *v >= 0 => Ok(Some(*v as u64)),
                 Some(other) => Err(invalid(format!(
