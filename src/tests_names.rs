@@ -282,7 +282,7 @@ fn registered_claim_messages_use_the_registry_names() {
     ];
     for (key, reason) in cases {
         let mut map = crate::claims::ClaimsMap::new();
-        map.insert(key, CborValue::Null);
+        map.insert(key.into(), CborValue::Null);
         let payload = crate::token::encode_map(&map).unwrap();
         // Protected header { 1 (alg): 5 (HS256) }
         let bytes = crate::tests::build_mac0_token_bytes(&[0xa1, 0x01, 0x05], &payload, KEY);

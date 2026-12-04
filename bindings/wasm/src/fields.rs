@@ -4,7 +4,7 @@ use common_access_token::KeyId;
 use js_sys::{Object, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::cbor::{get, is_plain_object, safe_uint};
+use crate::cbor::{get, is_plain_object, js_string, safe_uint};
 use crate::error::{type_error, Result};
 
 /// A plain options object whose keys have been checked against a list.
@@ -60,10 +60,10 @@ impl<'a> Fields<'a> {
         if value.is_undefined() {
             return Ok(None);
         }
-        value
-            .as_string()
+        let path = self.path(key);
+        js_string(&value, &path)?
             .map(Some)
-            .ok_or_else(|| type_error(&format!("{}: must be a string", self.path(key))))
+            .ok_or_else(|| type_error(&format!("{path}: must be a string")))
     }
 
     pub(crate) fn boolean(&self, key: &str) -> Result<Option<bool>> {
@@ -117,7 +117,7 @@ impl<'a> Fields<'a> {
         let value = self.get(key)?;
         if value.is_undefined() {
             Ok(None)
-        } else if let Some(s) = value.as_string() {
+        } else if let Some(s) = js_string(&value, &self.path(key))? {
             // RFC 9052 3.1 makes kid a byte string, so a string is written
             // as its UTF-8 bytes (KeyId::String would encode a text string).
             Ok(Some(KeyId::binary(s.into_bytes())))

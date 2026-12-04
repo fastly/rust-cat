@@ -25,7 +25,7 @@ fn one_match(component: i32, match_type: i32, value: CborValue) -> CborValue {
     let mut matches = BTreeMap::new();
     matches.insert(match_type, value);
     let mut components = BTreeMap::new();
-    components.insert(component, CborValue::Map(matches));
+    components.insert(component.into(), CborValue::map(matches));
     CborValue::Map(components)
 }
 
@@ -654,6 +654,35 @@ fn posix_ere_syntax_is_accepted() {
         "[]a]\\.m3u8",
         "[^]x]\\.m3u8$",
         "^/v[a-z0-9-]",
+    ] {
+        verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
+}
+
+#[test]
+fn regex_resource_limits_are_enforced() {
+    use crate::token::{MAX_CATU_REGEX_LEN, MAX_CATU_REGEX_NEST};
+    let uri = "https://example.com/v5/a.m3u8";
+    // Longer than the length limit
+    let long = format!("^/{}", "a".repeat(MAX_CATU_REGEX_LEN));
+    assert_uri_claim_error(verify(path_regex(&long, &[]), uri), "longer than");
+    // Over the compiled-size limit
+    assert_uri_claim_error(
+        verify(path_regex("[a-z]{10000}", &[]), uri),
+        "resource limits",
+    );
+    // Nested deeper than the nesting limit
+    let deep = format!(
+        "{}a{}",
+        "(".repeat(MAX_CATU_REGEX_NEST as usize + 1),
+        ")".repeat(MAX_CATU_REGEX_NEST as usize + 1)
+    );
+    assert_uri_claim_error(verify(path_regex(&deep, &[]), uri), "resource limits");
+    // Ordinary patterns are well within them.
+    for pattern in [
+        "^/v[0-9]/[[:alnum:]_-]+\\.m3u8$",
+        "^/(v5|v6)/[a-z0-9_-]+\\.(ts|m4s|mp4|m3u8)$",
+        "[a-z]{100}|^/v5/",
     ] {
         verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
     }

@@ -159,7 +159,9 @@ pub use constants::{
     replay_values, uri_components, FingerprintType,
 };
 pub use error::Error;
-pub use header::{Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, VerifyingKey};
+pub use header::{
+    Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, MapKey, VerifyingKey,
+};
 pub use token::{Token, TokenBuilder, VerificationOptions};
 pub use utils::current_timestamp;
 
@@ -201,9 +203,13 @@ mod tests_cnf;
 #[cfg(test)]
 mod tests_cta_vectors;
 #[cfg(test)]
+mod tests_encode_depth;
+#[cfg(test)]
 mod tests_hmac_context;
 #[cfg(test)]
 mod tests_kid;
+#[cfg(test)]
+mod tests_map_keys;
 #[cfg(test)]
 mod tests_moqt;
 #[cfg(test)]

@@ -129,27 +129,27 @@ fn print_token_info(token: &common_access_token::Token) {
     println!("\nCAT-specific claims:");
 
     // Check for CATU claim
-    if token.claims.custom.contains_key(&cat_keys::CATU) {
+    if token.has_custom_claim(cat_keys::CATU) {
         println!("CATU (URI restrictions): present");
     }
 
     // Check for CATM claim
-    if token.claims.custom.contains_key(&cat_keys::CATM) {
+    if token.has_custom_claim(cat_keys::CATM) {
         println!("CATM (HTTP methods): present");
     }
 
     // Check for CATR claim
-    if token.claims.custom.contains_key(&cat_keys::CATR) {
+    if token.has_custom_claim(cat_keys::CATR) {
         println!("CATR (Token renewal): present");
     }
 
     // Check for CATV claim
-    if token.claims.custom.contains_key(&cat_keys::CATV) {
+    if token.has_custom_claim(cat_keys::CATV) {
         println!("CATV (Version): present");
     }
 
     // Check for CATREPLAY claim
-    if token.claims.custom.contains_key(&cat_keys::CATREPLAY) {
+    if token.has_custom_claim(cat_keys::CATREPLAY) {
         println!("CATREPLAY (Replay protection): present");
     }
 }

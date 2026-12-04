@@ -111,7 +111,7 @@
 //! let catnetprint_claim = catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6");
 //! ```
 
-use crate::header::CborValue;
+use crate::header::{CborValue, MapKey};
 use std::collections::BTreeMap;
 
 /// CAT-specific claim keys
@@ -171,7 +171,7 @@ pub mod catnetprint {
             netprint_params::FINGERPRINT_VALUE,
             CborValue::Text(fingerprint_value.to_string()),
         );
-        CborValue::Map(params)
+        CborValue::map(params)
     }
 }
 
@@ -182,15 +182,11 @@ pub mod catu {
 
     /// Creates a CATU claim with the specified URI component restrictions
     pub fn create(components: BTreeMap<i32, BTreeMap<i32, CborValue>>) -> CborValue {
-        let mut map = BTreeMap::new();
-        for (component_key, match_map) in components {
-            let mut inner_map = BTreeMap::new();
-            for (match_type, match_value) in match_map {
-                inner_map.insert(match_type, match_value);
-            }
-            map.insert(component_key, CborValue::Map(inner_map));
-        }
-        CborValue::Map(map)
+        CborValue::map(
+            components
+                .into_iter()
+                .map(|(component_key, match_map)| (component_key, CborValue::map(match_map))),
+        )
     }
 
     /// Creates a match condition for exact text matching
@@ -291,7 +287,7 @@ pub mod catr {
     /// check.
     pub fn create(params: BTreeMap<i32, CborValue>) -> Result<CborValue, crate::error::Error> {
         check(&params)?;
-        Ok(CborValue::Map(params))
+        Ok(CborValue::map(params))
     }
 
     fn check(params: &BTreeMap<i32, CborValue>) -> Result<(), crate::error::Error> {
@@ -1272,7 +1268,7 @@ pub mod catdpop {
     /// issuer marking a private setting critical for a recipient that does
     /// understand it has to build the map by hand, with `custom_cbor`.
     pub fn create(config: BTreeMap<i32, CborValue>) -> Result<CborValue, Error> {
-        let claim = CborValue::Map(config);
+        let claim = CborValue::map(config);
         parse(&claim)?;
         Ok(claim)
     }
@@ -1326,7 +1322,7 @@ pub mod catdpop {
         let CborValue::Map(settings) = value else {
             return Err(invalid("expected a map of settings".to_string()));
         };
-        if let Some(crit) = settings.get(&CRIT) {
+        if let Some(crit) = settings.get(&MapKey::from(CRIT)) {
             let CborValue::Array(keys) = crit else {
                 return Err(invalid("crit must be an array of setting keys".to_string()));
             };
@@ -1347,7 +1343,7 @@ pub mod catdpop {
             }
         }
         let uint = |key: i32, name: &str| -> Result<Option<u64>, Error> {
-            match settings.get(&key) {
+            match settings.get(&MapKey::from(key)) {
                 None => Ok(None),
                 Some(CborValue::Integer(v)) if *v >= 0 => Ok(Some(*v as u64)),
                 Some(other) => Err(invalid(format!(

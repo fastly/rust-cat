@@ -21,7 +21,7 @@ fn with_cnf(cnf: CborValue) -> Token {
 }
 
 fn method(label: i32, value: CborValue) -> CborValue {
-    CborValue::Map(BTreeMap::from([(label, value)]))
+    CborValue::map(BTreeMap::from([(label, value)]))
 }
 
 fn jkt(len: usize) -> CborValue {
