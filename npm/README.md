@@ -48,7 +48,7 @@ WebAssembly module before its exports are used.
 | `exp`, `nbf`, `iat` | `number` | Unix seconds |
 | `expiresIn` | `number` | seconds from now; instead of `exp` |
 | `cti` | `Uint8Array` | |
-| `claims` | `Map` or object | other claims by integer label, such as the CAT claims |
+| `claims` | `Map` or object | other claims by integer label, such as the CAT claims; checked as verifiers check them (see below) |
 
 ### Verifying
 
@@ -148,6 +148,15 @@ signToken(
   key,
 );
 ```
+
+`signToken` checks the CAT claims the way verifiers do, and throws a
+`CatError` instead of signing a token they would reject: a `catreplay` other
+than 0, 1 or 2 (`InvalidClaimValue`), or a malformed `catm`
+(`InvalidMethodClaim`), `catr` (`InvalidRenewalClaim`), `catdpop`
+(`InvalidClaimValue`) or `catnip` (`InvalidNetworkClaim`; full addresses and
+prefixes longer than /24 or /56 included). With a `moqt` claim, `catreplay`
+1 (single connection) also needs `cti` and `exp`. Other claims are signed as
+given.
 
 ### Media over QUIC
 

@@ -474,6 +474,27 @@ The Common Access Token (CAT) specification defines several CAT-specific claims 
 - CATDPOP (Common Access Token DPoP Settings) - DPoP configuration (`catdpop::create`)
 - CATNETPRINT - network fingerprint restrictions (not part of CTA-5007-B; see below)
 
+The builders refuse values verifiers would reject. Claims written by hand
+with `custom_cbor`, `custom_int` or `custom_array` are signed as given, so
+tests can build malformed tokens; call `TokenBuilder::validate_claims` to
+apply the same checks to them at `sign`:
+
+```rust
+use common_access_token::{cat_keys, Algorithm, CborValue, Error, TokenBuilder};
+
+let result = TokenBuilder::new()
+    .algorithm(Algorithm::HmacSha256)
+    .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7)) // not 0, 1 or 2
+    .validate_claims()
+    .sign(b"my-secret-key-of-at-least-32-bytes");
+assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
+```
+
+It checks `catreplay`, `catm`, `catr`, `catdpop` and `catnip` (refusing
+precise entries, as this crate's tokens are unencrypted) and, in a token with
+a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`. The
+JavaScript `signToken` always applies these checks.
+
 The other CAT claims have claim keys in `cat_keys` but no builder, because the earlier builders produced values of the wrong shape. Most can be built by hand with `custom_cbor`, following CTA-5007-B; CATH and CATIF can't be yet, since they need text map keys (and CATIF array map keys), which `CborValue` doesn't support:
 
 | Claim | Key | CTA-5007-B |
@@ -685,7 +706,9 @@ defaults to -65537 and -65538, the Private Use placeholders from the draft's
 test vectors. They're exposed as `moqt_keys::MOQT` and `moqt_keys::MOQT_REVAL`.
 To interoperate with an issuer that uses other labels before IANA assignment,
 set `VerificationOptions::moqt_claim_labels`, or read a claim with
-`Token::moqt_claim_at` / `moqt_reval_at`.
+`Token::moqt_claim_at` / `moqt_reval_at`. Issuers write one under another
+label with `TokenBuilder::moqt_at`. A scope's actions are encoded sorted and
+without duplicates.
 
 ```rust
 use common_access_token::{

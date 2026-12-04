@@ -43,6 +43,20 @@ const ES256 = { priv: fromB64(ES256_PRIVATE_KEY_B64), pub: fromB64(ES256_PUBLIC_
 const PS256 = { priv: fromB64(PS256_PRIVATE_KEY_B64), pub: fromB64(PS256_PUBLIC_KEY_B64) };
 
 /** Asserts that `fn` throws a CatError with this code. */
+/**
+ * An HS256 token (an untagged-CWT COSE_Mac0) around a hand-encoded payload,
+ * for claims that signToken refuses to sign because verifiers reject them.
+ */
+function macToken(payloadHex, key = HMAC_KEY) {
+  const bstr = (b) => Buffer.concat([Buffer.from(b.length < 24 ? [0x40 + b.length] : [0x58, b.length]), b]);
+  const protectedHeader = bstr(Buffer.from("a10105", "hex")); // {1: 5}, HS256
+  const payload = bstr(Buffer.from(payloadHex, "hex"));
+  // MAC_structure: ["MAC0", protected, external_aad h'', payload]
+  const structure = Buffer.concat([Buffer.from("84644d414330", "hex"), protectedHeader, Buffer.from([0x40]), payload]);
+  const tag = crypto.createHmac("sha256", key).update(structure).digest();
+  return new Uint8Array(Buffer.concat([Buffer.from("d184", "hex"), protectedHeader, Buffer.from([0xa0]), payload, bstr(tag)]));
+}
+
 function throwsCat(fn, code) {
   assert.throws(fn, (e) => {
     assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
@@ -395,6 +409,58 @@ test("misspelled or mistyped options are rejected", () => {
   assert.throws(() => verifyToken(bytes, "HS256", HMAC_KEY, []), /plain object/);
 });
 
+test("CAT claims are validated as verifiers check them before signing", () => {
+  const sign = (spec) => signToken({ alg: "HS256", ...spec }, HMAC_KEY);
+  // catreplay must be 0, 1 or 2.
+  throwsCat(() => sign({ claims: { [ClaimKey.Catreplay]: 7 } }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: { 308: "1" } }), "InvalidClaimValue");
+  // Under MoQ, catreplay 1 (single connection) needs cti and exp, whatever
+  // label the moqt claim is written under.
+  const moqt = [{ actions: [1] }];
+  const single = { [ClaimKey.Catreplay]: ReplayValue.Prohibited };
+  for (const extra of [{}, { moqtLabels: { moqt: -70000 } }, { cti: Uint8Array.of(1) }, { expiresIn: 60 }]) {
+    assert.throws(
+      () => sign({ moqt, claims: single, ...extra }),
+      (e) => e.code === "InvalidClaimValue" && /requires both cti and exp/.test(e.message),
+      JSON.stringify(Object.keys(extra)),
+    );
+  }
+  throwsCat(() => sign({ claims: { ...single, [ClaimKey.Moqt]: { 0: [[[1]]] } } }), "InvalidClaimValue");
+  // Malformed catm, catr, catdpop and catnip.
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: [] } }), "InvalidMethodClaim");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: "GET" } }), "InvalidMethodClaim");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: ["GET", 1] } }), "InvalidMethodClaim");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catr]: { 0: 0 } } }), "InvalidRenewalClaim");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catdpop]: { [-1]: [7] } } }), "InvalidClaimValue");
+  throwsCat(
+    () => sign({ claims: { [ClaimKey.Catnip]: [{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }] } }),
+    "InvalidNetworkClaim",
+  );
+  throwsCat(() => sign({ claims: { [ClaimKey.Catnip]: [0] } }), "InvalidNetworkClaim");
+
+  // Valid claims still sign.
+  const token = decodeToken(
+    sign({
+      moqt,
+      cti: Uint8Array.of(1),
+      expiresIn: 60,
+      claims: {
+        [ClaimKey.Catreplay]: ReplayValue.Prohibited,
+        [ClaimKey.Catm]: ["GET", "HEAD"],
+        [ClaimKey.Catr]: { 0: 0, 1: 300 },
+        [ClaimKey.Catdpop]: { 0: 30, 1: 1 },
+        [ClaimKey.Catnip]: [{ tag: 52, value: [24, new Uint8Array([203, 0, 113])] }, 64512],
+      },
+    }),
+  );
+  assert.deepEqual(token.payload().get(ClaimKey.Catm), ["GET", "HEAD"]);
+  for (const value of [ReplayValue.Permitted, ReplayValue.Prohibited, ReplayValue.ReuseDetection]) {
+    sign({ claims: { [ClaimKey.Catreplay]: value } });
+  }
+  // Outside MoQ, catreplay 1 needs neither cti nor exp.
+  sign({ claims: single });
+});
+
 // --- CBOR values
 
 test("claim values round-trip through CBOR", () => {
@@ -623,9 +689,13 @@ test("catdpop settings are exposed for the proof verifier", () => {
   );
   assert.deepEqual(token.dpopSettings(), { window: 30, jti: "mayDetectReplay" });
   assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).dpopSettings(), undefined);
-  const critical = decodeToken(
-    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { [-1]: [7] }]]) }, HMAC_KEY),
+  // signToken won't sign a critical setting verifiers don't understand, so
+  // the token is encoded by hand: {321: {-1: [7]}}.
+  throwsCat(
+    () => signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { [-1]: [7] }]]) }, HMAC_KEY),
+    "InvalidClaimValue",
   );
+  const critical = decodeToken(macToken("a1190141a1208107"));
   throwsCat(() => critical.dpopSettings(), "InvalidClaimValue");
 });
 
@@ -644,7 +714,13 @@ test("catnip is checked against the client's IP and ASN", () => {
   throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
   verifyToken(token, "HS256", HMAC_KEY, { notRelevant: [ClaimKey.Catnip] });
   // A full address is invalid in an unencrypted token, unless opted in.
-  const full = nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]);
+  // signToken refuses it, so the token is encoded by hand:
+  // {311: [52(h'cb007132')]}, 203.0.113.50.
+  throwsCat(() => nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]), "InvalidNetworkClaim");
+  const full = macToken("a119013781d83444cb007132");
+  assert.deepEqual(decodeToken(full).payload().get(ClaimKey.Catnip), [
+    { tag: 52, value: new Uint8Array([203, 0, 113, 50]) },
+  ]);
   throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
   verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
   assert.throws(() => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "not-an-ip" }), TypeError);

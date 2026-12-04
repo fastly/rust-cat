@@ -49,3 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves Node.js (22+; tested on 22, 24 and 26) and browsers, with
   TypeScript declarations. Built from the unreleased `common-access-token`
   0.6.0, including the `js` feature.
+- `signToken` checks the claims in `spec.claims` the way verifiers check
+  them, and throws a `CatError` rather than sign a token they'd reject:
+  `catreplay` other than 0, 1 or 2, a malformed `catm`, `catr`, `catdpop` or
+  `catnip` (including full addresses and prefixes longer than /24 or /56),
+  and, with a `moqt` claim (under any `moqtLabels`), `catreplay` 1 without
+  both `cti` and `exp`. There's no opt-out.
+- `moqt` scopes are encoded with their actions sorted and deduplicated.

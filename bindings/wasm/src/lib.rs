@@ -84,6 +84,16 @@ export interface TokenSpec {
   /**
    * Other claims, by integer label (see `ClaimKey`). Registered claims 1-7
    * go in the fields above instead.
+   *
+   * CAT claims are checked the way verifiers check them, and a token they'd
+   * reject isn't signed (a `CatError`): catreplay must be 0, 1 or 2
+   * (`InvalidClaimValue`); catm one to 64 text methods (`InvalidMethodClaim`);
+   * catr a renewal map CTA-5007-B 4.9.2 allows (`InvalidRenewalClaim`);
+   * catdpop must list no critical setting and have unsigned `window` and `jti`
+   * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
+   * prefixes up to /56 or positive ASNs, not full addresses
+   * (`InvalidNetworkClaim`). With a `moqt` claim, catreplay 1 also needs `cti`
+   * and `exp` (`InvalidClaimValue`). Other claims are signed as given.
    */
   claims?: CborMap;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
@@ -387,22 +397,23 @@ pub fn sign_token(
         return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
     }
     let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
-    let mut moqt_claims = Vec::new();
-    if !moqt.is_undefined() {
-        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
-        moqt_claims.push(("moqt", labels.moqt, claim.to_cbor()));
-    }
-    if let Some(secs) = moqt_reval {
-        moqt_claims.push(("moqtReval", labels.reval, secs));
-    }
-    for (field, label, value) in moqt_claims {
+    let mut claim_label = |field: &str, label: i32| {
         if custom_labels.contains(&label) {
             return Err(type_error(&format!(
                 "spec.{field}: label {label} is also set in spec.claims"
             )));
         }
         custom_labels.push(label);
-        builder = builder.custom_cbor(label, value);
+        Ok(label)
+    };
+    if !moqt.is_undefined() {
+        let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
+        // moqt_at, not custom_cbor, so validate_claims knows the token is for
+        // MoQ whatever label the claim is under.
+        builder = builder.moqt_at(claim_label("moqt", labels.moqt)?, claim);
+    }
+    if let Some(secs) = moqt_reval {
+        builder = builder.custom_cbor(claim_label("moqtReval", labels.reval)?, secs);
     }
 
     // The core crate checks the HMAC key length only when verifying. Check it
@@ -410,7 +421,10 @@ pub fn sign_token(
     if let Alg::Hs256 = alg {
         VerifyingKey::hmac_sha256(key).map_err(cat_error)?;
     }
+    // Check the claims as verifiers would: unlike the Rust builder, which
+    // can sign malformed claims for negative tests, signToken never does.
     builder
+        .validate_claims()
         .sign(key)
         .map_err(cat_error)?
         .to_bytes()

@@ -248,16 +248,27 @@ impl MoqtScope {
     /// Create a scope permitting `actions` on any namespace and any track
     ///
     /// At least one action is required; a token with an empty action list is
-    /// malformed and will be rejected by verifiers.
+    /// malformed and will be rejected by verifiers. The actions are kept,
+    /// and encoded, in ascending order of their codes, without duplicates
+    /// (see [`MoqtScope::from_action_codes`]).
     pub fn new(actions: impl IntoIterator<Item = MoqtAction>) -> Self {
         Self::from_action_codes(actions.into_iter().map(MoqtAction::code))
     }
 
     /// Create a scope from raw action codes (including codes this library
     /// does not know, which never match)
+    ///
+    /// The codes are sorted in ascending order and deduplicated, so a scope
+    /// has one encoding whatever order its actions are given in. That
+    /// doesn't change what it permits: the actions are a set. Decoding
+    /// ([`MoqtClaim::from_cbor`]) keeps a token's codes as encoded, and
+    /// accepts duplicates and any order.
     pub fn from_action_codes(codes: impl IntoIterator<Item = i64>) -> Self {
+        let mut actions: Vec<i64> = codes.into_iter().collect();
+        actions.sort_unstable();
+        actions.dedup();
         Self {
-            actions: codes.into_iter().collect(),
+            actions,
             namespace: Vec::new(),
             namespace_end: false,
             track: None,

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `TokenBuilder::validate_claims`, an opt-in check at `sign` of the claims
+  verifiers would reject for their format, whatever wrote them, including
+  `custom_cbor`, `custom_int` and `custom_array`. It applies the claim
+  helpers' and the verifier's own checks: `catreplay` must be 0, 1 or 2;
+  `catm`, `catr`, `catdpop` and `catnip` must be what `catm::create`,
+  `catr::create`, `catdpop::parse` and `catnip::parse_strict` accept (so no
+  precise `catnip` entries); and, in a token with a `moqt` claim, `catreplay`
+  1 needs both `cti` and `exp`. The errors are the variants the helpers and
+  verifier return. It's off by default, because `custom_*` is how negative
+  tests and test vectors build malformed tokens.
+- `TokenBuilder::moqt_at`, which writes the `moqt` claim under another label,
+  as `VerificationOptions::moqt_claim_labels` reads it, so `validate_claims`
+  knows the token is for MoQ.
+
+### Changed
+
+- `MoqtScope::new` and `MoqtScope::from_action_codes` sort a scope's action
+  codes in ascending order and drop duplicates, so a `moqt` claim has one
+  encoding. Tokens built from unsorted or repeated actions encode differently
+  than before, but authorize the same requests: the actions are a set.
+  Decoding is unchanged, and still accepts any order and duplicates.
+- The claim helpers and the verifier share their `catm` and `catreplay`
+  checks, so their error messages now match: `catm::create` reports the
+  verifier's (`CATM claim lists no methods`, for example), and the verifier
+  reports `catreplay::create`'s (`catreplay 7 isn't defined; use 0, 1 or 2`).
+  The error variants are unchanged.
+
 ## [0.6.0] - 2026-12-04
 
 ### Security

@@ -938,6 +938,50 @@ impl Claims {
 
         Self { registered, custom }
     }
+
+    /// Checks the CAT claims that [`TokenBuilder::validate_claims`] covers,
+    /// with the checks their builders and verifiers apply, and, when a label
+    /// in `moqt_labels` holds a claim (so the token is for MoQ), the MoQ
+    /// single-connection rule
+    ///
+    /// [`TokenBuilder::validate_claims`]: crate::TokenBuilder::validate_claims
+    pub(crate) fn validate(&self, moqt_labels: &[i32]) -> Result<(), Error> {
+        use crate::cat_claims::{catdpop, catm, catnip, catr, catreplay};
+        use crate::constants::cat_keys;
+        for (&label, value) in &self.custom {
+            match label {
+                cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
+                cat_keys::CATM => catm::validate(value).map(drop)?,
+                cat_keys::CATNIP => catnip::validate(value)?,
+                cat_keys::CATDPOP => catdpop::validate(value)?,
+                cat_keys::CATR => catr::validate(value)?,
+                _ => {}
+            }
+        }
+        if moqt_labels
+            .iter()
+            .any(|label| self.custom.contains_key(label))
+        {
+            self.check_moqt_single_connection()?;
+        }
+        Ok(())
+    }
+
+    /// draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
+    /// single-connection use, and such a token must carry cti and exp
+    pub(crate) fn check_moqt_single_connection(&self) -> Result<(), Error> {
+        use crate::constants::{cat_keys, replay_values};
+        if matches!(
+            self.custom.get(&cat_keys::CATREPLAY),
+            Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
+        ) && (self.registered.cti.is_none() || self.registered.exp.is_none())
+        {
+            return Err(Error::InvalidClaimValue(
+                "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn invalid(claim: &str, reason: &str) -> Error {

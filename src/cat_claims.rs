@@ -290,13 +290,21 @@ pub mod catr {
     /// deadline requires the token to have an `exp` claim, which this can't
     /// check.
     pub fn create(params: BTreeMap<i32, CborValue>) -> Result<CborValue, crate::error::Error> {
-        check(&params)?;
-        Ok(CborValue::Map(params))
+        let claim = CborValue::Map(params);
+        validate(&claim)?;
+        Ok(claim)
     }
 
-    fn check(params: &BTreeMap<i32, CborValue>) -> Result<(), crate::error::Error> {
+    /// Checks a CATR claim as [`create`] does, failing with
+    /// `Error::InvalidRenewalClaim`; a value that isn't a map fails too
+    pub(crate) fn validate(value: &CborValue) -> Result<(), crate::error::Error> {
         let invalid =
             |why: String| crate::error::Error::InvalidRenewalClaim(format!("catr: {why}"));
+        let CborValue::Map(params) = value else {
+            return Err(invalid(format!(
+                "expected a map of renewal parameters, got {value:?}"
+            )));
+        };
         let non_negative = |label: i32, name: &str| -> Result<(), crate::error::Error> {
             match params.get(&label) {
                 None => Ok(()),
@@ -629,21 +637,51 @@ pub mod catm {
     ///
     /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
     pub fn create(methods: Vec<&str>) -> Result<Vec<CborValue>, crate::error::Error> {
+        let claim = CborValue::Array(
+            methods
+                .into_iter()
+                .map(|s| CborValue::Text(s.to_string()))
+                .collect(),
+        );
+        validate(&claim)?;
+        match claim {
+            CborValue::Array(methods) => Ok(methods),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Checks a CATM claim's shape as verifiers do (CTA-5007-B 4.6.11,
+    /// `[ + tstr ]`), returning the listed methods
+    ///
+    /// Fails with `Error::InvalidMethodClaim` for a value that isn't an
+    /// array, an empty array, more than [`MAX_CATM_METHODS`] members, or a
+    /// member that isn't text.
+    ///
+    /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
+    pub(crate) fn validate(value: &CborValue) -> Result<&[CborValue], crate::error::Error> {
         use crate::{error::Error, token::MAX_CATM_METHODS};
+        let CborValue::Array(methods) = value else {
+            return Err(Error::InvalidMethodClaim(
+                "CATM claim is not an array".to_string(),
+            ));
+        };
         if methods.is_empty() {
             return Err(Error::InvalidMethodClaim(
-                "a CATM claim must list at least one method".to_string(),
+                "CATM claim lists no methods".to_string(),
             ));
         }
         if methods.len() > MAX_CATM_METHODS {
             return Err(Error::InvalidMethodClaim(format!(
-                "a CATM claim can list at most {MAX_CATM_METHODS} methods"
+                "CATM claim lists {} methods; at most {MAX_CATM_METHODS} are processed",
+                methods.len()
             )));
         }
-        Ok(methods
-            .into_iter()
-            .map(|s| CborValue::Text(s.to_string()))
-            .collect())
+        if let Some(bad) = methods.iter().find(|m| !matches!(m, CborValue::Text(_))) {
+            return Err(Error::InvalidMethodClaim(format!(
+                "CATM members must be text, got {bad:?}"
+            )));
+        }
+        Ok(methods)
     }
 }
 
@@ -658,12 +696,30 @@ pub mod catreplay {
     /// doesn't define: only 0 (permitted), 1 (prohibited) and 2 (reuse
     /// detection) are.
     pub fn create(value: i32) -> Result<CborValue, crate::error::Error> {
-        match value {
-            replay_values::PERMITTED
-            | replay_values::PROHIBITED
-            | replay_values::REUSE_DETECTION => Ok(CborValue::Integer(value as i64)),
+        let claim = CborValue::Integer(value.into());
+        validate(&claim)?;
+        Ok(claim)
+    }
+
+    /// Checks a CATREPLAY claim as verifiers do, returning its value
+    ///
+    /// Fails with `Error::InvalidClaimValue` for a value that isn't an
+    /// integer, or isn't one of the values CTA-5007-B 4.6.6 defines (0, 1
+    /// and 2).
+    pub(crate) fn validate(value: &CborValue) -> Result<i32, crate::error::Error> {
+        let CborValue::Integer(v) = value else {
+            return Err(crate::error::Error::InvalidClaimValue(format!(
+                "catreplay must be an integer, got {value:?}"
+            )));
+        };
+        match i32::try_from(*v) {
+            Ok(
+                v @ (replay_values::PERMITTED
+                | replay_values::PROHIBITED
+                | replay_values::REUSE_DETECTION),
+            ) => Ok(v),
             _ => Err(crate::error::Error::InvalidClaimValue(format!(
-                "catreplay {value} isn't defined; use 0, 1 or 2"
+                "catreplay {v} isn't defined; use 0, 1 or 2"
             ))),
         }
     }
@@ -1063,6 +1119,13 @@ pub mod catnip {
         parse_cta(value, false)
     }
 
+    /// Checks a CATNIP claim with [`parse_strict`], as verifiers do by
+    /// default: full addresses and over-long prefixes are refused, since
+    /// this crate's tokens are unencrypted
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        parse_strict(value).map(|_| ())
+    }
+
     /// Parses a CATNIP claim like [`parse_strict`], but also accepts full IP
     /// addresses and prefixes longer than /24 (IPv4) or /56 (IPv6)
     ///
@@ -1273,8 +1336,13 @@ pub mod catdpop {
     /// understand it has to build the map by hand, with `custom_cbor`.
     pub fn create(config: BTreeMap<i32, CborValue>) -> Result<CborValue, Error> {
         let claim = CborValue::Map(config);
-        parse(&claim)?;
+        validate(&claim)?;
         Ok(claim)
+    }
+
+    /// Checks a CATDPOP claim with [`parse`], the verifier's own check
+    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+        parse(value).map(|_| ())
     }
 
     /// The `crit` setting (CTA-5007-B 4.8.2.1): settings a recipient must

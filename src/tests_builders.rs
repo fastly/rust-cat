@@ -333,3 +333,223 @@ fn catgeoiso3166_reproduces_the_cta_a8_claim() {
     let expected = [0x19, 0x01, 0x3c, 0x81, 0x62, b'f', b'r'];
     assert!(bytes.windows(expected.len()).any(|w| w == expected));
 }
+
+// --- TokenBuilder::validate_claims: the same checks at sign time, for
+// claims written with custom_cbor
+
+const SIGNING_KEY: &[u8] = b"builders-test-hmac-key-of-32-bytes!!";
+
+fn builder() -> crate::TokenBuilder {
+    crate::TokenBuilder::new().algorithm(crate::Algorithm::HmacSha256)
+}
+
+/// A claim verifiers reject: what it is, its label and value, and whether an
+/// error is the one `validate_claims` gives for it
+type InvalidClaim = (&'static str, i32, CborValue, fn(&Error) -> bool);
+
+fn invalid_claims() -> Vec<InvalidClaim> {
+    use crate::constants::cat_keys;
+    vec![
+        (
+            "catreplay 7",
+            cat_keys::CATREPLAY,
+            CborValue::Integer(7),
+            |e| matches!(e, Error::InvalidClaimValue(m) if m.contains("catreplay 7")),
+        ),
+        ("catreplay as text", cat_keys::CATREPLAY, text("1"), |e| {
+            matches!(e, Error::InvalidClaimValue(_))
+        }),
+        (
+            "catm empty",
+            cat_keys::CATM,
+            CborValue::Array(vec![]),
+            |e| matches!(e, Error::InvalidMethodClaim(_)),
+        ),
+        ("catm not an array", cat_keys::CATM, text("GET"), |e| {
+            matches!(e, Error::InvalidMethodClaim(_))
+        }),
+        (
+            "catm member not text",
+            cat_keys::CATM,
+            CborValue::Array(vec![text("GET"), CborValue::Integer(1)]),
+            |e| matches!(e, Error::InvalidMethodClaim(_)),
+        ),
+        (
+            "catm over the limit",
+            cat_keys::CATM,
+            CborValue::Array(
+                (0..=crate::token::MAX_CATM_METHODS)
+                    .map(|i| text(&format!("M{i}")))
+                    .collect(),
+            ),
+            |e| matches!(e, Error::InvalidMethodClaim(_)),
+        ),
+        (
+            "catr without an expiration extension",
+            cat_keys::CATR,
+            CborValue::Map(renewal(&[(
+                renewal_params::TYPE,
+                CborValue::Integer(renewal_types::AUTOMATIC as i64),
+            )])),
+            |e| matches!(e, Error::InvalidRenewalClaim(_)),
+        ),
+        (
+            "catr not a map",
+            cat_keys::CATR,
+            CborValue::Integer(0),
+            |e| matches!(e, Error::InvalidRenewalClaim(_)),
+        ),
+        (
+            "catdpop crit 7",
+            cat_keys::CATDPOP,
+            CborValue::Map(BTreeMap::from([(
+                catdpop::CRIT,
+                CborValue::Array(vec![CborValue::Integer(7)]),
+            )])),
+            |e| matches!(e, Error::InvalidClaimValue(_)),
+        ),
+        (
+            "catnip full address",
+            cat_keys::CATNIP,
+            CborValue::Array(catnip::create_allowing_precise(vec!["192.0.2.1"]).unwrap()),
+            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+        ),
+        (
+            "catnip /32 prefix",
+            cat_keys::CATNIP,
+            CborValue::Array(catnip::create_allowing_precise(vec!["192.0.2.0/32"]).unwrap()),
+            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+        ),
+        (
+            "catnip empty",
+            cat_keys::CATNIP,
+            CborValue::Array(vec![]),
+            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+        ),
+    ]
+}
+
+#[test]
+fn validate_claims_refuses_what_verifiers_reject() {
+    for (what, label, value, expected) in invalid_claims() {
+        // Without validate_claims, custom_cbor stays an escape hatch.
+        builder()
+            .custom_cbor(label, value.clone())
+            .sign(SIGNING_KEY)
+            .unwrap_or_else(|e| panic!("{what}: signed without validation, got {e}"));
+        match builder()
+            .custom_cbor(label, value)
+            .validate_claims()
+            .sign(SIGNING_KEY)
+        {
+            Err(e) => assert!(expected(&e), "{what}: unexpected error {e:?}"),
+            Ok(_) => panic!("{what}: signed despite validate_claims"),
+        }
+    }
+}
+
+#[test]
+fn validate_claims_accepts_valid_claims() {
+    use crate::constants::cat_keys;
+    let token = builder()
+        .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
+        .custom_array(cat_keys::CATM, catm::create(vec!["GET", "HEAD"]).unwrap())
+        .custom_cbor(
+            cat_keys::CATR,
+            catr::create(catr::automatic_renewal(300, None)).unwrap(),
+        )
+        .custom_cbor(
+            cat_keys::CATDPOP,
+            catdpop::create(BTreeMap::from([(catdpop::WINDOW, CborValue::Integer(30))])).unwrap(),
+        )
+        .custom_array(
+            cat_keys::CATNIP,
+            catnip::create(vec!["192.0.2.0/24", "64512"]).unwrap(),
+        )
+        // Claims validate_claims doesn't cover are signed as given.
+        .custom_cbor(cat_keys::CATV, CborValue::Integer(2))
+        .custom_cbor(-70000, CborValue::Text("private".into()))
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
+    assert_eq!(
+        token.claims.custom.get(&cat_keys::CATREPLAY),
+        Some(&CborValue::Integer(1))
+    );
+    for v in [0, 1, 2] {
+        builder()
+            .custom_int(cat_keys::CATREPLAY, v)
+            .validate_claims()
+            .sign(SIGNING_KEY)
+            .unwrap();
+    }
+}
+
+#[test]
+fn validate_claims_applies_the_moqt_single_connection_rule() {
+    use crate::constants::{cat_keys, moqt_keys};
+    use crate::{MoqtAction, MoqtClaim, MoqtScope};
+    let claim = || MoqtClaim::new(vec![MoqtScope::new([MoqtAction::Setup])]);
+    let rejected = |result: Result<crate::Token, Error>, what: &str| match result {
+        Err(Error::InvalidClaimValue(m)) => assert_eq!(
+            m, "catreplay 1 (single connection) requires both cti and exp claims",
+            "{what}"
+        ),
+        other => panic!("{what}: expected InvalidClaimValue, got {other:?}"),
+    };
+    let single = || builder().custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited());
+
+    // Under the default label, written with moqt() or custom_cbor
+    rejected(
+        single().moqt(claim()).validate_claims().sign(SIGNING_KEY),
+        "moqt()",
+    );
+    rejected(
+        single()
+            .custom_cbor(moqt_keys::MOQT, claim().to_cbor())
+            .validate_claims()
+            .sign(SIGNING_KEY),
+        "custom_cbor at the default label",
+    );
+    // Under another label given to moqt_at
+    rejected(
+        single()
+            .moqt_at(-70000, claim())
+            .validate_claims()
+            .sign(SIGNING_KEY),
+        "moqt_at",
+    );
+    // With only one of cti and exp
+    rejected(
+        single()
+            .moqt(claim())
+            .expires_in_secs(60)
+            .validate_claims()
+            .sign(SIGNING_KEY),
+        "exp only",
+    );
+    // Without validate_claims it's signed, for negative tests.
+    single().moqt(claim()).sign(SIGNING_KEY).unwrap();
+
+    // With both cti and exp, or outside MoQ, catreplay 1 is fine.
+    single()
+        .moqt_at(-70000, claim())
+        .registered_claims(
+            crate::RegisteredClaims::new()
+                .with_cti(vec![1])
+                .with_lifetime_secs(60),
+        )
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
+    single().validate_claims().sign(SIGNING_KEY).unwrap();
+    // catreplay 0 and 2 don't need cti or exp under MoQ.
+    for v in [0, 2] {
+        builder()
+            .custom_int(cat_keys::CATREPLAY, v)
+            .moqt(claim())
+            .validate_claims()
+            .sign(SIGNING_KEY)
+            .unwrap();
+    }
+}
