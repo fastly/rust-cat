@@ -697,3 +697,26 @@ test("CTA-5007-B A.3 tokens verify under every algorithm", () => {
     );
   }
 });
+
+test("error messages use the JavaScript option names", () => {
+  const nip = signToken(
+    { alg: "HS256", claims: new Map([[ClaimKey.Catnip, [64512]]]) },
+    HMAC_KEY,
+  );
+  assert.throws(
+    () => verifyToken(nip, "HS256", HMAC_KEY, { clientIp: "203.0.113.7", notRelevant: [ClaimKey.Catnip] }),
+    (e) => e instanceof TypeError && /notRelevant/.test(e.message) && /clientIp/.test(e.message) && !/_/.test(e.message.replace(/options: /, "")),
+  );
+  assert.throws(
+    () => verifyToken(nip, "HS256", HMAC_KEY),
+    (e) => e.code === "UnverifiedClaim" && /clientIp or clientAsn/.test(e.message) && /notRelevant/.test(e.message),
+  );
+  const bound = signToken(
+    { alg: "HS256", claims: new Map([[ClaimKey.Cnf, { 323: new Uint8Array(32) }]]) },
+    HMAC_KEY,
+  );
+  assert.throws(
+    () => verifyToken(bound, "HS256", HMAC_KEY),
+    (e) => e.code === "UnverifiedClaim" && /dpopVerified/.test(e.message),
+  );
+});

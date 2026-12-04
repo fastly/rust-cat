@@ -55,11 +55,68 @@ pub fn code(error: &Error) -> &'static str {
 /// problem with the token.
 pub fn cat_error(error: Error) -> JsValue {
     if let Error::InvalidOptions(message) = &error {
-        return type_error(&format!("options: {message}"));
+        return type_error(&format!("options: {}", js_names(message)));
     }
-    let js = js_sys::Error::new(&error.to_string());
+    let js = js_sys::Error::new(&js_names(&error.to_string()));
     js.set_name("CatError");
     // Setting a property on a fresh Error object can't fail.
     let _ = Reflect::set(&js, &"code".into(), &code(&error).into());
     js.into()
+}
+
+/// Rewrites the Rust option names that the core's error messages mention to
+/// the names JavaScript callers use, so a message tells them what to pass.
+fn js_names(message: &str) -> String {
+    const NAMES: [(&str, &str); 11] = [
+        // Longest first, so the combined forms win.
+        ("fingerprint_type and fingerprint_value", "fingerprint"),
+        ("client_ip or client_asn", "clientIp or clientAsn"),
+        (
+            "skip_audience_check and expected audiences",
+            "skipAudienceCheck and audience",
+        ),
+        (
+            "set verify_catreplay and token_seen_before",
+            "pass tokenSeenBefore",
+        ),
+        ("verify_catreplay", "tokenSeenBefore"),
+        ("token_seen_before", "tokenSeenBefore"),
+        ("not_relevant", "notRelevant"),
+        ("dpop_verified", "dpopVerified"),
+        ("http_method", "method"),
+        ("client_ip", "clientIp"),
+        ("client_asn", "clientAsn"),
+    ];
+    let mut message = message.to_string();
+    for (rust, js) in NAMES {
+        message = message.replace(rust, js);
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::js_names;
+
+    #[test]
+    fn option_names_are_rewritten_for_javascript() {
+        assert_eq!(
+            js_names("not_relevant lists catnip, but its client_ip or client_asn was given"),
+            "notRelevant lists catnip, but its clientIp or clientAsn was given"
+        );
+        assert_eq!(
+            js_names("no fingerprint_type and fingerprint_value was given"),
+            "no fingerprint was given"
+        );
+        assert_eq!(
+            js_names("cnf: no verified proof of possession (dpop_verified) was given"),
+            "cnf: no verified proof of possession (dpopVerified) was given"
+        );
+        assert_eq!(
+            js_names("set verify_catreplay and token_seen_before (seen on another connection)"),
+            "pass tokenSeenBefore (seen on another connection)"
+        );
+        assert_eq!(js_names("no http_method was given"), "no method was given");
+        assert_eq!(js_names("no uri was given"), "no uri was given");
+    }
 }
