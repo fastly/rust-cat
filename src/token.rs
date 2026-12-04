@@ -1597,7 +1597,8 @@ pub struct VerificationOptions {
     pub moqt_request: Option<MoqtRequest>,
     /// This recipient's ability to honor the moqt-reval claim
     pub moqt_revalidation: MoqtRevalidation,
-    /// Labels under which the moqt and moqt-reval claims are read
+    /// Labels under which the moqt and moqt-reval claims are read; they must
+    /// differ when `verify_moqt` is set
     pub moqt_claim_labels: MoqtClaimLabels,
     /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
     #[deprecated(
@@ -1626,6 +1627,14 @@ impl VerificationOptions {
             return Err(Error::InvalidOptions(
                 "require_exp needs verify_exp, which checks exp".to_string(),
             ));
+        }
+        // The labels are read only under verify_moqt. At one label, moqt-reval
+        // would be read from the moqt claim and fail as malformed.
+        if self.verify_moqt && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval {
+            return Err(Error::InvalidOptions(format!(
+                "moqt_claim_labels: moqt and reval must be different labels (both {})",
+                self.moqt_claim_labels.moqt
+            )));
         }
         if self.skip_audience_check && !self.expected_audiences.is_empty() {
             return Err(Error::InvalidOptions(
@@ -2034,7 +2043,8 @@ impl VerificationOptions {
     /// Set the labels under which the moqt and moqt-reval claims are read
     ///
     /// Defaults to the provisional labels -65537 and -65538 (see
-    /// [`MoqtClaimLabels`]).
+    /// [`MoqtClaimLabels`]). The two must differ: with `verify_moqt` on,
+    /// verification fails with [`Error::InvalidOptions`] if they're equal.
     pub fn moqt_claim_labels(mut self, labels: MoqtClaimLabels) -> Self {
         self.moqt_claim_labels = labels;
         self

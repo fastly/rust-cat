@@ -1300,6 +1300,43 @@ fn test_moqt_custom_claim_labels() {
 }
 
 #[test]
+fn test_moqt_equal_claim_labels_are_invalid_options() {
+    // At one label, moqt-reval would be read from the moqt claim. The options
+    // are rejected whatever the token holds, before any claim is read.
+    let claim = MoqtClaim::new(vec![MoqtScope::new([Subscribe]).namespace_exact("a")]);
+    let with_claim = signed(TokenBuilder::new().custom_cbor(327, claim.to_cbor()));
+    let without_claim = signed(TokenBuilder::new());
+    let equal = MoqtClaimLabels {
+        moqt: 327,
+        reval: 327,
+    };
+    for token in [&with_claim, &without_claim] {
+        assert!(matches!(
+            token.verify_claims(&options(track(Subscribe, &["a"], "t")).moqt_claim_labels(equal)),
+            Err(Error::InvalidOptions(m)) if m.contains("moqt and reval must be different labels")
+        ));
+    }
+    // One label equal to the other's default collides too.
+    let with_default = MoqtClaimLabels {
+        moqt: moqt_keys::MOQT_REVAL,
+        ..MoqtClaimLabels::default()
+    };
+    assert!(matches!(
+        with_claim
+            .verify_claims(&options(track(Subscribe, &["a"], "t")).moqt_claim_labels(with_default)),
+        Err(Error::InvalidOptions(_))
+    ));
+    // The labels are read only under verify_moqt, so without it they're unused.
+    assert!(with_claim
+        .verify_claims(
+            &VerificationOptions::new()
+                .expected_audience("relay.example.com")
+                .moqt_claim_labels(equal)
+        )
+        .is_ok());
+}
+
+#[test]
 fn test_moqt_hmac_forgery_over_public_key_is_rejected() {
     // An attacker who knows a validator's ES256 public key forges an HS256
     // token whose MAC uses the public key bytes as the secret, with a scope

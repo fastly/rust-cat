@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `VerificationOptions` with `verify_moqt` on and `moqt_claim_labels` whose
+  `moqt` and `reval` labels are equal are rejected as contradictory
+  (`Error::InvalidOptions`). Before, `moqt-reval` was read from the `moqt`
+  claim: verification of any token with a `moqt` claim failed with a
+  misleading `InvalidMoqtClaim`.
+
 ## [0.6.0] - 2026-12-04
 
 ### Security

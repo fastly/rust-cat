@@ -107,10 +107,16 @@ pub fn parse_request(value: &JsValue, path: &str) -> Result<MoqtRequest> {
 }
 
 /// Reads `{ moqt?, reval? }` claim labels; omitted ones keep their defaults.
+/// The two must differ, defaults included: under one label, the claims
+/// would overwrite each other when signing and be misread when verifying.
 pub fn parse_labels(value: &JsValue, path: &str) -> Result<MoqtClaimLabels> {
     let mut labels = MoqtClaimLabels::default();
     if let Some(fields) = Fields::optional(value, path, &["moqt", "reval"])? {
-        for (key, slot) in [("moqt", &mut labels.moqt), ("reval", &mut labels.reval)] {
+        let mut set = [false; 2];
+        for (i, (key, slot)) in [("moqt", &mut labels.moqt), ("reval", &mut labels.reval)]
+            .into_iter()
+            .enumerate()
+        {
             if let Some(label) = fields.label(key)? {
                 // The core reads labels 1-7 as registered claims, so a MoQ
                 // claim there would overwrite one (reval: 4 replaces exp) and
@@ -122,7 +128,19 @@ pub fn parse_labels(value: &JsValue, path: &str) -> Result<MoqtClaimLabels> {
                     )));
                 }
                 *slot = label;
+                set[i] = true;
             }
+        }
+        if labels.moqt == labels.reval {
+            let label = labels.moqt;
+            let defaulted = match set {
+                [true, false] => format!("; omitted reval defaults to {label}"),
+                [false, true] => format!("; omitted moqt defaults to {label}"),
+                _ => String::new(),
+            };
+            return Err(type_error(&format!(
+                "{path}: moqt and reval must be different labels (both {label}{defaulted})"
+            )));
         }
     }
     Ok(labels)
