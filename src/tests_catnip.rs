@@ -27,8 +27,10 @@ fn with_catnip(entries: Vec<CborValue>) -> Token {
     Token::from_bytes(&built.to_bytes().unwrap()).unwrap()
 }
 
+/// A token listing these entries, encoded directly: these tests include
+/// forms the claim builders refuse, to check that verifiers reject them too.
 fn networks(ids: &[NetworkIdentifier]) -> Token {
-    with_catnip(catnip::from_identifiers(ids).unwrap())
+    with_catnip(ids.iter().map(|id| id.to_cbor().unwrap()).collect())
 }
 
 fn check() -> VerificationOptions {

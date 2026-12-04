@@ -128,6 +128,17 @@ if let Some(CborValue::Map(map)) = token.claims.custom.get(&103) {
 }
 ```
 
+#### Issuers and keys
+
+CTA-5007-B §4.6.1 requires a recipient to reject a token that isn't signed by
+an issuer it accepts, with a key associated with that issuer.
+`verify_with_key` checks the signature against the key you pass, and
+`verify_claims` compares `iss` only when `expected_issuer` is set, so binding
+issuers to keys is up to you: pick the verification key by issuer (or by a key
+ID that belongs to one issuer). If one key serves several issuers, or you pick
+keys by key ID alone, set `expected_issuer` so a token from another issuer
+signed with that key is rejected.
+
 ## Binary vs String Key IDs
 
 The library supports both binary and string key identifiers:
@@ -483,7 +494,7 @@ let renewal_params = catr::automatic_renewal(3600, Some((now + 3000) as i64));
 // Add the CATR claim to the token
 let token_builder = TokenBuilder::new()
     // ... other token configuration ...
-    .custom_cbor(cat_keys::CATR, catr::create(renewal_params));
+    .custom_cbor(cat_keys::CATR, catr::create(renewal_params).unwrap());
 ```
 
 The CATR module provides several renewal types:
@@ -510,7 +521,7 @@ let allowed_methods = vec!["GET", "HEAD"];
 // Add the CATM claim to the token
 let token_builder = TokenBuilder::new()
     // ... other token configuration ...
-    .custom_array(cat_keys::CATM, catm::create(allowed_methods));
+    .custom_array(cat_keys::CATM, catm::create(allowed_methods).unwrap());
 ```
 
 ### CATNIP (Common Access Token Network IP)

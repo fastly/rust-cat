@@ -165,6 +165,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MoQ action has no HTTP method); `catu` isn't. `catreplay` outside MoQ is
   unchanged, and claims the crate doesn't implement are still ignored.
 
+- **Breaking:** claim builders refuse values CTA-5007-B defines as invalid, or
+  that this crate's verifier rejects, so issuers find out when building
+  rather than when a recipient rejects the token. These now return `Result`:
+  - `catm::create`: an empty list, or more than `MAX_CATM_METHODS`, is
+    refused (`Error::InvalidMethodClaim`).
+  - `catreplay::create`: only 0, 1 and 2 are accepted (`Error::InvalidClaimValue`).
+  - `catdpop::create`: checked with `catdpop::parse`, the verifier's check
+    (`Error::InvalidClaimValue`).
+  - `catr::create`: checked against CTA-5007-B 4.9.2
+    (`Error::InvalidRenewalClaim`): the renewal type and expiration extension
+    are required, the extension and deadline must be non-negative,
+    parameters must suit the renewal type, cookie and header names must be
+    tokens, cookie parameters must not contain control characters or `;`
+    (RFC 6265), header parameters must be RFC 8941 parameters, and redirect
+    status codes must be 300-399. Unknown renewal types and negative labels
+    are left alone. The `catr::*_renewal` helpers still return the
+    parameter map, checked when passed to `catr::create`.
+
+  `catnip::create`, `single` and `from_identifiers` (which already returned
+  `Result`) now refuse full addresses, prefixes longer than /24 or /56, ASN
+  ranges and ASN 0 (`Error::InvalidNetworkClaim`), using the verifier's own
+  parser. The new `catnip::create_allowing_precise` and
+  `from_identifiers_allowing_precise` allow precise entries, matching the
+  verifier's `allow_unencrypted_precise_catnip`. `NetworkIdentifier::to_cbor`
+  still encodes any entry.
+
 #### Migrating from 0.5
 
 - `claims.registered.aud == Some("api".to_string())` becomes
@@ -237,6 +263,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ASN, if known) and fingerprint. Declare a claim with
   `not_relevant([cat_keys::...])` only where it genuinely can't apply to
   the recipient, which otherwise isn't CTA-5007-B conformant.
+- `catm::create`, `catr::create`, `catreplay::create` and `catdpop::create`
+  return `Result`: add `?` (or handle the error). A call that now fails was
+  building a claim recipients reject. Code that issues CATNIP full
+  addresses or long prefixes on purpose switches to
+  `catnip::create_allowing_precise`.
 
 ### Added
 
@@ -297,6 +328,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can't apply to the recipient. Listing a claim other than `catu`, `catm`,
   `catnip` or `catnetprint`, or one whose context is also given, is rejected
   with `Error::InvalidOptions`.
+- `catnip::create_allowing_precise` and
+  `catnip::from_identifiers_allowing_precise`.
 
 ### Fixed
 

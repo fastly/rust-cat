@@ -83,10 +83,16 @@ fn create_token_with_cat_claims(key: &[u8]) -> common_access_token::Token {
         )
         // Add CAT-specific claims
         .custom_cbor(cat_keys::CATU, catu::create(catu_components))
-        .custom_cbor(cat_keys::CATR, catr::create(renewal_params))
+        .custom_cbor(
+            cat_keys::CATR,
+            catr::create(renewal_params).expect("valid catr claim"),
+        )
         .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
         .custom_int(cat_keys::CATV, 1) // Version 1
-        .custom_array(cat_keys::CATM, catm::create(allowed_methods))
+        .custom_array(
+            cat_keys::CATM,
+            catm::create(allowed_methods).expect("valid catm claim"),
+        )
         .sign(key)
         .expect("Failed to sign token")
 }

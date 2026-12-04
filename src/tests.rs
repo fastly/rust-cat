@@ -456,7 +456,7 @@ fn test_catm_validation() {
                 .with_issuer("issuer")
                 .with_expiration(current_timestamp() + 3600),
         )
-        .custom_array(cat_keys::CATM, catm::create(allowed_methods))
+        .custom_array(cat_keys::CATM, catm::create(allowed_methods).unwrap())
         .sign(key)
         .expect("Failed to sign token");
 
@@ -553,7 +553,7 @@ fn test_catr_token() {
                 .with_issuer("issuer")
                 .with_expiration(now + 3600),
         )
-        .custom_cbor(cat_keys::CATR, catr::create(renewal_params))
+        .custom_cbor(cat_keys::CATR, catr::create(renewal_params).unwrap())
         .sign(key)
         .expect("Failed to sign token");
 

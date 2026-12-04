@@ -54,7 +54,7 @@
 //!
 //! // Create a CATM claim allowing only GET and HEAD methods
 //! let allowed_methods = vec!["GET", "HEAD"];
-//! let catm_claim = catm::create(allowed_methods);
+//! let catm_claim = catm::create(allowed_methods).unwrap();
 //! ```
 //!
 //! ## CATREPLAY Claim (Replay Protection)
@@ -87,7 +87,7 @@
 //! // Create an automatic renewal claim
 //! // This extends expiration by 3600 seconds with a deadline 3000 seconds from now
 //! let renewal_params = catr::automatic_renewal(3600, Some((now + 3000) as i64));
-//! let catr_claim = catr::create(renewal_params);
+//! let catr_claim = catr::create(renewal_params).unwrap();
 //!
 //! // Or create a cookie-based renewal claim
 //! let cookie_renewal = catr::cookie_renewal(
@@ -265,8 +265,232 @@ pub mod catr {
     use crate::constants::{renewal_params, renewal_types};
 
     /// Creates a CATR claim with the specified renewal parameters
-    pub fn create(params: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(params)
+    ///
+    /// The parameters are checked against CTA-5007-B 4.9.2, so a recipient
+    /// following the spec doesn't refuse to renew the token. Fails with
+    /// `Error::InvalidRenewalClaim` when:
+    /// - the renewal type (0) or expiration extension (1) is missing, or
+    ///   either is of the wrong type; the extension and the renewal deadline
+    ///   (2) must be non-negative numbers;
+    /// - a parameter isn't appropriate for the renewal type: automatic
+    ///   renewal can't have additional parameters (5, 6); cookie renewal
+    ///   allows only a cookie name (3) and cookie parameters (5); header
+    ///   renewal only a header name (4) and header parameters (6); redirect
+    ///   renewal only a status code (7);
+    /// - a cookie name isn't an RFC 6265 token, or a cookie parameter
+    ///   contains a control character or `;` (RFC 6265 5.2);
+    /// - a header name isn't an RFC 9110 field-name token, or a header
+    ///   parameter isn't an RFC 8941 parameter (`key` or `key=bare-item`);
+    /// - a redirect status code isn't between 300 and 399.
+    ///
+    /// An unknown renewal type, and negative or unknown parameter labels,
+    /// are left alone: the spec reserves them. A renewal deadline requires
+    /// the token to have an `exp` claim, which this can't check.
+    pub fn create(params: BTreeMap<i32, CborValue>) -> Result<CborValue, crate::error::Error> {
+        check(&params)?;
+        Ok(CborValue::Map(params))
+    }
+
+    fn check(params: &BTreeMap<i32, CborValue>) -> Result<(), crate::error::Error> {
+        let invalid =
+            |why: String| crate::error::Error::InvalidRenewalClaim(format!("catr: {why}"));
+        let non_negative = |label: i32, name: &str| -> Result<(), crate::error::Error> {
+            match params.get(&label) {
+                None => Ok(()),
+                Some(CborValue::Integer(v)) if *v >= 0 => Ok(()),
+                Some(CborValue::Float(v)) if *v >= 0.0 && v.is_finite() => Ok(()),
+                Some(other) => Err(invalid(format!(
+                    "{name} must be a non-negative number, got {other:?}"
+                ))),
+            }
+        };
+        let renewal_type = match params.get(&renewal_params::TYPE) {
+            Some(CborValue::Integer(t)) => *t,
+            Some(other) => {
+                return Err(invalid(format!(
+                    "renewal type must be an integer, got {other:?}"
+                )))
+            }
+            None => return Err(invalid("the renewal type (0) is required".to_string())),
+        };
+        if !params.contains_key(&renewal_params::EXPADD) {
+            return Err(invalid(
+                "the expiration extension (1) is required".to_string(),
+            ));
+        }
+        non_negative(renewal_params::EXPADD, "the expiration extension")?;
+        non_negative(renewal_params::DEADLINE, "the renewal deadline")?;
+
+        // Parameters appropriate to each defined type (4.9.2.1-4.9.2.4).
+        let allowed: Option<&[i32]> = match renewal_type {
+            t if t == renewal_types::AUTOMATIC as i64 => Some(&[
+                renewal_params::COOKIE_NAME,
+                renewal_params::HEADER_NAME,
+                renewal_params::STATUS_CODE,
+            ]),
+            t if t == renewal_types::COOKIE as i64 => {
+                Some(&[renewal_params::COOKIE_NAME, renewal_params::COOKIE_PARAMS])
+            }
+            t if t == renewal_types::HEADER as i64 => {
+                Some(&[renewal_params::HEADER_NAME, renewal_params::HEADER_PARAMS])
+            }
+            t if t == renewal_types::REDIRECT as i64 => Some(&[renewal_params::STATUS_CODE]),
+            _ => None,
+        };
+        if let Some(allowed) = allowed {
+            for &label in params.keys() {
+                let typed =
+                    (renewal_params::COOKIE_NAME..=renewal_params::STATUS_CODE).contains(&label);
+                if typed && !allowed.contains(&label) {
+                    return Err(invalid(format!(
+                        "parameter {label} isn't appropriate for renewal type {renewal_type}"
+                    )));
+                }
+            }
+        }
+
+        let text = |label: i32, name: &str| -> Result<Option<&str>, crate::error::Error> {
+            match params.get(&label) {
+                None => Ok(None),
+                Some(CborValue::Text(s)) => Ok(Some(s.as_str())),
+                Some(other) => Err(invalid(format!("{name} must be text, got {other:?}"))),
+            }
+        };
+        let texts = |label: i32, name: &str| -> Result<Vec<&str>, crate::error::Error> {
+            match params.get(&label) {
+                None => Ok(Vec::new()),
+                Some(CborValue::Array(items)) => items
+                    .iter()
+                    .map(|i| match i {
+                        CborValue::Text(s) => Ok(s.as_str()),
+                        other => Err(invalid(format!("{name} must be text, got {other:?}"))),
+                    })
+                    .collect(),
+                Some(other) => Err(invalid(format!("{name} must be an array, got {other:?}"))),
+            }
+        };
+        for name in text(renewal_params::COOKIE_NAME, "the cookie name")?
+            .into_iter()
+            .chain(text(renewal_params::HEADER_NAME, "the header name")?)
+        {
+            if !is_token(name) {
+                return Err(invalid(format!(
+                    "{name:?} isn't a valid cookie or header name"
+                )));
+            }
+        }
+        for param in texts(renewal_params::COOKIE_PARAMS, "a cookie parameter")? {
+            if param.is_empty()
+                || param
+                    .chars()
+                    .any(|c| c.is_ascii_control() || c == ';' || !c.is_ascii())
+            {
+                return Err(invalid(format!(
+                    "cookie parameter {param:?} has characters RFC 6265 doesn't allow"
+                )));
+            }
+        }
+        for param in texts(renewal_params::HEADER_PARAMS, "a header parameter")? {
+            if !is_sf_parameter(param) {
+                return Err(invalid(format!(
+                    "header parameter {param:?} isn't an RFC 8941 parameter"
+                )));
+            }
+        }
+        match params.get(&renewal_params::STATUS_CODE) {
+            None => {}
+            Some(CborValue::Integer(code)) if (300..=399).contains(code) => {}
+            Some(other) => {
+                return Err(invalid(format!(
+                    "the redirect status code must be between 300 and 399, got {other:?}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    /// An RFC 9110 token (also RFC 6265's cookie-name)
+    fn is_token(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    }
+
+    /// An RFC 8941 3.1.2 parameter: `key` or `key=bare-item`
+    fn is_sf_parameter(s: &str) -> bool {
+        let (key, value) = match s.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (s, None),
+        };
+        let mut key_bytes = key.bytes();
+        let key_ok = matches!(key_bytes.next(), Some(b) if b.is_ascii_lowercase() || b == b'*')
+            && key_bytes
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-.*".contains(&b));
+        key_ok && value.is_none_or(is_sf_bare_item)
+    }
+
+    /// Padded base64 (RFC 4648 4) that decodes, as RFC 8941 4.1.8 serialises
+    /// a byte sequence: a multiple of four characters, with `=` only as up to
+    /// two final padding characters
+    fn is_base64(s: &[u8]) -> bool {
+        if s.len() % 4 != 0 {
+            return false;
+        }
+        let padding = s.iter().rev().take_while(|c| **c == b'=').count();
+        padding <= 2
+            && s[..s.len() - padding]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
+    }
+
+    /// An RFC 8941 3.3 bare item: integer, decimal, string, token, byte
+    /// sequence or boolean
+    fn is_sf_bare_item(v: &str) -> bool {
+        let b = v.as_bytes();
+        match b.first() {
+            None => false,
+            Some(b'"') => {
+                // sf-string: printable ASCII, with only \" and \\ escaped
+                if b.len() < 2 || b[b.len() - 1] != b'"' {
+                    return false;
+                }
+                let inner = &b[1..b.len() - 1];
+                let mut i = 0;
+                while i < inner.len() {
+                    match inner[i] {
+                        b'\\' => match inner.get(i + 1) {
+                            Some(b'"') | Some(b'\\') => i += 2,
+                            _ => return false,
+                        },
+                        b'"' => return false,
+                        c if (0x20..=0x7e).contains(&c) => i += 1,
+                        _ => return false,
+                    }
+                }
+                true
+            }
+            Some(b':') => b.len() >= 2 && b[b.len() - 1] == b':' && is_base64(&b[1..b.len() - 1]),
+            Some(b'?') => v == "?0" || v == "?1",
+            Some(c) if c.is_ascii_alphabetic() || *c == b'*' => b[1..]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~:/".contains(c)),
+            Some(c) if c.is_ascii_digit() || *c == b'-' => {
+                // sf-integer (up to 15 digits) or sf-decimal (12.3 digits)
+                let digits = v.strip_prefix('-').unwrap_or(v);
+                match digits.split_once('.') {
+                    None => {
+                        (1..=15).contains(&digits.len())
+                            && digits.bytes().all(|c| c.is_ascii_digit())
+                    }
+                    Some((int, frac)) => {
+                        (1..=12).contains(&int.len())
+                            && (1..=3).contains(&frac.len())
+                            && int.bytes().chain(frac.bytes()).all(|c| c.is_ascii_digit())
+                    }
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Creates an automatic renewal claim
@@ -393,11 +617,30 @@ pub mod catm {
     use super::*;
 
     /// Creates a CATM claim with the specified HTTP methods
-    pub fn create(methods: Vec<&str>) -> Vec<CborValue> {
-        methods
+    ///
+    /// Methods are compared case-sensitively, so list them as clients send
+    /// them (standard methods are uppercase). Fails with
+    /// `Error::InvalidMethodClaim` for an empty list (CTA-5007-B 4.6.11 is
+    /// `[ + tstr ]`) or more than [`MAX_CATM_METHODS`] methods, which
+    /// verifiers reject.
+    ///
+    /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
+    pub fn create(methods: Vec<&str>) -> Result<Vec<CborValue>, crate::error::Error> {
+        use crate::{error::Error, token::MAX_CATM_METHODS};
+        if methods.is_empty() {
+            return Err(Error::InvalidMethodClaim(
+                "a CATM claim must list at least one method".to_string(),
+            ));
+        }
+        if methods.len() > MAX_CATM_METHODS {
+            return Err(Error::InvalidMethodClaim(format!(
+                "a CATM claim can list at most {MAX_CATM_METHODS} methods"
+            )));
+        }
+        Ok(methods
             .into_iter()
             .map(|s| CborValue::Text(s.to_string()))
-            .collect()
+            .collect())
     }
 }
 
@@ -407,8 +650,19 @@ pub mod catreplay {
     use crate::constants::replay_values;
 
     /// Creates a CATREPLAY claim with the specified value
-    pub fn create(value: i32) -> CborValue {
-        CborValue::Integer(value as i64)
+    ///
+    /// Fails with `Error::InvalidClaimValue` for a value CTA-5007-B 4.6.6
+    /// doesn't define: only 0 (permitted), 1 (prohibited) and 2 (reuse
+    /// detection) are.
+    pub fn create(value: i32) -> Result<CborValue, crate::error::Error> {
+        match value {
+            replay_values::PERMITTED
+            | replay_values::PROHIBITED
+            | replay_values::REUSE_DETECTION => Ok(CborValue::Integer(value as i64)),
+            _ => Err(crate::error::Error::InvalidClaimValue(format!(
+                "catreplay {value} isn't defined; use 0, 1 or 2"
+            ))),
+        }
     }
 
     /// Creates a CATREPLAY claim with "permitted" value
@@ -444,11 +698,12 @@ pub mod catv {
 /// CATNIP restricts the networks from which the token can be used. The claim
 /// is an array of network identifiers:
 ///
-/// - **IP addresses and prefixes** use the RFC 9164 tags: 52 for IPv4 and 54
-///   for IPv6. An address is a tagged byte string, such as
-///   `52(h'c0a80164')` for `192.168.1.100`. A prefix is a tagged
-///   `[prefix-length, address]` array whose address has trailing zero bytes
-///   removed, such as `52([8, h'0a'])` for `10.0.0.0/8`.
+/// - **IP prefixes** use the RFC 9164 tags: 52 for IPv4 and 54 for IPv6. A
+///   prefix is a tagged `[prefix-length, address]` array whose address has
+///   trailing zero bytes removed, such as `52([8, h'0a'])` for `10.0.0.0/8`.
+///   In an unencrypted token, CTA-5007-B 4.6.9 allows IPv4 prefixes up to /24
+///   and IPv6 prefixes up to /56, and no full addresses (a tagged byte
+///   string, such as `52(h'c0a80164')` for `192.168.1.100`).
 /// - **Autonomous system numbers** are plain unsigned integers.
 ///
 /// # Example
@@ -456,7 +711,7 @@ pub mod catv {
 /// ```
 /// use common_access_token::{catnip, CborValue};
 ///
-/// let claim = catnip::create(vec!["192.168.1.100", "10.0.0.0/8", "64512"]).unwrap();
+/// let claim = catnip::create(vec!["192.168.1.0/24", "10.0.0.0/8", "64512"]).unwrap();
 /// assert_eq!(
 ///     claim[1],
 ///     CborValue::Tag(52, Box::new(CborValue::Array(vec![
@@ -708,25 +963,68 @@ pub mod catnip {
     /// ```
     /// use common_access_token::cat_claims::catnip;
     ///
-    /// let catnip_claim = catnip::create(vec!["192.168.1.100", "10.0.0.0/8"]).unwrap();
+    /// let catnip_claim = catnip::create(vec!["192.168.1.0/24", "10.0.0.0/8", "64512"]).unwrap();
     /// ```
+    ///
+    /// The claim is checked with [`parse_strict`], the same check verifiers
+    /// apply by default, so it fails (with `Error::InvalidNetworkClaim`) for
+    /// a full address, a longer prefix, an ASN range or ASN 0. For an
+    /// encrypted token, or a deployment that deliberately binds tokens to an
+    /// exact address, use [`create_allowing_precise`].
     pub fn create(entries: Vec<&str>) -> Result<Vec<CborValue>, Error> {
+        checked(parse_entries(entries)?, false)
+    }
+
+    /// Creates a CATNIP claim like [`create`], but also allowing full
+    /// addresses and prefixes longer than /24 (IPv4) or /56 (IPv6)
+    ///
+    /// **Not CTA-5007-B conformant** in an unencrypted token: verifiers
+    /// reject these entries unless they set
+    /// [`VerificationOptions::allow_unencrypted_precise_catnip`](crate::VerificationOptions::allow_unencrypted_precise_catnip).
+    /// ASN ranges and ASN 0 are still refused.
+    pub fn create_allowing_precise(entries: Vec<&str>) -> Result<Vec<CborValue>, Error> {
+        checked(parse_entries(entries)?, true)
+    }
+
+    /// Creates a CATNIP claim with a single prefix or ASN, checked like
+    /// [`create`]
+    pub fn single(entry: &str) -> Result<Vec<CborValue>, Error> {
+        create(vec![entry])
+    }
+
+    /// Creates a CATNIP claim from typed network identifiers, checked like
+    /// [`create`]
+    pub fn from_identifiers(ids: &[NetworkIdentifier]) -> Result<Vec<CborValue>, Error> {
+        checked(encode(ids)?, false)
+    }
+
+    /// Creates a CATNIP claim from typed network identifiers, checked like
+    /// [`create_allowing_precise`]
+    pub fn from_identifiers_allowing_precise(
+        ids: &[NetworkIdentifier],
+    ) -> Result<Vec<CborValue>, Error> {
+        checked(encode(ids)?, true)
+    }
+
+    fn parse_entries(entries: Vec<&str>) -> Result<Vec<CborValue>, Error> {
         entries
             .into_iter()
             .map(|e| NetworkIdentifier::parse(e).and_then(|id| id.to_cbor()))
             .collect()
     }
 
-    /// Creates a CATNIP claim with a single address, prefix, or ASN
-    pub fn single(entry: &str) -> Result<Vec<CborValue>, Error> {
-        create(vec![entry])
+    fn encode(ids: &[NetworkIdentifier]) -> Result<Vec<CborValue>, Error> {
+        ids.iter().map(NetworkIdentifier::to_cbor).collect()
     }
 
-    /// Creates a CATNIP claim from typed network identifiers
-    ///
-    /// Fails if any entry is invalid (see [`NetworkIdentifier::to_cbor`]).
-    pub fn from_identifiers(ids: &[NetworkIdentifier]) -> Result<Vec<CborValue>, Error> {
-        ids.iter().map(NetworkIdentifier::to_cbor).collect()
+    /// Rejects anything the verifier would, by running its own parser
+    fn checked(entries: Vec<CborValue>, allow_precise: bool) -> Result<Vec<CborValue>, Error> {
+        let claim = CborValue::Array(entries);
+        parse_cta(&claim, allow_precise)?;
+        match claim {
+            CborValue::Array(entries) => Ok(entries),
+            _ => unreachable!(),
+        }
     }
 
     /// Parses a CATNIP claim value (an array of network identifiers)
@@ -891,10 +1189,18 @@ pub mod catdpop {
     /// let mut dpop_config = BTreeMap::new();
     /// dpop_config.insert(catdpop::WINDOW, common_access_token::CborValue::Integer(30)); // seconds
     /// dpop_config.insert(catdpop::JTI, common_access_token::CborValue::Integer(1)); // may honor jti
-    /// let catdpop_claim = catdpop::create(dpop_config);
+    /// let catdpop_claim = catdpop::create(dpop_config).unwrap();
     /// ```
-    pub fn create(config: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(config)
+    ///
+    /// The settings are checked with [`parse`], the same check verifiers
+    /// apply, so a claim this builds is never rejected for its shape: `crit`
+    /// must be an array of integers that a recipient understands (this
+    /// crate understands no settings beyond `window` and `jti`, which `crit`
+    /// must not list), and `window` and `jti` must be unsigned integers.
+    pub fn create(config: BTreeMap<i32, CborValue>) -> Result<CborValue, Error> {
+        let claim = CborValue::Map(config);
+        parse(&claim)?;
+        Ok(claim)
     }
 
     /// The `crit` setting (CTA-5007-B 4.8.2.1): settings a recipient must
@@ -981,54 +1287,5 @@ pub mod catdpop {
             _ => JtiMode::Ignore,
         };
         Ok(DpopSettings { window, jti })
-    }
-}
-
-/// Helper functions for creating CATIF (Common Access Token If) claims
-///
-/// CATIF provides conditional logic for token handling.
-pub mod catif {
-    use super::*;
-
-    /// Creates a CATIF claim with conditional expressions
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catif;
-    /// use std::collections::BTreeMap;
-    ///
-    /// let mut condition = BTreeMap::new();
-    /// condition.insert(0, common_access_token::CborValue::Text("status".to_string()));
-    /// condition.insert(1, common_access_token::CborValue::Text("eq".to_string()));
-    /// condition.insert(2, common_access_token::CborValue::Integer(200));
-    /// let catif_claim = catif::create(condition);
-    /// ```
-    pub fn create(condition: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(condition)
-    }
-}
-
-/// Helper functions for creating CATIFDATA (Common Access Token If Data) claims
-///
-/// CATIFDATA provides data for conditional evaluation in CATIF.
-pub mod catifdata {
-    use super::*;
-
-    /// Creates a CATIFDATA claim with data values
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use common_access_token::cat_claims::catifdata;
-    /// use std::collections::BTreeMap;
-    ///
-    /// let mut data = BTreeMap::new();
-    /// data.insert(0, common_access_token::CborValue::Text("user_role".to_string()));
-    /// data.insert(1, common_access_token::CborValue::Text("admin".to_string()));
-    /// let catifdata_claim = catifdata::create(data);
-    /// ```
-    pub fn create(data: BTreeMap<i32, CborValue>) -> CborValue {
-        CborValue::Map(data)
     }
 }

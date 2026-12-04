@@ -101,7 +101,7 @@
 //!     )
 //!     // Add CAT-specific claims
 //!     .custom_cbor(cat_keys::CATU, catu::create(catu_components))
-//!     .custom_array(cat_keys::CATM, catm::create(allowed_methods))
+//!     .custom_array(cat_keys::CATM, catm::create(allowed_methods).unwrap())
 //!     .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
 //!     .custom_cbor(cat_keys::CATNETPRINT, catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"))
 //!     .sign(key)
@@ -178,6 +178,8 @@ mod tests_cose;
 mod tests;
 #[cfg(test)]
 mod tests_audience;
+#[cfg(test)]
+mod tests_builders;
 #[cfg(test)]
 mod tests_catdpop;
 #[cfg(test)]

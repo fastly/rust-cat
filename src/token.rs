@@ -261,6 +261,13 @@ impl Token {
 
     /// Verify the token signature with a typed verification key.
     ///
+    /// This checks the signature against the key you pass, nothing more: it
+    /// doesn't know which issuer the key belongs to. CTA-5007-B 4.6.1
+    /// requires the key to be one associated with an issuer the recipient
+    /// accepts, so choose the key by issuer, and set
+    /// [`VerificationOptions::expected_issuer`] when a key serves more than
+    /// one issuer.
+    ///
     /// The token's header `alg` must match the key's algorithm
     /// ([`VerifyingKey::algorithm`]); otherwise this returns
     /// [`Error::InvalidAlgorithm`] *before* any cryptography runs. Binding the
@@ -1755,6 +1762,16 @@ impl VerificationOptions {
     }
 
     /// Set the expected issuer. Tokens without an `iss` claim are rejected.
+    ///
+    /// CTA-5007-B 4.6.1 requires recipients to reject a token that isn't
+    /// signed by an issuer they accept, with a key associated with that
+    /// issuer. This library verifies the signature with whatever key the
+    /// caller passes to [`Token::verify_with_key`] and compares `iss` only
+    /// when this is set, so binding issuers to keys is the caller's job:
+    /// select the key by issuer (or by key ID, for keys that belong to one
+    /// issuer). If a key is shared by more than one issuer, or you choose it
+    /// by key ID alone, set the expected issuer so that a token from another
+    /// issuer using that key is rejected.
     pub fn expected_issuer<S: Into<String>>(mut self, issuer: S) -> Self {
         self.expected_issuer = Some(issuer.into());
         self
