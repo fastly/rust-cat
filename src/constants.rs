@@ -5,6 +5,9 @@
 
 /// CAT-specific claim keys
 pub mod cat_keys {
+    /// Geohash (geohash) claim key: a geohash string or an array of them,
+    /// defined by CTA-5009 and used by CTA-5007-B 4.6.16
+    pub const GEOHASH: i32 = 282;
     /// Common Access Token Replay (catreplay) claim key
     pub const CATREPLAY: i32 = 308;
     /// Common Access Token Probability of Rejection (catpor) claim key
@@ -277,6 +280,21 @@ pub mod cwt_keys {
     pub const CTI: i32 = 7;
     /// Confirmation (proof-of-possession key) claim key (RFC 8747)
     pub const CNF: i32 = 8;
+}
+
+/// Members of the `cnf` claim: the CWT Confirmation Methods registry
+pub mod cnf_methods {
+    /// COSE_Key (RFC 8747)
+    pub const COSE_KEY: i32 = 1;
+    /// Encrypted_COSE_Key (RFC 8747)
+    pub const ENCRYPTED_COSE_KEY: i32 = 2;
+    /// Key identifier (RFC 8747)
+    pub const KID: i32 = 3;
+    /// COSE Key SHA-256 thumbprint (RFC 9679)
+    pub const CKT: i32 = 5;
+    /// JWK SHA-256 thumbprint, for DPoP (CTA-5007-B 4.8.1, RFC 9449): a
+    /// 32-byte byte string
+    pub const JKT: i32 = 323;
 }
 
 /// COSE header parameter labels

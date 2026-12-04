@@ -107,6 +107,11 @@ pub enum Error {
     #[error("Invalid Network Fingerprint claim: {0}")]
     InvalidNetworkFingerprintClaim(String),
 
+    /// The client isn't in a network the CATNIP claim allows, or the claim is
+    /// malformed or carries entries CTA-5007-B 4.6.9 forbids
+    #[error("Invalid network claim: {0}")]
+    InvalidNetworkClaim(String),
+
     /// Invalid MoQ Transport (moqt or moqt-reval) claim
     #[error("Invalid MoQ claim: {0}")]
     InvalidMoqtClaim(String),
@@ -133,6 +138,12 @@ pub enum Error {
     /// this crate doesn't support. Only version 1 exists (CTA-5007-B 4.6.8).
     #[error("Unsupported CAT version: {0}")]
     UnsupportedVersion(u64),
+
+    /// The verification options contradict each other, such as
+    /// `skip_audience_check` together with an expected audience. Reported
+    /// before any claim is checked, so it doesn't depend on the token.
+    #[error("Invalid verification options: {0}")]
+    InvalidOptions(String),
 
     /// Other error
     #[error("Other error: {0}")]
