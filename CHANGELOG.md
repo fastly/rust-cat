@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** CATU regular expressions are compiled within resource limits,
+  as CTA-5007-B 4.6.10 requires of recipients: a pattern longer than
+  `MAX_CATU_REGEX_LEN` (1024 bytes), whose compiled form exceeds
+  `MAX_CATU_REGEX_SIZE` (64 KiB), or nested deeper than
+  `MAX_CATU_REGEX_NEST` (32) is rejected with `Error::InvalidUriClaim`.
+  Before, patterns compiled with the regex engine's much larger defaults.
+
+#### Migrating from 0.6
+
+- An issuer whose CATU regexes exceed these limits must simplify them.
+  Ordinary path, host and extension patterns are far below them.
+
+### Added
+
+- `MAX_CATU_REGEX_LEN`, `MAX_CATU_REGEX_SIZE` and `MAX_CATU_REGEX_NEST`.
+
 ## [0.6.0] - 2026-12-04
 
 ### Security
