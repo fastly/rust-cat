@@ -2809,8 +2809,6 @@ fn verify_regex_match(
     groups: &[CborValue],
     component_name: &str,
 ) -> Result<(), Error> {
-    use regex_lite::Regex;
-
     if let Some(bad) = groups
         .iter()
         .find(|g| !matches!(g, CborValue::Null | CborValue::Text(_)))
@@ -2824,8 +2822,7 @@ fn verify_regex_match(
             "Unsupported CATU regex syntax in '{pattern}': {reason}"
         ))
     })?;
-    let regex = Regex::new(pattern)
-        .map_err(|_| Error::InvalidUriClaim(format!("Invalid regex pattern: {pattern}")))?;
+    let regex = compile_catu_regex(pattern)?;
     // captures_len counts the implicit group 0, the whole match.
     let group_count = regex.captures_len() - 1;
     if groups.len() > group_count {
@@ -2847,6 +2844,40 @@ fn verify_regex_match(
         )));
     }
     Ok(())
+}
+
+/// The longest CATU regular expression, in bytes, that this crate compiles
+///
+/// CTA-5007-B 4.6.10 requires recipients to limit the computation a regex
+/// claim can consume. This is a cheap first check; the compiled-size and
+/// nesting limits below bound the work a pattern can cause.
+pub const MAX_CATU_REGEX_LEN: usize = 1024;
+
+/// The largest compiled size, in bytes, of a CATU regular expression
+///
+/// Matching takes time proportional to the compiled size times the length of
+/// the URI component, so this bounds the work a single pattern can cause.
+pub const MAX_CATU_REGEX_SIZE: usize = 64 * 1024;
+
+/// The deepest nesting of groups and repetitions in a CATU regular expression
+pub const MAX_CATU_REGEX_NEST: u32 = 32;
+
+/// Compile a CATU pattern within this crate's resource limits
+fn compile_catu_regex(pattern: &str) -> Result<regex_lite::Regex, Error> {
+    if pattern.len() > MAX_CATU_REGEX_LEN {
+        return Err(Error::InvalidUriClaim(format!(
+            "CATU regex pattern is longer than {MAX_CATU_REGEX_LEN} bytes"
+        )));
+    }
+    regex_lite::RegexBuilder::new(pattern)
+        .size_limit(MAX_CATU_REGEX_SIZE)
+        .nest_limit(MAX_CATU_REGEX_NEST)
+        .build()
+        .map_err(|_| {
+            Error::InvalidUriClaim(format!(
+                "Invalid regex pattern, or over this crate's resource limits: {pattern}"
+            ))
+        })
 }
 
 /// Reject CATU regex syntax that POSIX ERE (the syntax CTA-5007-B 4.6.10
