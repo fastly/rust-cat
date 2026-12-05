@@ -38,7 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   malformed copy then fails `verify_claims` and `check_well_formed` with
   `Error::MalformedClaim`. Unlisted claims are still ignored, as CTA-5007-B
   4.5 has recipients ignore claims they don't support. `catifdata` may be
-  outside a `catif` claim, a rule for issuers only. A listed `catgeocoord`
+  outside a `catif` claim, a rule for issuers only; `catr` is checked only
+  against 4.9.2's CDDL, as unsuitable parameters mean the token isn't
+  renewed, not that it's invalid; and geographic claims with a CRS wrapper
+  are rejected, as this crate supports only WGS84. A listed `catgeocoord`
   is rejected, since 4.6.15 has recipients treat one that isn't encrypted as
   invalid and this crate's tokens aren't encrypted, unless the new,
   non-conformant `VerificationOptions::allow_unencrypted_catgeocoord` is set.

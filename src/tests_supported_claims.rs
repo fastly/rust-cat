@@ -166,3 +166,156 @@ fn only_claims_verify_claims_doesnt_otherwise_check_can_be_listed() {
     assert!(VerificationOptions::new().supported_claims.is_empty());
     assert!(VerificationOptions::default().supported_claims.is_empty());
 }
+
+#[test]
+fn catr_is_checked_only_against_its_cddl() {
+    use crate::constants::renewal_params as p;
+    let catr = |entries: Vec<(i32, CborValue)>| {
+        token(&[(
+            cat_keys::CATR,
+            CborValue::map(
+                entries
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            ),
+        )])
+    };
+    let int = CborValue::Integer;
+    let text = |s: &str| CborValue::Text(s.into());
+    // 4.9.2: parameters that don't suit the type, or are unsafe to send,
+    // mean the token isn't renewed, not that it's invalid; and 4.9.2.5: "An
+    // unknown renewal type is not a reason for rejection by itself".
+    for ok in [
+        vec![
+            (p::TYPE, int(1)),
+            (p::EXPADD, int(60)),
+            (p::STATUS_CODE, int(302)),
+        ],
+        vec![
+            (p::TYPE, int(0)),
+            (p::EXPADD, int(60)),
+            (p::COOKIE_PARAMS, CborValue::Array(vec![text("a;b")])),
+        ],
+        vec![
+            (p::TYPE, int(99)),
+            (p::EXPADD, int(60)),
+            (p::HEADER_NAME, text("bad name")),
+        ],
+        vec![
+            (p::TYPE, int(0)),
+            (p::EXPADD, CborValue::Float(1.5)),
+            (-1, text("anything")),
+        ],
+    ] {
+        accepted(&catr(ok), &supporting(cat_keys::CATR));
+    }
+    for bad in [
+        vec![(p::EXPADD, int(60))],
+        vec![(p::TYPE, int(0))],
+        vec![(p::TYPE, text("automatic")), (p::EXPADD, int(60))],
+        vec![
+            (p::TYPE, int(0)),
+            (p::EXPADD, int(60)),
+            (p::COOKIE_NAME, int(1)),
+        ],
+        vec![
+            (p::TYPE, int(0)),
+            (p::EXPADD, int(60)),
+            (p::HEADER_PARAMS, CborValue::Array(vec![int(1)])),
+        ],
+    ] {
+        malformed(&catr(bad), &supporting(cat_keys::CATR), "catr");
+    }
+    // Keys are integers.
+    let text_key = token(&[(
+        cat_keys::CATR,
+        CborValue::map([
+            (crate::header::MapKey::from(p::TYPE), int(0)),
+            (crate::header::MapKey::from(p::EXPADD), int(60)),
+            (crate::header::MapKey::from("x"), int(1)),
+        ]),
+    )]);
+    malformed(&text_key, &supporting(cat_keys::CATR), "catr");
+}
+
+#[test]
+fn geographic_claims_in_another_crs_are_rejected() {
+    let crs = |value: CborValue| {
+        CborValue::Tag(
+            279,
+            Box::new(CborValue::Array(vec![
+                CborValue::Text("EPSG:3857".into()),
+                value,
+            ])),
+        )
+    };
+    let location = CborValue::Array(vec![
+        CborValue::Integer(40),
+        CborValue::Integer(-74),
+        CborValue::Integer(1000),
+    ]);
+    let coord_opts = supporting(cat_keys::CATGEOCOORD).allow_unencrypted_catgeocoord(true);
+    for wrapped in [
+        crs(CborValue::Array(vec![location.clone()])),
+        CborValue::Array(vec![crs(location)]),
+    ] {
+        malformed(
+            &token(&[(cat_keys::CATGEOCOORD, wrapped)]),
+            &coord_opts,
+            "catgeocoord",
+        );
+    }
+    let alt = crs(CborValue::Array(vec![
+        CborValue::Integer(100),
+        CborValue::Integer(10),
+    ]));
+    malformed(
+        &token(&[(cat_keys::CATGEOALT, alt)]),
+        &supporting(cat_keys::CATGEOALT),
+        "catgeoalt",
+    );
+    let hash = crs(CborValue::Array(vec![CborValue::Text("u4pr".into())]));
+    malformed(
+        &token(&[(cat_keys::GEOHASH, hash)]),
+        &supporting(cat_keys::GEOHASH),
+        "geohash",
+    );
+    // Unwrapped, they're accepted.
+    let plain_alt = CborValue::Array(vec![CborValue::Integer(100), CborValue::Integer(10)]);
+    accepted(
+        &token(&[(cat_keys::CATGEOALT, plain_alt)]),
+        &supporting(cat_keys::CATGEOALT),
+    );
+}
+
+#[test]
+fn recipient_checks_arent_template_checks() {
+    // An integer catifdata item is a replacer, allowed only in a catif
+    // template.
+    let data = CborValue::Array(vec![CborValue::Integer(1)]);
+    malformed(
+        &token(&[(cat_keys::CATIFDATA, data)]),
+        &supporting(cat_keys::CATIFDATA),
+        "catifdata",
+    );
+}
+
+#[test]
+fn catpor_references_a_byte_string_claim() {
+    use crate::constants::cwt_keys;
+    let por = |label: i32| catpor::create(0.5, catpor::Id::claim(label), None).unwrap();
+    let text_ref = token(&[
+        (cat_keys::CATPOR, por(-70000)),
+        (-70000, CborValue::Text("not bytes".into())),
+    ]);
+    malformed(&text_ref, &supporting(cat_keys::CATPOR), "catpor");
+    // A reference to cti, which the token holds.
+    let built = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .registered_claims(crate::RegisteredClaims::new().with_cti(vec![1, 2, 3]))
+        .custom_cbor(cat_keys::CATPOR, por(cwt_keys::CTI))
+        .sign(KEY)
+        .unwrap();
+    let with_cti = Token::from_bytes(&built.to_bytes().unwrap()).unwrap();
+    accepted(&with_cti, &supporting(cat_keys::CATPOR));
+}

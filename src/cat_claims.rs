@@ -326,6 +326,100 @@ pub mod catr {
         Ok(claim)
     }
 
+    /// Checks a `catr` claim's format, as CTA-5007-B 4.9.2's CDDL gives it,
+    /// for a recipient
+    ///
+    /// The claim is a map with integer keys: a renewal type (0, an integer)
+    /// and an expiration extension (1, a number) are required; a deadline
+    /// (2) is a number, cookie and header names (3, 4) text, their
+    /// parameters (5, 6) arrays of text, and the status code (7) an
+    /// integer. Unlike [`validate`], it doesn't check that the parameters
+    /// suit the renewal type, or that names and parameters are safe to
+    /// send: 4.9.2 has a recipient not renew such a token, but doesn't make
+    /// it invalid, and 4.9.2.5 says an unknown renewal type "is not a reason
+    /// for rejection by itself".
+    pub(crate) fn check(value: &CborValue) -> Result<(), crate::error::Error> {
+        let invalid = |why: String| crate::error::Error::malformed("catr", why);
+        let CborValue::Map(params) = value else {
+            return Err(invalid(format!("expected a renewal map, got {value:?}")));
+        };
+        if let Some(key) = params.keys().find(|k| k.as_int().is_none()) {
+            return Err(invalid(format!(
+                "renewal parameter keys are integers, got {key:?}"
+            )));
+        }
+        let get = |label: i32| params.get(&MapKey::from(label));
+        let is_number = |v: &CborValue| matches!(v, CborValue::Integer(_) | CborValue::Float(_));
+        let is_text = |v: &CborValue| matches!(v, CborValue::Text(_));
+        let is_texts =
+            |v: &CborValue| matches!(v, CborValue::Array(items) if items.iter().all(is_text));
+        // (label, what it is, whether it's required, its type check)
+        type Check<'a> = (i32, &'a str, bool, &'a dyn Fn(&CborValue) -> bool);
+        let checks: [Check; 8] = [
+            (
+                renewal_params::TYPE,
+                "the renewal type, an integer,",
+                true,
+                &|v| matches!(v, CborValue::Integer(_)),
+            ),
+            (
+                renewal_params::EXPADD,
+                "the expiration extension, a number,",
+                true,
+                &is_number,
+            ),
+            (
+                renewal_params::DEADLINE,
+                "the renewal deadline, a number,",
+                false,
+                &is_number,
+            ),
+            (
+                renewal_params::COOKIE_NAME,
+                "the cookie name, text,",
+                false,
+                &is_text,
+            ),
+            (
+                renewal_params::HEADER_NAME,
+                "the header name, text,",
+                false,
+                &is_text,
+            ),
+            (
+                renewal_params::COOKIE_PARAMS,
+                "the cookie parameters, an array of text,",
+                false,
+                &is_texts,
+            ),
+            (
+                renewal_params::HEADER_PARAMS,
+                "the header parameters, an array of text,",
+                false,
+                &is_texts,
+            ),
+            (
+                renewal_params::STATUS_CODE,
+                "the status code, an integer,",
+                false,
+                &|v| matches!(v, CborValue::Integer(_)),
+            ),
+        ];
+        for (label, name, required, ok) in checks {
+            match get(label) {
+                None if required => return Err(invalid(format!("{name} ({label}) is required"))),
+                None => {}
+                Some(v) if ok(v) => {}
+                Some(other) => {
+                    return Err(invalid(format!(
+                        "{name} ({label}) has the wrong type: {other:?}"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Checks a CATR claim as [`create`] does, failing with
     /// `Error::MalformedClaim`; a value that isn't a map fails too
     pub(crate) fn validate(value: &CborValue) -> Result<(), crate::error::Error> {

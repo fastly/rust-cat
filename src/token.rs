@@ -519,10 +519,12 @@ impl Token {
     ///   given, since `verify_claims` ignores them otherwise;
     /// - `catreplay` with `verify_catreplay`;
     /// - with `verify_moqt`, the `moqt` and `moqt-reval` claims and the MoQ
-    ///   single-connection rule (`catreplay` 1 needs `cti` and `exp`).
+    ///   single-connection rule (`catreplay` 1 needs `cti` and `exp`);
+    /// - the claims listed in [`VerificationOptions::supported_claims`].
     ///
     /// It doesn't check `exp`, `nbf`, `iss` or `aud`, which depend on the
-    /// time and the recipient, nor claims `verify_claims` doesn't act on.
+    /// time and the recipient, nor claims `verify_claims` doesn't act on and
+    /// the recipient doesn't list as supported.
     /// `verify_claims` checks those four before the CAT claims other than
     /// `catv`, so it reports an expired token as `Error::Expired` even when
     /// a claim is also malformed; this still reports the claim. Contradictory
@@ -618,19 +620,14 @@ impl Token {
         Ok(())
     }
 
-    /// The `catu` claim, parsed, with its regexes compiled (one entry per
-    /// component, lined up with its matches), or `None` without the claim.
-    /// Every regex is checked, and every hash's length, before any match is
-    /// tried, so a malformed claim is reported whatever the request holds.
-    /// Check the claims listed in `options.supported_claims`, without the
-    /// issuer-only `catifdata` rule (see
-    /// [`VerificationOptions::supported_claims`])
+    /// Check the claims listed in `options.supported_claims` as a recipient
+    /// that supports them does (see [`VerificationOptions::supported_claims`])
     fn check_supported_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
+        // The builders' checks, without the issuer-only catifdata rule.
+        // catgeocoord, catr and geohash are checked below instead.
         let recipient = crate::claims::ValidateOptions {
             allow_precise_catnip: options.allow_unencrypted_precise_catnip,
-            allow_unencrypted_catgeocoord: options.allow_unencrypted_catgeocoord,
-            allow_precise_geohash: options.allow_unencrypted_precise_geohash,
             catif_response: true,
             ..Default::default()
         };
@@ -644,10 +641,17 @@ impl Token {
                     value,
                     options.allow_unencrypted_precise_geohash,
                 )?;
+            } else if key == cat_keys::CATR {
+                // Only its format: a catr whose parameters don't suit its
+                // renewal type isn't renewed (4.9.2), but the token stays
+                // valid.
+                crate::cat_claims::catr::check(value)?;
             } else if key == cat_keys::CATGEOCOORD {
-                // Its format, then 4.6.15's rule for recipients, naming the
+                // Its format, then 4.6.15's rules for recipients: only WGS84,
+                // and the claim must be encrypted. The message names the
                 // verifier's opt-out rather than the signer's.
                 crate::cat_claims::catgeocoord::validate(value, true, false)?;
+                refuse_crs_wrapper(value, "catgeocoord", "4.6.15")?;
                 if !options.allow_unencrypted_catgeocoord {
                     return Err(Error::malformed(
                         "catgeocoord",
@@ -659,12 +663,19 @@ impl Token {
                     ));
                 }
             } else {
+                if key == cat_keys::CATGEOALT {
+                    refuse_crs_wrapper(value, "catgeoalt", "4.6.17")?;
+                }
                 self.claims.validate_claim(key, value, &recipient)?;
             }
         }
         Ok(())
     }
 
+    /// The `catu` claim, parsed, with its regexes compiled (one entry per
+    /// component, lined up with its matches), or `None` without the claim.
+    /// Every regex is checked, and every hash's length, before any match is
+    /// tried, so a malformed claim is reported whatever the request holds.
     fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
         self.get_custom_claim(crate::constants::cat_keys::CATU)
             .map(check_catu)
@@ -2193,14 +2204,25 @@ impl VerificationOptions {
     /// `catr`, `catif`, `catifdata`, `catpor`, `cattpk`, `catgeocoord`,
     /// `catgeoalt`, and `catalpn`, `catgeoiso3166`, `geohash` and
     /// `catreplay`, which are otherwise read only with their context. Each is
-    /// checked as its builder checks it, except that `catifdata` may be
-    /// outside a `catif` claim, a rule for issuers only (it's in the token
-    /// the recipient issues in response to one). `geohash` is checked as
-    /// verifiers check it, with
-    /// [`VerificationOptions::allow_unencrypted_precise_geohash`]. A listed
-    /// `catgeocoord` is rejected, as 4.6.15 requires of a recipient, because
-    /// this crate's tokens aren't encrypted, unless
-    /// [`VerificationOptions::allow_unencrypted_catgeocoord`] is set.
+    /// checked as its builder checks it, except:
+    ///
+    /// - `catifdata` may be outside a `catif` claim, a rule for issuers only
+    ///   (it's in the token the recipient issues in response to one);
+    /// - `catr` is checked only against 4.9.2's CDDL: parameters that don't
+    ///   suit the renewal type, or names and parameters unsafe to send, mean
+    ///   the token isn't renewed, not that it's invalid;
+    /// - `geohash` is checked as verifiers check it, with
+    ///   [`VerificationOptions::allow_unencrypted_precise_geohash`];
+    /// - `catgeocoord`, `catgeoalt` and `geohash` with a CRS wrapper (tag 279)
+    ///   are rejected: this crate supports only WGS84, and 4.6.15-4.6.17
+    ///   have a recipient reject other coordinate systems;
+    /// - a listed `catgeocoord` is rejected, as 4.6.15 requires of a
+    ///   recipient, because this crate's tokens aren't encrypted, unless
+    ///   [`VerificationOptions::allow_unencrypted_catgeocoord`] is set.
+    ///
+    /// A `catif` claim's token templates are checked with the signing rules,
+    /// as the recipient would sign them, so a template the builder refuses
+    /// (a precise `catnip`, a `catgeocoord`) fails here too.
     ///
     /// Any other claim is rejected with `Error::InvalidOptions`: the others
     /// are checked whenever `verify_claims` reads them, or aren't CAT claims.
@@ -2576,6 +2598,27 @@ struct RestrictiveClaim {
     checked: bool,
     /// It doesn't apply in this verification (catm under MoQ)
     exempt: bool,
+}
+
+/// Refuse a CRS wrapper (tag 279) around a geographic claim or any of its
+/// members. This crate supports only WGS84, which a claim without a wrapper
+/// is in, and CTA-5007-B (`section`) has a recipient reject a claim that
+/// indicates a coordinate system it doesn't support. An issuer mustn't wrap
+/// WGS84 itself, and a recipient may reject such an unnecessary wrapper.
+fn refuse_crs_wrapper(value: &CborValue, claim: &str, section: &str) -> Result<(), Error> {
+    let wrapped = |v: &CborValue| matches!(v, CborValue::Tag(279, _));
+    let members_wrapped = matches!(value, CborValue::Array(items) if items.iter().any(wrapped));
+    if wrapped(value) || members_wrapped {
+        return Err(Error::malformed(
+            claim,
+            format!(
+                "it names a coordinate system with a CRS wrapper (tag 279); this recipient \
+                 supports only WGS84, and CTA-5007-B {section} has it reject a claim in a \
+                 coordinate system it doesn't support"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The claims [`VerificationOptions::supported_claims`] can list: those
