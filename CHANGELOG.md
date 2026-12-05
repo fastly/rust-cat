@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Token::check_well_formed(&options)`: checks the claims `verify_claims`
+  reads with the same options, without the request, the time or the
+  recipient's identity. Each claim's error type covers both a malformed claim
+  and a request it doesn't allow; an error from this check means the token is
+  malformed, and once it passes a `verify_claims` error means the request
+  doesn't fit. The JavaScript binding has `Token.checkWellFormed(options)`.
+
+### Changed
+
+- `verify_claims` now compiles every `catu` regex, and checks every `catu`
+  and `cath` hash's length, before matching any, so a malformed claim is
+  reported as malformed whatever the URI. It used to report a request
+  mismatch when an earlier match failed first. The error type
+  (`InvalidUriClaim`, `InvalidHeaderClaim`) is unchanged.
+- `verify_claims` checks a `catnetprint` claim's whole shape before comparing
+  it with the request's fingerprint, for the same reason.
+
 ## [0.7.0] - 2026-12-04
 
 0.7 completes CTA-5007-B's claim set. Map keys can be text and arrays, so

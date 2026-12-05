@@ -69,6 +69,13 @@ returns a `Token`, or throws.
 untrusted until `token.verifySignature(alg, key)` and
 `token.verifyClaims(options)` pass.
 
+A claim's error code, such as `InvalidNetworkClaim`, covers both a malformed
+claim and a request the claim doesn't allow. To tell them apart, call
+`token.checkWellFormed(options)` first, with the same options: it checks the
+claims `verifyClaims` would read without comparing them with the request, so
+it throws only for a malformed token. Once it passes, an error from
+`verifyClaims` means the request, the time or the audience doesn't fit.
+
 Options:
 
 | Option | |

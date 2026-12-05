@@ -229,3 +229,5 @@ mod tests_moqt;
 mod tests_names;
 #[cfg(test)]
 mod tests_restrictive;
+#[cfg(test)]
+mod tests_well_formed;

@@ -944,6 +944,20 @@ impl Token {
         self.inner.verify_claims(&options).map_err(cat_error)
     }
 
+    /// Checks that the claims `verifyClaims` reads with these options are
+    /// well-formed, without comparing them with the request. A `CatError`
+    /// here means the token itself is malformed, whatever the request; once
+    /// this passes, a `verifyClaims` error with the same options means the
+    /// request (or the time, or the audience) doesn't fit the token.
+    #[wasm_bindgen(js_name = checkWellFormed)]
+    pub fn check_well_formed(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "VerifyOptions")] options: JsValue,
+    ) -> Result<()> {
+        let options = parse_verify_options(&options)?;
+        self.inner.check_well_formed(&options).map_err(cat_error)
+    }
+
     /// The `catu` (URI) claim, keyed by component name, or `undefined`
     /// without one. Throws a `CatError` (`InvalidUriClaim`) if it's malformed.
     #[wasm_bindgen(js_name = catuClaim, unchecked_return_type = "CatuClaim | undefined")]

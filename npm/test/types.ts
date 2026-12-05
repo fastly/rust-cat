@@ -75,6 +75,7 @@ const claims: Map<MapKey, CborValue> = token.claims();
 const textClaim: CborValue | undefined = token.claim("note");
 const labelSetClaim: CborValue | undefined = token.claim([322, "Location"]);
 decodeToken(bytes).verifyClaims();
+decodeToken(bytes).checkWellFormed({ clientIp: "192.0.2.1" });
 
 // MoQ
 const scopes: MoqtScopeSpec[] = [

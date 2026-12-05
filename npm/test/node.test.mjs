@@ -251,6 +251,25 @@ test("a present aud must list an audience the verifier names (CTA-5007-B 4.6.2)"
   assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: 42 }), TypeError);
 });
 
+test("checkWellFormed separates a malformed claim from a request it excludes", () => {
+  const withCatnip = (entry) =>
+    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catnip, [entry]]]) }, HMAC_KEY);
+  const opts = { clientIp: "198.51.100.7" };
+  // A well-formed ASN, but no clientAsn to check it against.
+  const asn = withCatnip(64496);
+  decodeToken(asn).checkWellFormed(opts);
+  throwsCat(() => decodeToken(asn).verifyClaims(opts), "UnverifiedClaim");
+  // A full address is malformed in an unencrypted token (CTA-5007-B 4.6.9).
+  // signToken refuses it, so the token is encoded by hand:
+  // {311: [52(h'cb007132')]}, 203.0.113.50.
+  const full = decodeToken(macToken("a119013781d83444cb007132"));
+  throwsCat(() => full.checkWellFormed(opts), "InvalidNetworkClaim");
+  throwsCat(() => full.verifyClaims(opts), "InvalidNetworkClaim");
+  full.checkWellFormed({ ...opts, allowUnencryptedPreciseCatnip: true });
+  // Not checked when declared not relevant, as verifyClaims skips it.
+  full.checkWellFormed({ notRelevant: [ClaimKey.Catnip] });
+});
+
 test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
   const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
   verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });

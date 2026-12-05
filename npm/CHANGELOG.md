@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Token.checkWellFormed(options)`: throws only for a malformed token, so a
+  later `verifyClaims` error with the same options means the request doesn't
+  fit the token.
+
 ## [0.7.0] - 2026-12-04
 
 The first version, built from `common-access-token` 0.7.0. It isn't

@@ -160,7 +160,34 @@ pub mod keys {
 /// Helper functions for creating CATNETPRINT (Common Access Token Network Fingerprint) claims
 pub mod catnetprint {
     use super::*;
-    use crate::{constants::netprint_params, FingerprintType};
+    use crate::{constants::netprint_params, Error, FingerprintType};
+
+    /// Checks a CATNETPRINT claim's shape as `Token::verify_claims` reads
+    /// it: a map with an integer fingerprint type and a text fingerprint
+    /// value. Fails with `Error::InvalidNetworkFingerprintClaim`.
+    pub(crate) fn check(value: &CborValue) -> Result<(), Error> {
+        let invalid = |why: &str| Error::InvalidNetworkFingerprintClaim(why.to_string());
+        let CborValue::Map(map) = value else {
+            return Err(invalid("CATNETPRINT claim is not a map"));
+        };
+        if !matches!(
+            map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE)),
+            Some(CborValue::Integer(_))
+        ) {
+            return Err(invalid(
+                "Missing or invalid Fingerprint Type in CATNETPRINT claim",
+            ));
+        }
+        if !matches!(
+            map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE)),
+            Some(CborValue::Text(_))
+        ) {
+            return Err(invalid(
+                "Missing or invalid Fingerprint Value in CATNETPRINT claim",
+            ));
+        }
+        Ok(())
+    }
 
     /// Creates a CATNETPRINT claim requiring the given fingerprint
     pub fn create(fingerprint_type: FingerprintType, fingerprint_value: &str) -> CborValue {
@@ -1396,6 +1423,16 @@ pub mod catgeoiso3166 {
             .map_err(|why| crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}")))
     }
 
+    fn invalid(why: String) -> crate::error::Error {
+        crate::error::Error::InvalidGeoClaim(format!("catgeoiso3166: {why}"))
+    }
+
+    /// Checks a CATGEOISO3166 claim's shape as [`verify`] does, failing with
+    /// `Error::InvalidGeoClaim`
+    pub(crate) fn check(value: &CborValue) -> Result<(), crate::error::Error> {
+        parse(value).map(drop).map_err(invalid)
+    }
+
     /// Checks a CATGEOISO3166 claim (CTA-5007-B 4.6.14) against the
     /// client's country and, if known, region
     ///
@@ -1409,8 +1446,6 @@ pub mod catgeoiso3166 {
         country: &str,
         region: Option<&str>,
     ) -> Result<(), crate::error::Error> {
-        let invalid =
-            |why: String| crate::error::Error::InvalidGeoClaim(format!("catgeoiso3166: {why}"));
         let codes = parse(value).map_err(invalid)?;
         let matches = codes.iter().any(|code| {
             code.country.eq_ignore_ascii_case(country)
@@ -2387,10 +2422,7 @@ pub mod catalpn {
     /// doesn't know, or that isn't over TLS, "MUST be rejected".
     pub(crate) fn verify(value: &CborValue, alpn: &Alpn) -> Result<(), Error> {
         let invalid = |why: &str| Error::InvalidAlpnClaim(format!("catalpn: {why}"));
-        validate(value).map_err(|e| match e {
-            Error::InvalidClaimValue(m) => Error::InvalidAlpnClaim(m),
-            other => other,
-        })?;
+        check(value)?;
         let CborValue::Array(alpns) = value else {
             unreachable!("validate checked the shape")
         };
@@ -2410,6 +2442,15 @@ pub mod catalpn {
                 "the token restricts the ALPN, and the request isn't over TLS",
             )),
         }
+    }
+
+    /// Checks a CATALPN claim's shape as [`verify`] does, failing with
+    /// `Error::InvalidAlpnClaim`
+    pub(crate) fn check(value: &CborValue) -> Result<(), Error> {
+        validate(value).map_err(|e| match e {
+            Error::InvalidClaimValue(m) => Error::InvalidAlpnClaim(m),
+            other => other,
+        })
     }
 
     /// Checks a CATALPN claim as [`create`] does
@@ -2920,6 +2961,14 @@ pub mod geohash {
         members(value, true, allow_precise)
             .map(drop)
             .map_err(|why| Error::InvalidClaimValue(format!("geohash: {why}")))
+    }
+
+    /// Checks a `geohash` claim's shape as [`verify`] does, failing with
+    /// `Error::InvalidGeoClaim`
+    pub(crate) fn check(value: &CborValue, allow_precise: bool) -> Result<(), Error> {
+        members(value, false, allow_precise)
+            .map(drop)
+            .map_err(|why| Error::InvalidGeoClaim(format!("geohash: {why}")))
     }
 
     /// Checks a `geohash` claim (CTA-5009-A 14, CTA-5007-B 4.6.16) against
