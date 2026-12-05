@@ -2,6 +2,7 @@
 // (`npm run test:types`). Lines marked @ts-expect-error must fail to compile.
 
 import {
+  CatifReplace,
   ClaimKey,
   FingerprintType,
   MatchType,
@@ -21,8 +22,17 @@ import {
   type CatError,
   type CborMap,
   type CborValue,
+  type CathClaim,
+  type CathSpec,
+  type CatifAction,
+  type CatifActionSpec,
+  type CatifClaim,
+  type CatifHeaderValue,
+  type CatifPart,
+  type CatifSpec,
   type CatuClaim,
   type CatuSpec,
+  type UriMatch,
   type MapKey,
   type MoqtScope,
   type MoqtScopeSpec,
@@ -190,4 +200,43 @@ signToken({ alg, catu: { hostname: { exact: "a" } } }, key);
 signToken({ alg, catu: { host: { equals: "a" } } }, key);
 // @ts-expect-error hash matches are bytes
 signToken({ alg, catu: { host: { sha256: "00" } } }, key);
-export { hostMatch };
+// Typed cath
+const cathSpec: CathSpec = {
+  "User-Agent": { contains: "Mozilla" },
+  "X-Tenant": [{ prefix: "t-" }, { regex: "^t-([0-9]+)$", groups: [null] }],
+  "X-Present": [],
+};
+const cathToken = decodeToken(signToken({ alg, cath: cathSpec }, key));
+const cathClaim: CathClaim | undefined = cathToken.cathClaim();
+const agentMatch: UriMatch | undefined = cathClaim?.["User-Agent"]?.[0];
+signToken({ alg, cath: cathClaim ?? {} }, key);
+// @ts-expect-error unknown match kind
+signToken({ alg, cath: { "X-A": { equals: "a" } } }, key);
+// @ts-expect-error a header takes matches, not a string
+signToken({ alg, cath: { "X-A": "a" } }, key);
+// Typed catif
+const catifSpec: CatifSpec = new Map<MapKey, CatifActionSpec>([
+  [
+    ClaimKey.Exp,
+    {
+      status: 307,
+      headers: { Location: ["https://auth.example.net/?CAT=", { token: { [ClaimKey.Iss]: null } }] },
+      kid: "abc123",
+    },
+  ],
+  [[ClaimKey.Catnip, ClaimKey.Catgeoiso3166], { status: 451, headers: { "X-Reason": [CatifReplace.RejectedLabels] } }],
+]);
+signToken({ alg, catif: { [ClaimKey.Exp]: { status: 401, headers: {} } } }, key);
+const catifToken = decodeToken(signToken({ alg, catif: catifSpec }, key));
+const catifClaim: CatifClaim | undefined = catifToken.catifClaim();
+const expAction: CatifAction | undefined = catifClaim?.get(ClaimKey.Exp);
+const location: CatifHeaderValue | undefined = expAction?.headers?.Location;
+const firstPart: CatifPart | undefined = Array.isArray(location) ? location[0] : undefined;
+if (catifClaim) signToken({ alg, catif: catifClaim }, key);
+// @ts-expect-error status is required
+signToken({ alg, catif: { [ClaimKey.Exp]: { headers: {} } } }, key);
+// @ts-expect-error a part is text, an integer or { token }
+signToken({ alg, catif: { [ClaimKey.Exp]: { status: 307, headers: { A: [true] } } } }, key);
+// @ts-expect-error a kid is text
+signToken({ alg, catif: { [ClaimKey.Exp]: { status: 307, kid: new Uint8Array(1) } } }, key);
+export { hostMatch, agentMatch, firstPart };

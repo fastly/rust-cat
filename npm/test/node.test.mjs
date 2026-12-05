@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
+  CatifReplace,
   ClaimKey,
   FingerprintType,
   MatchType,
@@ -586,6 +587,295 @@ test("an empty component round-trips through catuClaim and signToken", () => {
   const typed = decodeToken(signToken({ alg: "HS256", catu: { host: { exact: "a.example" }, path: [] } }, HMAC_KEY));
   assert.deepEqual(typed.catuClaim(), { host: [{ exact: "a.example" }], path: [] });
   verifyToken(signToken({ alg: "HS256", catu: { path: [] } }, HMAC_KEY), "HS256", HMAC_KEY, { uri: "https://a.example/x" });
+});
+
+// A CBOR text string's hex, for hand-built payloads (shorter than 24 bytes).
+const cborText = (s) => {
+  const bytes = Buffer.from(s);
+  assert.ok(bytes.length < 24);
+  return Buffer.concat([Buffer.from([0x60 + bytes.length]), bytes]).toString("hex");
+};
+
+test("cath is typed by header name and reads back the same way", () => {
+  const sha = new Uint8Array(32).fill(7);
+  const spec = {
+    "User-Agent": { contains: "Mozilla" },
+    "My-Example-Header": { exact: "CustomValue" },
+    "X-Tenant": [{ prefix: "t-" }, { regex: "^t-([0-9]+)$", groups: [null] }],
+    "X-Digest": { sha256: sha },
+    "X-Present": [],
+  };
+  const bytes = signToken({ alg: "HS256", cath: spec }, HMAC_KEY);
+  // The same claim as raw CBOR, by match type code, signs to the same bytes.
+  const raw = {
+    "User-Agent": { [MatchType.Contains]: "Mozilla" },
+    "My-Example-Header": { [MatchType.Exact]: "CustomValue" },
+    "X-Tenant": { [MatchType.Prefix]: "t-", [MatchType.Regex]: ["^t-([0-9]+)$", null] },
+    "X-Digest": { [MatchType.Sha256]: sha },
+    "X-Present": {},
+  };
+  assert.deepEqual(bytes, signToken({ alg: "HS256", claims: { [ClaimKey.Cath]: raw } }, HMAC_KEY));
+
+  const token = decodeToken(bytes);
+  const claim = token.cathClaim();
+  assert.deepEqual(claim, {
+    "User-Agent": [{ contains: "Mozilla" }],
+    "My-Example-Header": [{ exact: "CustomValue" }],
+    "X-Tenant": [{ prefix: "t-" }, { regex: "^t-([0-9]+)$", groups: [null] }],
+    "X-Digest": [{ sha256: sha }],
+    "X-Present": [],
+  });
+  // A decoded claim signs again to the same bytes.
+  assert.deepEqual(signToken({ alg: "HS256", cath: claim }, HMAC_KEY), bytes);
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).cathClaim(), undefined);
+
+  const headers = {
+    "User-Agent": "Mozilla/5.0",
+    "My-Example-Header": "CustomValue",
+    "X-Tenant": "t-42",
+    "X-Digest": "x",
+    "X-Present": "1",
+  };
+  const digest = crypto.createHash("sha256").update("x").digest();
+  const withDigest = signToken({ alg: "HS256", cath: { ...spec, "X-Digest": { sha256: digest } } }, HMAC_KEY);
+  verifyToken(withDigest, "HS256", HMAC_KEY, { headers });
+  throwsCat(() => verifyToken(withDigest, "HS256", HMAC_KEY, { headers: { ...headers, "X-Tenant": "t-x" } }), "InvalidHeaderClaim");
+  const { "X-Present": _, ...absent } = headers;
+  throwsCat(() => verifyToken(withDigest, "HS256", HMAC_KEY, { headers: absent }), "InvalidHeaderClaim");
+
+  // A header named __proto__ is an own property, not the prototype.
+  const proto = decodeToken(signToken({ alg: "HS256", cath: { ["__proto__"]: { exact: "x" } } }, HMAC_KEY)).cathClaim();
+  assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+  assert.deepEqual(Object.entries(proto), [["__proto__", [{ exact: "x" }]]]);
+});
+
+test("cathClaim throws a CatError for a malformed claim, quoting no pattern", () => {
+  const authorization = cborText("Authorization");
+  for (const payload of [
+    // {315: "x"}
+    `a119013b${cborText("x")}`,
+    // {315: {"Authorization": "x"}}
+    `a119013ba1${authorization}${cborText("x")}`,
+    // {315: {"Authorization": {4: ["s3cr3t-("]}}}: a regex that won't compile
+    `a119013ba1${authorization}a10481${cborText("s3cr3t-(")}`,
+    // {315: {"Authorization": {0: "s3cr3t"}, "authorization": {}}}
+    `a119013ba2${authorization}a100${cborText("s3cr3t")}${cborText("authorization")}a0`,
+    // {315: {"Authorization": {4: ["(.*)", ["Bearer s3cr3t"]]}}}: a group
+    // value that isn't text or null
+    `a119013ba1${authorization}a10482${cborText("(.*)")}81${cborText("Bearer s3cr3t")}`,
+    // {315: {"Authorization": {"Bearer s3cr3t": "x"}}}: a text match key
+    `a119013ba1${authorization}a1${cborText("Bearer s3cr3t")}${cborText("x")}`,
+  ]) {
+    const token = decodeToken(macToken(payload));
+    throwsCat(() => token.cathClaim(), "InvalidHeaderClaim");
+    assert.throws(() => token.cathClaim(), (e) => !e.message.includes("s3cr3t"), payload);
+    // Verification reads the claim with the same parser.
+    const headers = { Authorization: "Bearer s3cr3t" };
+    for (const check of [() => token.checkWellFormed({ headers }), () => token.verifyClaims({ headers })]) {
+      assert.throws(check, (e) => e.code === "InvalidHeaderClaim" && !e.message.includes("s3cr3t"), payload);
+    }
+  }
+  const grouped = decodeToken(
+    macToken(`a119013ba1${authorization}a10482${cborText("(.*)")}81${cborText("Bearer s3cr3t")}`),
+  );
+  assert.throws(() => grouped.cathClaim(), {
+    message: "Invalid header claim: Malformed CATH regex group value for header Authorization: expected text or null, got an array",
+  });
+});
+
+test("cath specs are checked when signing", () => {
+  const sign = (cath, claims) => () => signToken({ alg: "HS256", cath, claims }, HMAC_KEY);
+  assert.throws(sign({ A: { exact: "a" } }, { [ClaimKey.Cath]: { A: {} } }), {
+    name: "TypeError",
+    message: /^spec\.cath: label 315 is also set in spec\.claims$/,
+  });
+  assert.throws(
+    () => signToken({ alg: "HS256", cath: { A: { exact: "a" } }, moqtReval: 5, moqtLabels: { reval: ClaimKey.Cath } }, HMAC_KEY),
+    { name: "TypeError", message: /^spec\.moqtReval: label 315 is also set in spec\.cath$/ },
+  );
+  for (const [cath, message] of [
+    ["User-Agent", /spec\.cath: must be a plain object/],
+    [new Map([["A", { exact: "a" }]]), /spec\.cath: must be a plain object/],
+    [{ A: "a" }, /spec\.cath\["A"\]: must be a plain object/],
+    [{ A: { equals: "a" } }, /unknown option "equals"/],
+    [{ A: {} }, /exactly one of/],
+    [{ A: [{ exact: "a" }, { exact: "b" }] }, /spec\.cath\["A"\]: more than one exact match; a header holds/],
+    [{ A: { exact: 1 } }, /^spec\.cath\["A"\]\.exact: must be a string$/],
+    [{ A: { sha256: "00" } }, /must be a Uint8Array/],
+    [{ A: { prefix: "a", groups: [] } }, /only a regex match has groups/],
+    [{ A: { prefix: "s3cr3t\ud800" } }, /lone surrogate/],
+  ]) {
+    assert.throws(
+      sign(cath),
+      (e) => e instanceof TypeError && message.test(e.message) && !e.message.includes("s3cr3t"),
+      String(cath),
+    );
+  }
+  // What cath::create refuses is a CatError, as in claims, and its messages
+  // quote no value or pattern.
+  for (const cath of [
+    {},
+    { "User Agent": { exact: "s3cr3t" } },
+    { "X-A": { exact: "s3cr3t" }, "x-a": { exact: "y" } },
+    { Authorization: { regex: "^Bearer s3cr3t\\d+$" } },
+    { Authorization: { regex: "^Bearer (s3cr3t)$", groups: ["s3cr3t"] } },
+    { Authorization: { regex: "s3cr3t-(" } },
+    { Authorization: { sha256: new Uint8Array(31) } },
+  ]) {
+    throwsCat(sign(cath), "InvalidHeaderClaim");
+    assert.throws(sign(cath), (e) => !e.message.includes("s3cr3t"), JSON.stringify(cath));
+  }
+});
+
+test("catif is typed and reads back the same way", () => {
+  const labelSet = [ClaimKey.Catnip, ClaimKey.Catgeoiso3166];
+  // CTA-5007-B 4.9.1.2's example, plus an action for each optional shape
+  const spec = new Map([
+    [
+      ClaimKey.Exp,
+      {
+        status: 307,
+        headers: {
+          Location: ["https://auth.example.net/?CAT=", { token: { [ClaimKey.Iss]: null, [ClaimKey.Iat]: null } }],
+        },
+        kid: "abc123",
+      },
+    ],
+    [labelSet, { status: 451, headers: { "X-Reason": [CatifReplace.RejectedLabels], "X-Text": "plain" } }],
+    [ClaimKey.Catu, { status: 403 }],
+    [ClaimKey.Catm, { status: 405, headers: {} }],
+    [ClaimKey.Cath, { status: 400, kid: "k2" }],
+    ["note", { status: 418, headers: { "X-Private": [-7, 2n ** 60n] } }],
+  ]);
+  const bytes = signToken({ alg: "HS256", catif: spec }, HMAC_KEY);
+  const raw = new Map([
+    [ClaimKey.Exp, [307, { Location: ["https://auth.example.net/?CAT=", { 1: null, 6: null }] }, "abc123"]],
+    [labelSet, [451, { "X-Reason": [2], "X-Text": "plain" }]],
+    [ClaimKey.Catu, [403]],
+    [ClaimKey.Catm, [405, {}]],
+    [ClaimKey.Cath, [400, {}, "k2"]],
+    ["note", [418, { "X-Private": [-7, 2n ** 60n] }]],
+  ]);
+  assert.deepEqual(bytes, signToken({ alg: "HS256", claims: { [ClaimKey.Catif]: raw } }, HMAC_KEY));
+
+  const token = decodeToken(bytes);
+  const claim = token.catifClaim();
+  assert.ok(claim instanceof Map);
+  assert.deepEqual(
+    claim,
+    new Map([
+      [
+        ClaimKey.Exp,
+        {
+          status: 307,
+          headers: { Location: ["https://auth.example.net/?CAT=", { token: new Map([[1, null], [6, null]]) }] },
+          kid: "abc123",
+        },
+      ],
+      [labelSet, { status: 451, headers: { "X-Reason": [2], "X-Text": "plain" } }],
+      [ClaimKey.Catu, { status: 403 }],
+      [ClaimKey.Catm, { status: 405, headers: {} }],
+      [ClaimKey.Cath, { status: 400, headers: {}, kid: "k2" }],
+      ["note", { status: 418, headers: { "X-Private": [-7, 2n ** 60n] } }],
+    ]),
+  );
+  // Array keys are frozen, as in claims().
+  assert.ok([...claim.keys()].filter(Array.isArray).every(Object.isFrozen));
+  // A decoded claim signs again to the same bytes.
+  assert.deepEqual(signToken({ alg: "HS256", catif: claim }, HMAC_KEY), bytes);
+  // Integral floats in a token's claims, however nested, read back as
+  // { float } and sign back to the same bytes; others are plain numbers.
+  for (const [claims, decoded] of [
+    [{ 100: { float: 2 } }, new Map([[100, { float: 2 }]])],
+    [{ 100: { float: 2 ** 60 } }, new Map([[100, { float: 2 ** 60 }]])],
+    [{ 100: { float: -0 } }, new Map([[100, { float: -0 }]])],
+    [
+      { 100: [{ float: 3 }, 1.5, { tag: 1, value: { float: 1700000000 } }, { 0: { float: 4 } }] },
+      new Map([[100, [{ float: 3 }, 1.5, { tag: 1, value: { float: 1700000000 } }, new Map([[0, { float: 4 }]])]]]),
+    ],
+  ]) {
+    const floats = signToken({ alg: "HS256", catif: { [ClaimKey.Exp]: { status: 307, headers: { A: [{ token: claims }] } } } }, HMAC_KEY);
+    const read = decodeToken(floats).catifClaim();
+    assert.deepEqual(read.get(ClaimKey.Exp).headers.A[0].token, decoded);
+    assert.deepEqual(signToken({ alg: "HS256", catif: read }, HMAC_KEY), floats, JSON.stringify(claims));
+  }
+  // A plain object takes integer keys.
+  assert.deepEqual(
+    decodeToken(signToken({ alg: "HS256", catif: { [ClaimKey.Exp]: { status: 401 } } }, HMAC_KEY)).catifClaim(),
+    new Map([[ClaimKey.Exp, { status: 401 }]]),
+  );
+  // verifyClaims ignores catif: acting on it is up to the recipient.
+  verifyToken(bytes, "HS256", HMAC_KEY);
+  assert.equal(decodeToken(signToken({ alg: "HS256" }, HMAC_KEY)).catifClaim(), undefined);
+});
+
+test("catifClaim throws a CatError for a malformed claim", () => {
+  for (const payload of [
+    // {322: "x"}
+    `a1190142${cborText("x")}`,
+    // {322: {4: [99]}}
+    "a1190142a104811863",
+    // {322: {4: [307, {"Location": 1}]}}
+    `a1190142a10482190133a1${cborText("Location")}01`,
+  ]) {
+    throwsCat(() => decodeToken(macToken(payload)).catifClaim(), "InvalidClaimValue");
+  }
+});
+
+test("catif specs are checked when signing", () => {
+  const sign = (catif, claims) => () => signToken({ alg: "HS256", catif, claims }, HMAC_KEY);
+  const at = (action) => ({ [ClaimKey.Exp]: action });
+  const location = (value) => at({ status: 307, headers: { Location: value } });
+  assert.throws(sign(at({ status: 401 }), { [ClaimKey.Catif]: {} }), {
+    name: "TypeError",
+    message: /^spec\.catif: label 322 is also set in spec\.claims$/,
+  });
+  for (const [catif, message] of [
+    ["x", /^spec\.catif: must be a Map or a plain object$/],
+    [[[4, { status: 401 }]], /must be a Map or a plain object/],
+    [at("x"), /spec\.catif\[4\]: must be a plain object/],
+    [at({ status: 307, header: {} }), /unknown option "header"/],
+    [at({ headers: {} }), /spec\.catif\[4\]\.status: must be an HTTP status code/],
+    [at({ status: "307" }), /status: must be an HTTP status code/],
+    [at({ status: 307.5 }), /status: must be an HTTP status code/],
+    [at({ status: 70000 }), /status: must be an HTTP status code/],
+    [at({ status: 307, kid: 1 }), /kid: must be a string/],
+    [at({ status: 307, headers: new Map() }), /headers: must be a plain object/],
+    [location(1), /\["Location"\]: must be a string or an array of parts/],
+    [location([true]), /\["Location"\]\[0\]: a part is a string, an integer or \{ token \}/],
+    [location([1.5]), /\[0\]: must be an integer/],
+    [location([2 ** 60]), /pass a bigint/],
+    [location([{ tokens: {} }]), /unknown option "tokens"/],
+    [location([{}]), /token: a claim map is required/],
+    [location([{ token: 1 }]), /token: must be a Map or a plain object/],
+    [location([{ token: { tag: 1, value: 2 } }]), /token: must be a Map or a plain object/],
+    [new Map([[4, { status: 401 }], [4n, { status: 403 }]]), /duplicate map key 4/],
+    [new Map([[{}, { status: 401 }]]), /map key/],
+  ]) {
+    assert.throws(sign(catif), (e) => e instanceof TypeError && message.test(e.message), String(message));
+  }
+  // What the catif builder refuses is a CatError, as in claims.
+  for (const catif of [
+    at({ status: 99 }),
+    at({ status: 600 }),
+    location("https://a/\r\nSet-Cookie: x=1"),
+    location([]),
+    location(new Array(50).fill(0)),
+    location([{ token: { [ClaimKey.Catu]: null } }]),
+    location([{ token: { [ClaimKey.Catreplay]: 7 } }]),
+    at({ status: 307, headers: { "Bad Name": "x" } }),
+    at({ status: 307, headers: { "X-A": "x", "x-a": "y" } }),
+    at({ status: 307, kid: "k\n1" }),
+    new Map([[[], { status: 403 }]]),
+  ]) {
+    assert.throws(
+      sign(catif),
+      (e) => e.name === "CatError" && e.code === "InvalidClaimValue" && e.message.includes("catif: "),
+      String(catif),
+    );
+  }
+  // 49 array elements across an action's headers are fine.
+  sign(location(new Array(49).fill(0)))();
 });
 
 test("catnetprint uses a provisional key that verifiers can override", () => {

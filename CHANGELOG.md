@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Error messages for a malformed `cath` claim no longer quote a regex group
+  value, or a match key that isn't a match type code. A `cath` value can be
+  built around a credential, and 0.7.0 and 0.7.1 quoted these in
+  `Error::InvalidHeaderClaim` messages from `verify_claims` and
+  `check_well_formed`, which callers may log. A group value is now described
+  by its kind only ("got an array"). `catu` messages still quote them.
+
 ### Added
 
+- `Token::cath_claim()`: parses the `cath` claim as the verifier does,
+  returning each header name with its matches (`cath::Headers`), so a caller
+  can read a token's header restriction without re-parsing the CBOR. It
+  fails with `Error::InvalidHeaderClaim`, whose messages quote no value or
+  pattern. The JavaScript binding has `Token.cathClaim()`.
+- `catif::validate` is public: it checks a `catif` claim, such as one read
+  from a token, as `catif::create` does. The JavaScript binding's
+  `Token.catifClaim()` uses it.
 - `TokenBuilder::moqt_reval_label`: tells `validate_claims` which label a
   `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
   for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes

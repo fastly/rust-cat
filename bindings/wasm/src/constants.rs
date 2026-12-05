@@ -101,6 +101,23 @@ pub enum ReplayValue {
     ReuseDetection = 2,
 }
 
+/// Integers in a catif header value's parts that the recipient replaces
+/// (CTA-5007-B 4.9.1). Negative integers are for private use; a recipient
+/// replaces integers it doesn't know with nothing.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatifReplace {
+    /// The requested URI, base64url-encoded without padding.
+    Uri = 0,
+    /// The requested URI with this token removed, base64url-encoded without
+    /// padding.
+    UriWithoutToken = 1,
+    /// The labels of the rejected claims, as a CBOR array, base64url-encoded
+    /// without padding. Clients see it, so it can disclose why the token was
+    /// rejected.
+    RejectedLabels = 2,
+}
+
 /// catr renewal types.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,6 +417,19 @@ mod tests {
         for (i, (js, core)) in pairs.into_iter().enumerate() {
             assert_eq!(js, core, "pair {i}");
         }
+    }
+
+    #[test]
+    fn catif_replacements_match_core() {
+        assert_eq!(CatifReplace::Uri as i64, cat::catif::URI);
+        assert_eq!(
+            CatifReplace::UriWithoutToken as i64,
+            cat::catif::URI_WITHOUT_TOKEN
+        );
+        assert_eq!(
+            CatifReplace::RejectedLabels as i64,
+            cat::catif::REJECTED_LABELS
+        );
     }
 
     #[test]

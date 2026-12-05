@@ -402,3 +402,47 @@ fn an_embedded_token_s_claims_are_checked_as_claims() {
         assert!(msg.contains(expected), "{claims:?}: {msg}");
     }
 }
+
+#[test]
+fn validate_checks_a_decoded_claim_as_create_does() {
+    let claim = catif::create([(
+        cwt_keys::EXP,
+        Action::new(307).header(
+            "Location",
+            vec![
+                Part::text("https://a.example/?r="),
+                Part::Replace(catif::URI),
+            ],
+        ),
+    )])
+    .unwrap();
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(cat_keys::CATIF, claim.clone())
+        .sign(KEY)
+        .unwrap();
+    let decoded = token.get_custom_claim(cat_keys::CATIF).unwrap();
+    assert_eq!(decoded, &claim);
+    catif::validate(decoded).unwrap();
+    // An empty header map with no kid is well-formed, though the builder
+    // writes [status] instead.
+    catif::validate(&CborValue::map([(
+        cwt_keys::EXP,
+        CborValue::Array(vec![
+            CborValue::Integer(401),
+            CborValue::map(Vec::<(i32, CborValue)>::new()),
+        ]),
+    )]))
+    .unwrap();
+    let bad = CborValue::map([(
+        cwt_keys::EXP,
+        CborValue::Array(vec![CborValue::Integer(99)]),
+    )]);
+    match catif::validate(&bad) {
+        Err(Error::InvalidClaimValue(msg)) => assert!(
+            msg.starts_with("catif: the action for 4: the status must be"),
+            "{msg}"
+        ),
+        other => panic!("expected InvalidClaimValue, got {other:?}"),
+    }
+}

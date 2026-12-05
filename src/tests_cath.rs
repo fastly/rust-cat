@@ -272,7 +272,7 @@ fn malformed_claims_are_rejected_before_any_match() {
                     CborValue::Array(vec![text("^v"), CborValue::Integer(1)]),
                 )]),
             )]),
-            "Malformed CATH regex group value for header A: expected text or null, got Integer(1)",
+            "Malformed CATH regex group value for header A: expected text or null, got an integer",
         ),
         // A mismatch on an earlier member doesn't hide a malformed later one.
         (
@@ -525,4 +525,145 @@ fn validate_claims_checks_a_hand_built_cath() {
         true,
     )
     .unwrap();
+}
+
+#[test]
+fn cath_claim_reads_each_header_and_its_matches() {
+    use crate::UriMatch;
+    let token = cath(vec![
+        (
+            "User-Agent",
+            matches(vec![
+                (match_types::SUFFIX, text("Safari")),
+                (match_types::PREFIX, text("Mozilla")),
+            ]),
+        ),
+        ("X-Present", matches(vec![])),
+    ]);
+    assert_eq!(
+        token.cath_claim().unwrap(),
+        Some(vec![
+            (
+                "User-Agent".to_string(),
+                vec![
+                    UriMatch::Prefix("Mozilla".to_string()),
+                    UriMatch::Suffix("Safari".to_string()),
+                ],
+            ),
+            ("X-Present".to_string(), vec![]),
+        ])
+    );
+    let bare = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .sign(KEY)
+        .unwrap();
+    assert_eq!(bare.cath_claim().unwrap(), None);
+}
+
+#[test]
+fn cath_claim_rejects_what_the_verifier_rejects_without_quoting_patterns() {
+    for claim in [
+        text("A"),
+        CborValue::map([("A", text("v"))]),
+        CborValue::map([("A", matches(vec![])), ("a", matches(vec![]))]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![text("(t0ken")]),
+            )]),
+        )]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(match_types::SHA256, CborValue::Bytes(vec![0; 3]))]),
+        )]),
+        // A malformed group value: an array, a tag and bytes holding the
+        // secret are named by kind only.
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![
+                    text("(.*)"),
+                    CborValue::Array(vec![text("Bearer t0ken")]),
+                ]),
+            )]),
+        )]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![
+                    text("(.*)"),
+                    CborValue::Tag(24, Box::new(text("Bearer t0ken"))),
+                ]),
+            )]),
+        )]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![
+                    text("(.*)"),
+                    CborValue::Bytes(b"Bearer t0ken".to_vec()),
+                ]),
+            )]),
+        )]),
+        // A text match key isn't quoted either.
+        CborValue::map([(
+            "Authorization",
+            CborValue::map([("Bearer t0ken", text("x"))]),
+        )]),
+    ] {
+        let msg = match token(claim.clone()).cath_claim() {
+            Err(Error::InvalidHeaderClaim(msg)) => msg,
+            other => panic!("expected InvalidHeaderClaim, got {other:?}"),
+        };
+        assert!(!msg.contains("t0ken"), "{msg}");
+        // check_well_formed reads the claim with the same parser.
+        let msg = match token(claim.clone())
+            .check_well_formed(&VerificationOptions::new().request_headers([("A", "b")]))
+        {
+            Err(Error::InvalidHeaderClaim(msg)) => msg,
+            other => panic!("expected InvalidHeaderClaim, got {other:?}"),
+        };
+        assert!(!msg.contains("t0ken"), "{msg}");
+    }
+    let array_group = CborValue::map([(
+        "Authorization",
+        matches(vec![(
+            match_types::REGEX,
+            CborValue::Array(vec![
+                text("(.*)"),
+                CborValue::Array(vec![text("Bearer t0ken")]),
+            ]),
+        )]),
+    )]);
+    assert!(matches!(
+        token(array_group).cath_claim(),
+        Err(Error::InvalidHeaderClaim(m)) if m == "Malformed CATH regex group value for header Authorization: expected text or null, got an array"
+    ));
+}
+
+#[test]
+fn catu_messages_still_quote_a_bad_group_value() {
+    // A URI isn't a credential, so catu keeps naming the value.
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .custom_cbor(
+            cat_keys::CATU,
+            CborValue::map([(
+                UriComponent::Path.code(),
+                matches(vec![(
+                    match_types::REGEX,
+                    CborValue::Array(vec![text("(.*)"), CborValue::Integer(1)]),
+                )]),
+            )]),
+        )
+        .sign(KEY)
+        .unwrap();
+    assert!(matches!(
+        token.catu_claim(),
+        Err(Error::InvalidUriClaim(m)) if m.ends_with("got Integer(1)")
+    ));
 }

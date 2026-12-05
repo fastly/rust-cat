@@ -1862,8 +1862,16 @@ pub mod catif {
         Ok(claim)
     }
 
-    /// Checks a CATIF claim as [`create`] does
-    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+    /// Checks a CATIF claim as [`create`] does, such as one read from a
+    /// token
+    ///
+    /// Fails with `Error::InvalidClaimValue` for anything [`create`] refuses,
+    /// and for a value that isn't a map of keys to `[status, ? headers,
+    /// ? kid]` actions. On success, the claim has that shape: each status is
+    /// an integer from 100 to 599, the headers (when present) a map of text
+    /// names to text or arrays of parts, each part text, an integer or a
+    /// claim map, and the kid (when present) text.
+    pub fn validate(value: &CborValue) -> Result<(), Error> {
         let CborValue::Map(actions) = value else {
             return Err(invalid(format!("expected a map of actions, got {value:?}")));
         };
@@ -2073,6 +2081,11 @@ pub mod cath {
     use crate::error::Error;
     use crate::token::{prepare_matches, Matched};
 
+    /// A cath claim as [`Token::cath_claim`](crate::Token::cath_claim) reads
+    /// it: each header name, as the claim gives it, with its matches in match
+    /// type code order
+    pub type Headers = Vec<(String, Vec<UriMatch>)>;
+
     /// A member of a parsed cath claim
     pub(crate) struct Member<'a> {
         /// The header name, as the claim gives it
@@ -2118,6 +2131,7 @@ pub mod cath {
                     claim: "CATH",
                     name: &label,
                     invalid: Error::InvalidHeaderClaim,
+                    redact: true,
                 },
             )?;
             let regexes = prepare_matches(&matches, &Matched::header(&label))?;
