@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-05
+
+Built from `common-access-token` 0.7.1. It isn't published yet.
+
 ### Added
 
 - The `allowMissingAud` verification option: accept a token without an `aud`

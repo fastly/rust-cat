@@ -1,6 +1,6 @@
 [package]
 name = "common-access-token-wasm"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "WebAssembly bindings for common-access-token, published to npm as @fastly/common-access-token."
 authors = ["Fastly Inc."]
