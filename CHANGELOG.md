@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such tokens on purpose, for negative tests, can leave `validate_claims` off
   in Rust; JavaScript tests need to encode those tokens by hand.
 
+### Added
+
+- `TokenBuilder::moqt_reval_label`: tells `validate_claims` which label a
+  `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
+  for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes
+  `moqtLabels.reval`.
+
 ## [0.7.1] - 2026-12-05
 
 0.7.1 adds two things for recipients, and changes no default. A recipient can

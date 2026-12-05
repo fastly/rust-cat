@@ -535,7 +535,16 @@ fn invalid_claims() -> Vec<InvalidClaim> {
 #[test]
 fn validate_claims_checks_moqt_reval_in_a_moq_token() {
     use crate::constants::moqt_keys;
-    let moqt = crate::moqt::MoqtClaim::new(vec![]).to_cbor();
+    let moqt = crate::moqt::MoqtClaim::new(vec![crate::moqt::MoqtScope::new([
+        crate::moqt::MoqtAction::Setup,
+    ])])
+    .to_cbor();
+    // The scope is valid on its own, so the interval is what's refused.
+    builder()
+        .custom_cbor(moqt_keys::MOQT, moqt.clone())
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
     let bad_reval = || {
         builder()
             .custom_cbor(moqt_keys::MOQT, moqt.clone())
@@ -549,6 +558,36 @@ fn validate_claims_checks_moqt_reval_in_a_moq_token() {
     // Without a moqt claim the token isn't for MoQ, and the label isn't read.
     builder()
         .custom_cbor(moqt_keys::MOQT_REVAL, text("soon"))
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
+
+    // Under a label named with moqt_reval_label, it's read there instead.
+    let custom = || {
+        builder()
+            .custom_cbor(moqt_keys::MOQT, moqt.clone())
+            .moqt_reval_label(-70001)
+            .validate_claims()
+    };
+    assert!(matches!(
+        custom().custom_cbor(-70001, text("soon")).sign(SIGNING_KEY),
+        Err(Error::InvalidMoqtClaim(_))
+    ));
+    custom()
+        .custom_cbor(-70001, CborValue::Integer(60))
+        .custom_cbor(moqt_keys::MOQT_REVAL, text("not read"))
+        .sign(SIGNING_KEY)
+        .unwrap();
+
+    // A moqt claim under the default moqt-reval label, with moqt-reval moved
+    // elsewhere, is read as moqt, not as an interval.
+    builder()
+        .moqt_at(
+            moqt_keys::MOQT_REVAL,
+            crate::moqt::MoqtClaim::from_cbor(&moqt).unwrap(),
+        )
+        .moqt_reval_label(-70001)
+        .custom_cbor(-70001, CborValue::Integer(60))
         .validate_claims()
         .sign(SIGNING_KEY)
         .unwrap();

@@ -1019,11 +1019,11 @@ test("a cnf-bound token needs a verified proof of possession", () => {
   const token = bound(new Uint8Array(32).fill(7));
   throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
   verifyToken(token, "HS256", HMAC_KEY, { dpopVerified: true });
-  // A jkt that isn't a 32-byte thumbprint is malformed either way.
-  throwsCat(
-    () => verifyToken(bound(new Uint8Array(31)), "HS256", HMAC_KEY, { dpopVerified: true }),
-    "InvalidClaimValue",
-  );
+  // A jkt that isn't a 32-byte thumbprint is malformed either way:
+  // signToken refuses it, and verifiers reject a token encoded by hand.
+  throwsCat(() => bound(new Uint8Array(31)), "InvalidClaimValue");
+  const short = macClaims(new Map([[ClaimKey.Cnf, new Map([[323, new Uint8Array(31)]])]]));
+  throwsCat(() => verifyToken(short, "HS256", HMAC_KEY, { dpopVerified: true }), "InvalidClaimValue");
 });
 
 test("catdpop settings are exposed for the proof verifier", () => {

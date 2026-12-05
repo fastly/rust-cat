@@ -973,6 +973,7 @@ impl Claims {
     pub(crate) fn validate(&self, options: &ValidateOptions<'_>) -> Result<(), Error> {
         let ValidateOptions {
             moqt_labels,
+            moqt_reval_labels,
             allow_precise_catnip,
             allow_unencrypted_catgeocoord,
             allow_precise_geohash,
@@ -1049,8 +1050,17 @@ impl Claims {
                 _ => {}
             }
         }
+        // moqt-reval is read under the labels the caller named, or the
+        // default. A label named for moqt-reval isn't read as moqt, so the
+        // two can swap labels.
+        let default_reval = [crate::constants::moqt_keys::MOQT_REVAL];
+        let reval_labels = if moqt_reval_labels.is_empty() {
+            &default_reval[..]
+        } else {
+            moqt_reval_labels
+        };
         let mut moqt = false;
-        for &label in moqt_labels {
+        for &label in moqt_labels.iter().filter(|l| !reval_labels.contains(l)) {
             if let Some(value) = self.custom.get(&MapKey::from(label)) {
                 crate::moqt::MoqtClaim::from_cbor(value)?;
                 moqt = true;
@@ -1058,9 +1068,10 @@ impl Claims {
         }
         if moqt {
             self.check_moqt_single_connection()?;
-            let reval = MapKey::from(crate::constants::moqt_keys::MOQT_REVAL);
-            if let Some(value) = self.custom.get(&reval) {
-                crate::moqt::parse_moqt_reval(value)?;
+            for &label in reval_labels {
+                if let Some(value) = self.custom.get(&MapKey::from(label)) {
+                    crate::moqt::parse_moqt_reval(value)?;
+                }
             }
         }
         Ok(())
@@ -1096,6 +1107,8 @@ fn invalid(key: i32, reason: &str) -> Error {
 pub(crate) struct ValidateOptions<'a> {
     /// Labels a `moqt` claim may be under, besides the default
     pub moqt_labels: &'a [i32],
+    /// Labels a `moqt-reval` claim may be under; empty means the default
+    pub moqt_reval_labels: &'a [i32],
     /// Accept full addresses and longer prefixes in `catnip`, as
     /// `TokenBuilder::allow_unencrypted_precise_catnip` does
     pub allow_precise_catnip: bool,

@@ -2434,6 +2434,9 @@ pub struct TokenBuilder {
     /// Labels `moqt_at` and `moqt_label` named for a moqt claim, besides
     /// the default
     moqt_labels: Vec<i32>,
+    /// Labels `moqt_reval` and `moqt_reval_label` named for a moqt-reval
+    /// claim; empty means the default
+    moqt_reval_labels: Vec<i32>,
     /// Set by `allow_unencrypted_precise_catnip`
     allow_precise_catnip: bool,
     /// Set by `allow_unencrypted_catgeocoord`
@@ -2557,6 +2560,20 @@ impl TokenBuilder {
     pub fn moqt_label(mut self, label: i32) -> Self {
         if label != crate::constants::moqt_keys::MOQT && !self.moqt_labels.contains(&label) {
             self.moqt_labels.push(label);
+        }
+        self
+    }
+
+    /// Tell [`TokenBuilder::validate_claims`] that a `moqt-reval` claim is
+    /// under `label`, the label verifiers read it under (see
+    /// [`MoqtClaimLabels`])
+    ///
+    /// Without it, `moqt-reval` is checked under the default label
+    /// ([`moqt_keys::MOQT_REVAL`](crate::constants::moqt_keys::MOQT_REVAL)).
+    /// A label named here isn't read as a `moqt` claim.
+    pub fn moqt_reval_label(mut self, label: i32) -> Self {
+        if !self.moqt_reval_labels.contains(&label) {
+            self.moqt_reval_labels.push(label);
         }
         self
     }
@@ -2721,7 +2738,7 @@ impl TokenBuilder {
             crate::constants::moqt_keys::MOQT_REVAL.into(),
             CborValue::Integer(i64::try_from(seconds).unwrap_or(i64::MAX)),
         );
-        self
+        self.moqt_reval_label(crate::constants::moqt_keys::MOQT_REVAL)
     }
 
     /// Set expiration time relative to now (in seconds)
@@ -2874,6 +2891,7 @@ impl TokenBuilder {
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
             claims.validate(&crate::claims::ValidateOptions {
                 moqt_labels: &moqt_labels,
+                moqt_reval_labels: &self.moqt_reval_labels,
                 allow_precise_catnip: self.allow_precise_catnip,
                 allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
                 allow_precise_geohash: self.allow_precise_geohash,

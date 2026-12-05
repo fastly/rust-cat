@@ -593,7 +593,9 @@ pub fn sign_token(
     let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
     // A moqt claim can also be given in spec.claims, under the moqt label;
     // tell validate_claims, so the MoQ rules apply to it there too.
-    builder = builder.moqt_label(labels.moqt);
+    builder = builder
+        .moqt_label(labels.moqt)
+        .moqt_reval_label(labels.reval);
     let mut claim_label = |field: &'static str, label: i32| {
         // parse_labels keeps moqt and moqtReval apart, but name whichever
         // field the label came from so the message can't blame the wrong one.
