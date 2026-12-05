@@ -356,6 +356,20 @@ test("single-connection tokens need cti and exp", () => {
   verifyToken(labelled, "HS256", KEY, { ...request, moqtLabels });
 });
 
+test("moqt-reval is checked under the label moqtLabels.reval names", () => {
+  const moqt = [{ actions: [MoqtAction.Setup] }];
+  // Under a custom reval label, a malformed interval is refused.
+  throwsCat(
+    () => signToken({ alg: "HS256", moqt, moqtLabels: { reval: -70001 }, claims: new Map([[-70001, "soon"]]) }, KEY),
+    "InvalidMoqtClaim",
+  );
+  // moqt under the default reval label, with reval moved: the scope isn't
+  // read as an interval.
+  const moqtLabels = { moqt: -65538, reval: -70001 };
+  const token = signToken({ alg: "HS256", moqt, moqtLabels, moqtReval: 30 }, KEY);
+  assert.equal(decodeToken(token).moqtReval(-70001), 30);
+});
+
 test("moqtReval can be a fraction of a second", () => {
   const token = decodeToken(signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtReval: 0.5 }, KEY));
   assert.equal(token.moqtReval(), 0.5);

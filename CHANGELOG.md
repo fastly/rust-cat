@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `TokenBuilder::moqt_reval_label`: tells `validate_claims` which label a
+  `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
+  for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes
+  `moqtLabels.reval`.
+
+### Changed
+
+- **Breaking (signing):** `TokenBuilder::validate_claims`, and so the
+  JavaScript `signToken`, which always validates, now also check `catv`
+  (only 1), `catu` (its structure, every regex as verifiers compile it, and
+  every hash's length), `catnetprint` at the default label, the shape of
+  `cnf`, and in a MoQ token the `moqt` and `moqt-reval` claims. A token
+  verifiers would reject for any of these is no longer signed. Code that signs
+  such tokens on purpose, for negative tests, can leave `validate_claims` off
+  in Rust; JavaScript tests need to encode those tokens by hand.
+
 ### Removed
 
 - **Breaking:** `Token::verify(&[u8])`, deprecated since 0.4.1. It took the
