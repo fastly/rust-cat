@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `allowMissingAud` verification option: accept a token without an `aud`
   even when `audience` is given; a present `aud` must still match. With
   `requireAud` it throws a `TypeError`.
+- `Token.checkWellFormed(options)`: throws only for a malformed token, so a
+  later `verifyClaims` error with the same options means the request doesn't
+  fit the token.
 
 ## [0.7.0] - 2026-12-04
 

@@ -463,6 +463,25 @@ it to apply: the proof's time `window`, which it must use when present, and
 the `jti` mode (a missing or unrecognised `jti` means the proof's `jti` is
 ignored).
 
+#### Malformed tokens and requests they exclude
+
+Each claim's error, such as `InvalidNetworkClaim` or `InvalidUriClaim`, covers
+both a malformed claim and a request the claim doesn't allow. To tell an
+issuer's malformed token from a client the token excludes, call
+`check_well_formed` with the same options first:
+
+```rust
+token.check_well_formed(&options)?; // an error: the token itself is malformed
+token.verify_claims(&options)?;     // an error now: the request doesn't fit
+```
+
+`check_well_formed` runs the token-only part of `verify_claims`: it checks
+each claim `verify_claims` would read with those options (restrictive claims
+unless `not_relevant`, the claims recipients MAY support when their context is
+given, and `moqt` with `verify_moqt`), including that every `catu` and `cath`
+regex compiles and every hash has its algorithm's length. It doesn't check
+`exp`, `nbf`, `iss` or `aud`.
+
 #### Non-conformant opt-outs
 
 By default, signing and verification follow CTA-5007-B. Each of these relaxes

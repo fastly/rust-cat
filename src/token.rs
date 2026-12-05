@@ -508,6 +508,138 @@ impl Token {
         Ok(())
     }
 
+    /// Check that the claims [`Token::verify_claims`] reads with `options`
+    /// are well-formed, without the request, the time or the recipient's
+    /// identity
+    ///
+    /// Each claim-specific error type, such as `Error::InvalidNetworkClaim`
+    /// or `Error::InvalidUriClaim`, covers both a malformed claim and a
+    /// request the claim doesn't allow. Call this first to tell them apart:
+    /// an error here means the token itself is malformed, whatever request
+    /// it comes with, so `verify_claims` rejects it too. Once this passes,
+    /// an error from `verify_claims` with the same `options` comes from the
+    /// request, the time, the recipient's identity or missing context, not
+    /// from a claim's shape.
+    ///
+    /// It checks the claims `verify_claims` would read with these options:
+    /// - `catv` (unless `skip_catv_check`), `cnf`'s shape and `catdpop`;
+    /// - each restrictive claim (`catu`, `catm`, `cath`, `catnip`, and
+    ///   `catnetprint` under `catnetprint_label`) unless it's in
+    ///   `not_relevant` or doesn't apply (`catm` under MoQ): its structure,
+    ///   the values CTA-5007-B allows, and for `catu` and `cath` that every
+    ///   regex compiles within this crate's limits and every hash has its
+    ///   algorithm's length;
+    /// - `catalpn`, `catgeoiso3166` and `geohash` when their context is
+    ///   given, since `verify_claims` ignores them otherwise;
+    /// - `catreplay` with `verify_catreplay`;
+    /// - with `verify_moqt`, the `moqt` and `moqt-reval` claims and the MoQ
+    ///   single-connection rule (`catreplay` 1 needs `cti` and `exp`).
+    ///
+    /// It doesn't check `exp`, `nbf`, `iss` or `aud`, which depend on the
+    /// time and the recipient, nor claims `verify_claims` doesn't act on.
+    /// Contradictory options fail with `Error::InvalidOptions`, as they do in
+    /// `verify_claims`.
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     cat_keys, catnip, Algorithm, CborValue, Error, TokenBuilder, VerificationOptions,
+    /// };
+    ///
+    /// let networks = catnip::create(vec!["64496"]).unwrap();
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATNIP, CborValue::Array(networks))
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    /// let options = VerificationOptions::new().client_asn(64511);
+    ///
+    /// // The claim is well-formed, so the failure is the client's network.
+    /// token.check_well_formed(&options).unwrap();
+    /// assert!(matches!(
+    ///     token.verify_claims(&options),
+    ///     Err(Error::InvalidNetworkClaim(_))
+    /// ));
+    /// ```
+    pub fn check_well_formed(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::cat_claims::{catalpn, catgeoiso3166, catm, catnetprint, catnip, geohash};
+        use crate::constants::cat_keys;
+        options.validate()?;
+        let claim = |label: i32| self.claims.custom.get(&MapKey::from(label));
+
+        if !options.skip_catv_check {
+            check_catv(claim(cat_keys::CATV))?;
+        }
+        if let Some(cnf) = claim(crate::constants::cwt_keys::CNF) {
+            check_cnf_shape(cnf)?;
+        }
+        self.dpop_settings()?;
+
+        for restrictive in options.restrictive_claims() {
+            let read = restrictive.checked
+                || !(restrictive.exempt || options.not_relevant.contains(&restrictive.key));
+            let Some(value) = claim(restrictive.label).filter(|_| read) else {
+                continue;
+            };
+            match restrictive.key {
+                cat_keys::CATU => {
+                    self.catu_regexes()?;
+                }
+                cat_keys::CATM => {
+                    catm::validate(value)?;
+                }
+                cat_keys::CATH => {
+                    crate::cat_claims::cath::parse(value)?;
+                }
+                cat_keys::CATNIP if options.allow_unencrypted_precise_catnip => {
+                    catnip::parse_allowing_precise(value)?;
+                }
+                cat_keys::CATNIP => {
+                    catnip::parse_strict(value)?;
+                }
+                _ => catnetprint::check(value)?,
+            }
+        }
+
+        if let (Some(_), Some(value)) = (&options.alpn, claim(cat_keys::CATALPN)) {
+            catalpn::check(value)?;
+        }
+        if let (Some(_), Some(value)) = (&options.client_country, claim(cat_keys::CATGEOISO3166)) {
+            catgeoiso3166::check(value)?;
+        }
+        if let (Some(_), Some(value)) = (&options.client_geohash, claim(cat_keys::GEOHASH)) {
+            geohash::check(value, options.allow_unencrypted_precise_geohash)?;
+        }
+        if options.verify_catreplay {
+            if let Some(value) = claim(cat_keys::CATREPLAY) {
+                crate::cat_claims::catreplay::validate(value)?;
+            }
+        }
+        if options.verify_moqt {
+            self.claims.check_moqt_single_connection()?;
+            let labels = options.moqt_claim_labels;
+            self.moqt_reval_at(labels.reval)?;
+            self.moqt_claim_at(labels.moqt)?;
+        }
+        Ok(())
+    }
+
+    /// The `catu` claim, parsed, with its regexes compiled (one entry per
+    /// component, lined up with its matches), or `None` without the claim.
+    /// Every regex is checked, and every hash's length, before any match is
+    /// tried, so a malformed claim is reported whatever the request holds.
+    fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
+        let Some(claim) = self.catu_claim()? else {
+            return Ok(None);
+        };
+        let compiled = claim
+            .components()
+            .map(|(component, matches)| {
+                prepare_matches(matches, &Matched::uri_component(component.as_str(), ""))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Some((claim, compiled)))
+    }
+
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
     /// provided request and revalidation capability
     fn verify_moqt_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
@@ -605,12 +737,12 @@ impl Token {
         // No CATU claim, so nothing to verify. Parsing rejects a claim of the
         // wrong shape, including an unknown component or match type, which
         // skipping would let through URIs the issuer meant to restrict.
-        let Some(claim) = self.catu_claim()? else {
+        let Some((claim, compiled)) = self.catu_regexes()? else {
             return Ok(());
         };
 
         // Verify each component in the CATU claim
-        for (component, matches) in claim.components() {
+        for ((component, matches), regexes) in claim.components().zip(&compiled) {
             let value = match component {
                 UriComponent::Scheme => parsed_uri.scheme().to_string(),
                 UriComponent::Host => host.clone(),
@@ -623,7 +755,12 @@ impl Token {
                 UriComponent::Extension => parts.extension.to_string(),
             };
             let name = component.as_str();
-            verify_matches(&value, matches, None, &Matched::uri_component(name, &value))?;
+            verify_matches(
+                &value,
+                matches,
+                Some(regexes),
+                &Matched::uri_component(name, &value),
+            )?;
         }
 
         Ok(())
@@ -837,6 +974,9 @@ impl Token {
             Some(claim) => claim,
             None => return Ok(()), // No CATNETPRINT claim, so nothing to verify
         };
+        // Check the whole shape first, so a malformed claim is reported as
+        // malformed whatever fingerprint the request has.
+        crate::cat_claims::catnetprint::check(catnetprint_claim)?;
 
         // CATNETPRINT claim should be a map of 2 values
         let catnetprint_map = match catnetprint_claim {
@@ -3432,8 +3572,9 @@ fn verify_matches(
     Ok(())
 }
 
-/// Check every regex in `matches` and compile it, before any is matched, so
-/// a malformed one is reported whatever the request holds. The result lines
+/// Check every regex in `matches` and compile it, and every hash's length,
+/// before any is matched, so a malformed one is reported whatever the request
+/// holds. The result lines
 /// up with `matches`: `Some` for each regex.
 pub(crate) fn prepare_matches(
     matches: &[UriMatch],
@@ -3443,10 +3584,23 @@ pub(crate) fn prepare_matches(
         .iter()
         .map(|m| match m {
             UriMatch::Regex { pattern, groups } => prepare_regex(pattern, groups, target).map(Some),
+            // A hash of another length never matches; it's malformed, not a
+            // request the claim excludes.
+            UriMatch::Sha256(hash) | UriMatch::Sha512_256(hash) if hash.len() != 32 => {
+                Err((target.invalid)(format!(
+                    "a {} match for {} must be 32 bytes, got {}",
+                    m.type_name(),
+                    target.name,
+                    hash.len()
+                )))
+            }
             _ => Ok(None),
         })
         .collect()
 }
+
+/// A parsed `catu` claim and its compiled regexes, by component
+type CatuRegexes = (CatuClaim, Vec<Vec<Option<regex_lite::Regex>>>);
 
 /// Check and compile a regular-expression match (CTA-5007-B 4.6.10), for
 /// `catu` or `cath`.
