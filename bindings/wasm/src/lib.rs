@@ -476,6 +476,12 @@ export interface VerifyOptions {
    */
   allowUnencryptedPreciseGeohash?: boolean;
   /**
+   * Accept a catgeocoord claim that isn't encrypted, when catgeocoord is in
+   * `supportedClaims`. **Not CTA-5007-B conformant**: 4.6.15 has recipients
+   * treat such a request as invalid, and these tokens aren't encrypted.
+   */
+  allowUnencryptedCatgeocoord?: boolean;
+  /**
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
    * rejected for want of context. Listing one that does apply is **not
@@ -491,9 +497,11 @@ export interface VerifyOptions {
    * catgeoalt, and catalpn, catgeoiso3166, geohash and catreplay, which are
    * otherwise read only with their context. A malformed copy of a listed
    * claim then throws `MalformedClaim`; unlisted ones are ignored, as
-   * CTA-5007-B 4.5 has recipients ignore claims they don't support. Issuer-only
-   * rules don't apply (catgeocoord needn't be encrypted, catifdata may be
-   * outside a catif claim). Any other claim throws a `TypeError`.
+   * CTA-5007-B 4.5 has recipients ignore claims they don't support. catifdata
+   * may be outside a catif claim (a rule for issuers only). A listed
+   * catgeocoord throws `MalformedClaim` unless `allowUnencryptedCatgeocoord`
+   * is set, as 4.6.15 has recipients reject one that isn't encrypted. Any
+   * other claim throws a `TypeError`.
    */
   supportedClaims?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
@@ -1278,6 +1286,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "clientRegion",
             "clientGeohash",
             "allowUnencryptedPreciseGeohash",
+            "allowUnencryptedCatgeocoord",
             "notRelevant",
             "supportedClaims",
             "dpopVerified",
@@ -1430,6 +1439,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(v) = fields.boolean("allowUnencryptedPreciseGeohash")? {
         options = options.allow_unencrypted_precise_geohash(v);
+    }
+    if let Some(v) = fields.boolean("allowUnencryptedCatgeocoord")? {
+        options = options.allow_unencrypted_catgeocoord(v);
     }
     let not_relevant = fields.get("notRelevant")?;
     if !not_relevant.is_undefined() {

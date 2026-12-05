@@ -41,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `supportedClaims` verification option: claims you support beyond
   those `verifyClaims` acts on; a malformed copy of one then throws
   `MalformedClaim`, and unlisted ones are ignored. Any other claim throws a
-  `TypeError`.
+  `TypeError`. A listed catgeocoord throws `MalformedClaim` unless the new,
+  non-conformant `allowUnencryptedCatgeocoord` is set (CTA-5007-B 4.6.15).
 
 ### Changed
 

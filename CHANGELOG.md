@@ -37,10 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catgeoiso3166`, `geohash` and `catreplay` without their context), and a
   malformed copy then fails `verify_claims` and `check_well_formed` with
   `Error::MalformedClaim`. Unlisted claims are still ignored, as CTA-5007-B
-  4.5 has recipients ignore claims they don't support. Issuer-only rules
-  don't apply: `catgeocoord` needn't be encrypted, and `catifdata` may be
-  outside a `catif` claim. Listing any other claim fails with
-  `Error::InvalidOptions`. The JavaScript binding has `supportedClaims`.
+  4.5 has recipients ignore claims they don't support. `catifdata` may be
+  outside a `catif` claim, a rule for issuers only. A listed `catgeocoord`
+  is rejected, since 4.6.15 has recipients treat one that isn't encrypted as
+  invalid and this crate's tokens aren't encrypted, unless the new,
+  non-conformant `VerificationOptions::allow_unencrypted_catgeocoord` is set.
+  Listing any other claim fails with `Error::InvalidOptions`. The JavaScript
+  binding has `supportedClaims` and `allowUnencryptedCatgeocoord`.
 
 ### Changed
 

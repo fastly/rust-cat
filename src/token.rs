@@ -623,12 +623,13 @@ impl Token {
     /// Every regex is checked, and every hash's length, before any match is
     /// tried, so a malformed claim is reported whatever the request holds.
     /// Check the claims listed in `options.supported_claims`, without the
-    /// issuer-only rules (see [`VerificationOptions::supported_claims`])
+    /// issuer-only `catifdata` rule (see
+    /// [`VerificationOptions::supported_claims`])
     fn check_supported_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
         let recipient = crate::claims::ValidateOptions {
             allow_precise_catnip: options.allow_unencrypted_precise_catnip,
-            allow_unencrypted_catgeocoord: true,
+            allow_unencrypted_catgeocoord: options.allow_unencrypted_catgeocoord,
             allow_precise_geohash: options.allow_unencrypted_precise_geohash,
             catif_response: true,
             ..Default::default()
@@ -1701,6 +1702,10 @@ pub struct VerificationOptions {
     /// conformant**: see
     /// [`VerificationOptions::allow_unencrypted_precise_geohash`].
     pub allow_unencrypted_precise_geohash: bool,
+    /// Accept an unencrypted `catgeocoord` claim when it's listed in
+    /// `supported_claims`. **Not CTA-5007-B conformant**: see
+    /// [`VerificationOptions::allow_unencrypted_catgeocoord`].
+    pub allow_unencrypted_catgeocoord: bool,
     /// Verify CAT-specific HTTP methods claim (CATM) against provided method
     pub verify_catm: bool,
     /// HTTP method to verify against CATM claim
@@ -1941,6 +1946,7 @@ impl VerificationOptions {
             client_region: None,
             client_geohash: None,
             allow_unencrypted_precise_geohash: false,
+            allow_unencrypted_catgeocoord: false,
             verify_catm: false,
             http_method: None,
             verify_catreplay: false,
@@ -2173,11 +2179,14 @@ impl VerificationOptions {
     /// `catr`, `catif`, `catifdata`, `catpor`, `cattpk`, `catgeocoord`,
     /// `catgeoalt`, and `catalpn`, `catgeoiso3166`, `geohash` and
     /// `catreplay`, which are otherwise read only with their context. Each is
-    /// checked as its builder checks it, without the issuer-only rules:
-    /// `catgeocoord` needn't be encrypted, and `catifdata` may be outside a
-    /// `catif` claim (it's in the token the recipient issues in response to
-    /// one). `geohash` is checked as verifiers check it, with
-    /// [`VerificationOptions::allow_unencrypted_precise_geohash`].
+    /// checked as its builder checks it, except that `catifdata` may be
+    /// outside a `catif` claim, a rule for issuers only (it's in the token
+    /// the recipient issues in response to one). `geohash` is checked as
+    /// verifiers check it, with
+    /// [`VerificationOptions::allow_unencrypted_precise_geohash`]. A listed
+    /// `catgeocoord` is rejected, as 4.6.15 requires of a recipient, because
+    /// this crate's tokens aren't encrypted, unless
+    /// [`VerificationOptions::allow_unencrypted_catgeocoord`] is set.
     ///
     /// Any other claim is rejected with `Error::InvalidOptions`: the others
     /// are checked whenever `verify_claims` reads them, or aren't CAT claims.
@@ -2398,6 +2407,22 @@ impl VerificationOptions {
     /// [`TokenBuilder::allow_unencrypted_precise_geohash`].
     pub fn allow_unencrypted_precise_geohash(mut self, allow: bool) -> Self {
         self.allow_unencrypted_precise_geohash = allow;
+        self
+    }
+
+    /// Accept a `catgeocoord` claim that isn't encrypted, when `catgeocoord`
+    /// is listed in [`VerificationOptions::supported_claims`]
+    ///
+    /// **Not CTA-5007-B conformant.** 4.6.15: "Recipients MUST consider a
+    /// request that contains a "catgeocoord" claim that is not conveyed within
+    /// an encrypted claim to be invalid", and this crate's tokens aren't
+    /// encrypted, so a recipient that supports `catgeocoord` rejects every
+    /// token carrying one (`Error::MalformedClaim`) unless this is set. It
+    /// has no effect unless `catgeocoord` is listed: a recipient that doesn't
+    /// support the claim ignores it (4.5). The verifying side of
+    /// [`TokenBuilder::allow_unencrypted_catgeocoord`].
+    pub fn allow_unencrypted_catgeocoord(mut self, allow: bool) -> Self {
+        self.allow_unencrypted_catgeocoord = allow;
         self
     }
 

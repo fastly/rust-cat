@@ -509,7 +509,7 @@ recipients have agreed the exception:
 | `skip_audience_check(true)` | the recipient deliberately doesn't enforce `aud` ([Audience](#audience)) |
 | `skip_catv_check(true)` | issuers emit a `catv` other than 1 for tokens that otherwise follow version 1 ([Version](#version-catv)) |
 | `allow_unencrypted_precise_catnip(true)`, `catnip::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_catnip(true)` | tokens are bound to an exact client address ([CATNIP](#catnip-common-access-token-network-ip)) |
-| `TokenBuilder::allow_unencrypted_catgeocoord(true)` | an issuer signs a `catgeocoord` claim, which CTA-5007-B §4.6.15 requires to be encrypted |
+| `TokenBuilder::allow_unencrypted_catgeocoord(true)`, `VerificationOptions::allow_unencrypted_catgeocoord(true)` | an issuer signs a `catgeocoord` claim, or a recipient that lists it in `supported_claims` accepts one, which CTA-5007-B §4.6.15 requires to be encrypted |
 | `allow_unencrypted_precise_geohash(true)`, `geohash::create_allowing_precise`, `TokenBuilder::allow_unencrypted_precise_geohash(true)` | tokens carry geohashes longer than 4 characters, which §4.6.16 requires to be encrypted |
 | `verify_hmac_allowing_legacy_sign1(key)` | an HMAC issuer MACs over the COSE_Sign1 structure ([Multiple Token Formats Support](#multiple-token-formats-support)) |
 

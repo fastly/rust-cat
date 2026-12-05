@@ -104,7 +104,8 @@ Options:
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
 | `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
 | `notRelevant` | restrictive claims that can't apply to this recipient (`ClaimKey.Catu`, `Catm`, `Catnip`, `Catnetprint`) |
-| `supportedClaims` | claims you support beyond those `verifyClaims` acts on (`ClaimKey.Catr`, `Catif`, `Catifdata`, `Catpor`, `Cattpk`, `Catgeocoord`, `Catgeoalt`, and `Catalpn`, `Catgeoiso3166`, `Geohash`, `Catreplay`), so a malformed copy throws `MalformedClaim`; unlisted ones are ignored, as CTA-5007-B §4.5 has recipients ignore claims they don't support |
+| `supportedClaims` | claims you support beyond those `verifyClaims` acts on (`ClaimKey.Catr`, `Catif`, `Catifdata`, `Catpor`, `Cattpk`, `Catgeocoord`, `Catgeoalt`, and `Catalpn`, `Catgeoiso3166`, `Geohash`, `Catreplay`), so a malformed copy throws `MalformedClaim`; unlisted ones are ignored, as CTA-5007-B §4.5 has recipients ignore claims they don't support. A listed `Catgeocoord` throws unless `allowUnencryptedCatgeocoord` is set |
+| `allowUnencryptedCatgeocoord` | accept an unencrypted `catgeocoord` when it's in `supportedClaims` — **not CTA-5007-B conformant** (§4.6.15) |
 | `dpopVerified` | set once you've verified the proof of possession a `cnf`-bound token requires (for `jkt`, its DPoP proof) |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
 | `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |

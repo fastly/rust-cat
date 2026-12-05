@@ -1725,4 +1725,11 @@ test("supportedClaims checks the format of claims verifyClaims doesn't act on", 
     () => badCatr.verifyClaims({ supportedClaims: [ClaimKey.Catu] }),
     (e) => e instanceof TypeError && /supportedClaims/.test(e.message),
   );
+  // A supported catgeocoord must be encrypted (4.6.15), so it's rejected
+  // unless the non-conformant opt-out is set.
+  const coord = decodeToken(macClaims(new Map([[ClaimKey.Catgeocoord, [[40, -74, 1000]]]])));
+  coord.verifyClaims();
+  const geo = { supportedClaims: [ClaimKey.Catgeocoord] };
+  throwsCat(() => coord.verifyClaims(geo), "MalformedClaim", "catgeocoord");
+  coord.verifyClaims({ ...geo, allowUnencryptedCatgeocoord: true });
 });

@@ -74,13 +74,29 @@ fn an_unsupported_claim_is_ignored_and_a_supported_one_checked() {
 }
 
 #[test]
-fn issuer_only_rules_dont_apply_to_a_recipient() {
-    // catgeocoord must be encrypted by issuers (4.6.15), but a recipient that
-    // supports it checks only its format.
+fn catgeocoord_must_be_encrypted_and_catifdata_may_stand_alone() {
+    // 4.6.15: "Recipients MUST consider a request that contains a
+    // "catgeocoord" claim that is not conveyed within an encrypted claim to
+    // be invalid". This crate's tokens aren't encrypted.
     let coord = catgeocoord::create([catgeocoord::Location::new(40.0, -74.0, 1000)]).unwrap();
+    let located = token(&[(cat_keys::CATGEOCOORD, coord)]);
+    accepted(&located, &VerificationOptions::new());
+    malformed(&located, &supporting(cat_keys::CATGEOCOORD), "catgeocoord");
     accepted(
-        &token(&[(cat_keys::CATGEOCOORD, coord)]),
-        &supporting(cat_keys::CATGEOCOORD),
+        &located,
+        &supporting(cat_keys::CATGEOCOORD).allow_unencrypted_catgeocoord(true),
+    );
+    // Without catgeocoord listed, the opt-out changes nothing.
+    accepted(
+        &located,
+        &VerificationOptions::new().allow_unencrypted_catgeocoord(true),
+    );
+    // A malformed one is malformed with the opt-out too.
+    let bad = token(&[(cat_keys::CATGEOCOORD, CborValue::Text("here".into()))]);
+    malformed(
+        &bad,
+        &supporting(cat_keys::CATGEOCOORD).allow_unencrypted_catgeocoord(true),
+        "catgeocoord",
     );
     // catifdata outside a catif claim is in the token a recipient issues in
     // response to one.
