@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A typed `cath` (request header) claim: `TokenSpec.cath`, keyed by header
+  name, with the matches `catu` takes
+  (`{ "User-Agent": { contains: "Mozilla" } }`), and `Token.cathClaim()`,
+  which reads it back in the same shape. An empty array requires only that
+  the header be present and non-empty, and a decoded claim signs back to the
+  same bytes. `signToken` refuses what `cath::create` refuses
+  (`InvalidHeaderClaim`), and `cathClaim()` throws `InvalidHeaderClaim` for
+  a claim verifiers reject. Neither quotes a match's value or pattern in an
+  error, as a header can carry a credential. New types: `CathSpec` and
+  `CathClaim`.
+- A typed `catif` claim (CTA-5007-B 4.9.1): `TokenSpec.catif`, a `Map` (or
+  plain object) from claim keys, or arrays of them, to
+  `{ status, headers?, kid? }` actions, whose header values are text or parts
+  (text, an integer to replace, or `{ token: claims }`), and
+  `Token.catifClaim()`, which reads it back as a `Map`. `headers` and `kid`
+  are read and written exactly as the claim lists them, and integral floats
+  in a token part's claims read back as `{ float: n }`, so a decoded claim
+  signs back to the same bytes. `signToken` refuses what the core crate's
+  catif builder refuses, and `catifClaim()` throws for the same claims (both
+  `InvalidClaimValue`). New types: `CatifSpec`, `CatifActionSpec`,
+  `CatifHeaderValueSpec`, `CatifPartSpec`, `CatifClaim`, `CatifAction`,
+  `CatifHeaderValue` and `CatifPart`.
+- The `CatifReplace` enum: the integers a `catif` header part can hold for
+  the recipient to replace (`Uri`, `UriWithoutToken`, `RejectedLabels`).
+- For both, unknown fields, values of the wrong type, and the typed field
+  together with the same claim in `claims` throw a `TypeError`, as for
+  `catu`.
+
 ### Changed
 
 - **Breaking:** `signToken` now refuses a `catv` other than 1, a malformed

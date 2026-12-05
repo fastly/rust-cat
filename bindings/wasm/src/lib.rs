@@ -8,6 +8,8 @@
 //! (see [`cbor`]). Every options object rejects unknown keys, so a misspelled
 //! check (`expectedIssur`) fails loudly instead of being skipped.
 
+mod cath;
+mod catif;
 mod catu;
 mod cbor;
 mod constants;
@@ -126,6 +128,22 @@ export interface TokenSpec {
    * Can't be combined with `claims[ClaimKey.Catu]`.
    */
   catu?: CatuSpec;
+  /**
+   * The `cath` claim (CTA-5007-B 4.6.13), keyed by header name: the request
+   * headers the token may be used with. Every match on every header must
+   * hold. Checked as `cath` claims in `claims` are (`InvalidHeaderClaim`):
+   * at least one header, names that are RFC 9110 tokens and don't repeat
+   * ignoring case, and regexes and hashes verifiers accept. Can't be
+   * combined with `claims[ClaimKey.Cath]`.
+   */
+  cath?: CathSpec;
+  /**
+   * The `catif` claim (CTA-5007-B 4.9.1): how a recipient responds when it
+   * rejects a request because of the token. Checked as `catif` claims in
+   * `claims` are (`InvalidClaimValue`). Can't be combined with
+   * `claims[ClaimKey.Catif]`.
+   */
+  catif?: CatifSpec;
   /** A Media over QUIC (draft-ietf-moq-c4m-02) `moqt` claim: the permitted scopes. */
   moqt?: MoqtScopeSpec[];
   /**
@@ -219,6 +237,71 @@ export type CatuSpec = { [C in UriComponentName]?: UriMatchSpec | UriMatchSpec[]
 
 /** A decoded `catu` claim. Each component's matches are in an array. */
 export type CatuClaim = { [C in UriComponentName]?: UriMatch[] };
+
+/**
+ * A `cath` claim to sign: for each request header, by name, one match or
+ * several of different kinds (all must hold), compared with the header's
+ * combined value. An empty array requires only that the header be present
+ * and non-empty.
+ */
+export type CathSpec = { [header: string]: UriMatchSpec | UriMatchSpec[] };
+
+/** A decoded `cath` claim. Each header's matches are in an array, under the name as the claim gives it. */
+export type CathClaim = { [header: string]: UriMatch[] };
+
+/**
+ * A `catif` claim to sign: an action for each claim key, or array of claim
+ * keys, whose failure it responds to. A `Map`, or a plain object keyed as
+ * `CborMap` is (`{ [ClaimKey.Exp]: ... }`); an array key needs a `Map`.
+ */
+export type CatifSpec =
+  | Map<MapKey, CatifActionSpec>
+  | { [label: string | number]: CatifActionSpec };
+
+/**
+ * How to respond: an HTTP status code (100-599), response headers, and the
+ * ID of the key the recipient signs `{ token }` parts with. `headers: {}` is
+ * written as an empty header map; leave `headers` out to write none.
+ */
+export interface CatifActionSpec {
+  status: number;
+  headers?: { [name: string]: CatifHeaderValueSpec };
+  kid?: string;
+}
+
+/** A header value: text, or parts the recipient processes and concatenates. */
+export type CatifHeaderValueSpec = string | CatifPartSpec[];
+
+/**
+ * A header value part: text, used as it is; an integer the recipient
+ * replaces (`CatifReplace`, or a negative integer for private use); or a
+ * claim set the recipient signs into a token. A `null` `iss` or `iat` in it
+ * is filled in by the recipient.
+ */
+export type CatifPartSpec = string | number | bigint | { token: CborMap };
+
+/**
+ * A decoded `catif` claim, keyed as `Token.claims()` is: array keys are
+ * frozen arrays, so look them up by iterating.
+ */
+export type CatifClaim = Map<MapKey, CatifAction>;
+
+/** A decoded action. `headers` and `kid` are present when the claim lists them. */
+export interface CatifAction {
+  status: number;
+  headers?: { [name: string]: CatifHeaderValue };
+  kid?: string;
+}
+
+/** A decoded header value. */
+export type CatifHeaderValue = string | CatifPart[];
+
+/**
+ * A decoded part. Integers beyond ±(2^53 - 1) are bigints. In a token's
+ * claims, integral floats (such as `2.0`) are `{ float: n }`, unlike
+ * `Token.claims()`, so the claim set signs back as it was.
+ */
+export type CatifPart = string | number | bigint | { token: Map<MapKey, CborValue> };
 
 /** A namespace field or track name. Strings are encoded as UTF-8. */
 export type MoqtName = string | Uint8Array;
@@ -511,6 +594,8 @@ pub fn sign_token(
             "cti",
             "claims",
             "catu",
+            "cath",
+            "catif",
             "moqt",
             "moqtReval",
             "moqtLabels",
@@ -571,31 +656,8 @@ pub fn sign_token(
         }
     }
 
-    let catu = spec.get("catu")?;
-    if !catu.is_undefined() {
-        let label = cat::cat_keys::CATU;
-        if custom_labels.iter().any(|(l, _)| *l == MapKey::from(label)) {
-            return Err(type_error(&format!(
-                "spec.catu: label {label} is also set in spec.claims"
-            )));
-        }
-        let claim = catu::parse_claim(&catu, "spec.catu")?;
-        custom_labels.push((label.into(), "catu"));
-        builder = builder.catu(claim);
-    }
-
-    let moqt = spec.get("moqt")?;
-    let moqt_reval = moqt::reval_seconds(&spec.get("moqtReval")?, "spec.moqtReval")?;
-    let labels_value = spec.get("moqtLabels")?;
-    if !labels_value.is_undefined() && moqt.is_undefined() && moqt_reval.is_none() {
-        return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
-    }
-    let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
-    // A moqt claim can also be given in spec.claims, under the moqt label;
-    // tell validate_claims, so the MoQ rules apply to it there too.
-    builder = builder
-        .moqt_label(labels.moqt)
-        .moqt_reval_label(labels.reval);
+    // Claims given by a typed field and also in claims, or under the label of
+    // another typed field, are refused, naming both fields.
     let mut claim_label = |field: &'static str, label: i32| {
         // parse_labels keeps moqt and moqtReval apart, but name whichever
         // field the label came from so the message can't blame the wrong one.
@@ -610,6 +672,37 @@ pub fn sign_token(
         custom_labels.push((label.into(), field));
         Ok(label)
     };
+
+    // Each label is checked before its field is parsed, so a collision is
+    // reported whatever the field holds.
+    let catu = spec.get("catu")?;
+    if !catu.is_undefined() {
+        claim_label("catu", cat::cat_keys::CATU)?;
+        builder = builder.catu(catu::parse_claim(&catu, "spec.catu")?);
+    }
+    let cath = spec.get("cath")?;
+    if !cath.is_undefined() {
+        let label = claim_label("cath", cat::cat_keys::CATH)?;
+        builder = builder.custom_cbor(label, cath::parse_claim(&cath, "spec.cath")?);
+    }
+    let catif = spec.get("catif")?;
+    if !catif.is_undefined() {
+        let label = claim_label("catif", cat::cat_keys::CATIF)?;
+        builder = builder.custom_cbor(label, catif::parse_claim(&catif, "spec.catif")?);
+    }
+
+    let moqt = spec.get("moqt")?;
+    let moqt_reval = moqt::reval_seconds(&spec.get("moqtReval")?, "spec.moqtReval")?;
+    let labels_value = spec.get("moqtLabels")?;
+    if !labels_value.is_undefined() && moqt.is_undefined() && moqt_reval.is_none() {
+        return Err(type_error("spec.moqtLabels: set moqt or moqtReval too"));
+    }
+    let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
+    // A moqt claim can also be given in spec.claims, under the moqt label;
+    // tell validate_claims, so the MoQ rules apply to it there too.
+    builder = builder
+        .moqt_label(labels.moqt)
+        .moqt_reval_label(labels.reval);
     if !moqt.is_undefined() {
         let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
         // moqt_at, not custom_cbor, so validate_claims knows the token is for
@@ -975,6 +1068,30 @@ impl Token {
     pub fn catu_claim(&self) -> Result<JsValue> {
         match self.inner.catu_claim().map_err(cat_error)? {
             Some(claim) => catu::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// The `cath` (request header) claim, keyed by header name, or
+    /// `undefined` without one. Throws a `CatError` (`InvalidHeaderClaim`) if
+    /// it's malformed, as `checkWellFormed` would.
+    #[wasm_bindgen(js_name = cathClaim, unchecked_return_type = "CathClaim | undefined")]
+    pub fn cath_claim(&self) -> Result<JsValue> {
+        match self.inner.cath_claim().map_err(cat_error)? {
+            Some(claim) => cath::claim_to_js(&claim),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// The `catif` claim's actions, or `undefined` without one. Throws a
+    /// `CatError` (`InvalidClaimValue`) for a claim `signToken` would refuse.
+    #[wasm_bindgen(js_name = catifClaim, unchecked_return_type = "CatifClaim | undefined")]
+    pub fn catif_claim(&self) -> Result<JsValue> {
+        match self.inner.get_custom_claim(cat::cat_keys::CATIF) {
+            Some(claim) => {
+                cat::catif::validate(claim).map_err(cat_error)?;
+                catif::claim_to_js(claim)
+            }
             None => Ok(JsValue::UNDEFINED),
         }
     }

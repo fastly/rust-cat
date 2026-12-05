@@ -40,41 +40,50 @@ pub fn parse_claim(value: &JsValue, path: &str) -> Result<CatuClaim> {
         if spec.is_undefined() {
             continue;
         }
-        let component_path = fields.path(name);
-        let specs = if Array::is_array(&spec) {
-            let array: Array = spec.unchecked_into();
-            if array.length() == 0 {
-                // An empty match map, kept so catuClaim() output signs back
-                // to the same bytes
-                claim = claim.with_unrestricted(component);
-                continue;
-            }
-            array
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (m, format!("{component_path}[{i}]")))
-                .collect()
-        } else {
-            vec![(spec, component_path.clone())]
-        };
-        for (spec, path) in specs {
-            let m = parse_match(&spec, &path)?;
-            // CatuClaim::with refuses it too, but with a CatError; this
-            // is a TypeError naming the spec's path.
-            if claim
-                .matches(component)
-                .iter()
-                .any(|existing| existing.match_type() == m.match_type())
-            {
-                return Err(type_error(&format!(
-                    "{component_path}: more than one {} match; a component holds at most one of each kind",
-                    m.type_name()
-                )));
-            }
+        let matches = parse_matches(&spec, &fields.path(name), "component")?;
+        if matches.is_empty() {
+            // An empty match map, kept so catuClaim() output signs back to
+            // the same bytes
+            claim = claim.with_unrestricted(component);
+        }
+        for m in matches {
             claim = claim.with(component, m).map_err(cat_error)?;
         }
     }
     CatuClaim::from_cbor(&claim.to_cbor()).map_err(cat_error)
+}
+
+/// Reads one match, or an array of matches of different kinds, for a URI
+/// component or (in `cath`) a header; an empty array gives none. `holder`
+/// names what holds them, for the message about a repeated kind.
+pub(crate) fn parse_matches(spec: &JsValue, path: &str, holder: &str) -> Result<Vec<UriMatch>> {
+    let specs: Vec<(JsValue, String)> = if Array::is_array(spec) {
+        let array: &Array = spec.unchecked_ref();
+        array
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m, format!("{path}[{i}]")))
+            .collect()
+    } else {
+        vec![(spec.clone(), path.to_string())]
+    };
+    let mut matches: Vec<UriMatch> = Vec::with_capacity(specs.len());
+    for (spec, match_path) in specs {
+        let m = parse_match(&spec, &match_path)?;
+        // CatuClaim::with and cath::create refuse it too, but with a
+        // CatError; this is a TypeError naming the spec's path.
+        if matches
+            .iter()
+            .any(|existing| existing.match_type() == m.match_type())
+        {
+            return Err(type_error(&format!(
+                "{path}: more than one {} match; a {holder} holds at most one of each kind",
+                m.type_name()
+            )));
+        }
+        matches.push(m);
+    }
+    Ok(matches)
 }
 
 fn parse_match(value: &JsValue, path: &str) -> Result<UriMatch> {
@@ -161,13 +170,18 @@ fn parse_groups(value: &JsValue, path: &str) -> Result<Vec<Option<String>>> {
 pub fn claim_to_js(claim: &CatuClaim) -> Result<JsValue> {
     let object = Object::new();
     for (component, matches) in claim.components() {
-        let array = Array::new();
-        for m in matches {
-            array.push(&match_to_js(m)?);
-        }
-        set(&object, component.as_str(), &array)?;
+        set(&object, component.as_str(), &matches_to_js(matches)?)?;
     }
     Ok(object.into())
+}
+
+/// Matches as an array of `{ kind: value }` objects
+pub(crate) fn matches_to_js(matches: &[UriMatch]) -> Result<JsValue> {
+    let array = Array::new();
+    for m in matches {
+        array.push(&match_to_js(m)?);
+    }
+    Ok(array.into())
 }
 
 fn match_to_js(m: &UriMatch) -> Result<JsValue> {
