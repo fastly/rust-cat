@@ -427,10 +427,15 @@ impl Token {
                     cat_keys::CATNIP => self.verify_catnip_claim(options)?,
                     _ => self.verify_catnetprint_claim(options)?,
                 }
-            } else if self.claims.custom.contains_key(&MapKey::from(claim.label))
-                && !claim.exempt
-                && !options.not_relevant.contains(&claim.key)
+            } else if let Some(value) = self
+                .claims
+                .custom
+                .get(&MapKey::from(claim.label))
+                .filter(|_| !claim.exempt && !options.not_relevant.contains(&claim.key))
             {
+                // A malformed claim is reported as malformed, whatever
+                // context is missing.
+                check_restrictive_claim(claim.key, value, options)?;
                 return Err(Error::UnverifiedClaim(format!(
                     "{}: the token restricts {}, but no {} was given; pass it, or list \
                      the claim in not_relevant if it can't apply to this recipient",
@@ -485,14 +490,21 @@ impl Token {
     /// are well-formed, without the request, the time or the recipient's
     /// identity
     ///
-    /// Each claim-specific error type, such as `Error::InvalidNetworkClaim`
-    /// or `Error::InvalidUriClaim`, covers both a malformed claim and a
-    /// request the claim doesn't allow. Call this first to tell them apart:
-    /// an error here means the token itself is malformed, whatever request
-    /// it comes with, so `verify_claims` rejects it too. Once this passes,
-    /// an error from `verify_claims` with the same `options` comes from the
-    /// request, the time, the recipient's identity or missing context, not
-    /// from a claim's shape.
+    /// `verify_claims` reports a malformed claim as `Error::MalformedClaim`
+    /// (or `Error::UnsupportedVersion` for a `catv` naming another
+    /// version), and a request a well-formed claim excludes with that
+    /// claim's own variant, such as `Error::InvalidNetworkClaim` or
+    /// `Error::InvalidUriClaim`, so callers telling them apart can simply
+    /// match on `Error::MalformedClaim`. This checks the same claims without
+    /// a request, for when there's none to hand: an error here means the
+    /// token itself is malformed, whatever request it comes with, so
+    /// `verify_claims` rejects it too. Once this passes, an error from
+    /// `verify_claims` with the same `options` comes from the request, the
+    /// time, the recipient's identity or missing context, not from a claim's
+    /// shape.
+    ///
+    /// An `Err` from this is always `Error::MalformedClaim`,
+    /// `Error::UnsupportedVersion` or `Error::InvalidOptions`.
     ///
     /// It checks the claims `verify_claims` would read with these options:
     /// - `catv` (unless `skip_catv_check`), `cnf`'s shape and `catdpop`;
@@ -510,8 +522,32 @@ impl Token {
     ///
     /// It doesn't check `exp`, `nbf`, `iss` or `aud`, which depend on the
     /// time and the recipient, nor claims `verify_claims` doesn't act on.
-    /// Contradictory options fail with `Error::InvalidOptions`, as they do in
+    /// `verify_claims` checks those four before the CAT claims other than
+    /// `catv`, so it reports an expired token as `Error::Expired` even when
+    /// a claim is also malformed; this still reports the claim. Contradictory
+    /// options fail with `Error::InvalidOptions`, as they do in
     /// `verify_claims`.
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     cat_keys, Algorithm, CborValue, Error, TokenBuilder, VerificationOptions,
+    /// };
+    ///
+    /// // ASN 0 isn't a positive ASN, so the claim is malformed (CTA-5007-B 4.6.9)
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATNIP, CborValue::Array(vec![CborValue::Integer(0)]))
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    /// let options = VerificationOptions::new().client_asn(64511);
+    ///
+    /// for result in [token.check_well_formed(&options), token.verify_claims(&options)] {
+    ///     assert!(matches!(
+    ///         result,
+    ///         Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
+    ///     ));
+    /// }
+    /// ```
     ///
     /// ```
     /// use common_access_token::{
@@ -534,8 +570,10 @@ impl Token {
     /// ));
     /// ```
     pub fn check_well_formed(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::cat_claims::{catalpn, catgeoiso3166, catm, catnetprint, catnip, geohash};
+        use crate::cat_claims::{catalpn, catgeoiso3166, geohash};
         use crate::constants::cat_keys;
+        // The checks below are the ones verify_claims applies, and fail with
+        // Error::MalformedClaim.
         options.validate()?;
         let claim = |label: i32| self.claims.custom.get(&MapKey::from(label));
 
@@ -550,34 +588,16 @@ impl Token {
         for restrictive in options.restrictive_claims() {
             let read = restrictive.checked
                 || !(restrictive.exempt || options.not_relevant.contains(&restrictive.key));
-            let Some(value) = claim(restrictive.label).filter(|_| read) else {
-                continue;
-            };
-            match restrictive.key {
-                cat_keys::CATU => {
-                    self.catu_regexes()?;
-                }
-                cat_keys::CATM => {
-                    catm::validate(value)?;
-                }
-                cat_keys::CATH => {
-                    crate::cat_claims::cath::parse(value)?;
-                }
-                cat_keys::CATNIP if options.allow_unencrypted_precise_catnip => {
-                    catnip::parse_allowing_precise(value)?;
-                }
-                cat_keys::CATNIP => {
-                    catnip::parse_strict(value)?;
-                }
-                _ => catnetprint::check(value)?,
+            if let Some(value) = claim(restrictive.label).filter(|_| read) {
+                check_restrictive_claim(restrictive.key, value, options)?;
             }
         }
 
         if let (Some(_), Some(value)) = (&options.alpn, claim(cat_keys::CATALPN)) {
-            catalpn::check(value)?;
+            catalpn::validate(value)?;
         }
         if let (Some(_), Some(value)) = (&options.client_country, claim(cat_keys::CATGEOISO3166)) {
-            catgeoiso3166::check(value)?;
+            catgeoiso3166::validate(value)?;
         }
         if let (Some(_), Some(value)) = (&options.client_geohash, claim(cat_keys::GEOHASH)) {
             geohash::check(value, options.allow_unencrypted_precise_geohash)?;
@@ -611,16 +631,21 @@ impl Token {
     fn verify_moqt_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::{cat_keys, replay_values};
 
-        let request = options.moqt_request.as_ref().ok_or_else(|| {
-            Error::InvalidClaimValue("No MoQ request provided for moqt verification".to_string())
-        })?;
-
         // draft-ietf-moq-c4m-02 §4.1 (a cnf-bound token needs a valid DPoP
         // proof) is enforced for every token in `verify_claims`.
 
-        // draft-ietf-moq-c4m-02 §3: under MoQ, catreplay 1 means
-        // single-connection use, and such a token must carry cti and exp.
+        // The claims are checked first, so a malformed one is reported as
+        // malformed whatever the request. draft-ietf-moq-c4m-02 §3: under
+        // MoQ, catreplay 1 means single-connection use, and such a token must
+        // carry cti and exp.
         self.claims.check_moqt_single_connection()?;
+        let labels = options.moqt_claim_labels;
+        let reval = self.moqt_reval_at(labels.reval)?;
+        let moqt = self.moqt_claim_at(labels.moqt)?;
+
+        let request = options.moqt_request.as_ref().ok_or_else(|| {
+            Error::UnverifiedClaim("No MoQ request provided for moqt verification".to_string())
+        })?;
         // §3 also says the relay "MUST reject the token on any other
         // connection", so single-connection use can't be left unchecked: the
         // caller must say whether the token was seen on another connection.
@@ -636,8 +661,7 @@ impl Token {
             ));
         }
 
-        let labels = options.moqt_claim_labels;
-        if let Some(reval) = self.moqt_reval_at(labels.reval)? {
+        if let Some(reval) = reval {
             match options.moqt_revalidation {
                 MoqtRevalidation::Unsupported => {
                     return Err(Error::MoqtRevalidationUnsupported(format!(
@@ -653,7 +677,7 @@ impl Token {
             }
         }
 
-        match self.moqt_claim_at(labels.moqt)? {
+        match moqt {
             Some(claim) if claim.permits(request) => Ok(()),
             Some(_) => Err(Error::MoqtNotAuthorized(format!(
                 "no moqt scope permits {request}"
@@ -670,11 +694,18 @@ impl Token {
     fn verify_catu_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         use url::Url;
 
+        // Parse the claim and compile its regexes first, so a malformed claim
+        // is reported as malformed whatever the request. Parsing rejects a
+        // claim of the wrong shape, including an unknown component or match
+        // type, which skipping would let through URIs the issuer meant to
+        // restrict.
+        let catu = self.catu_regexes()?;
+
         // Get the URI to verify against
         let uri = match &options.uri {
             Some(uri) => uri,
             None => {
-                return Err(Error::InvalidClaimValue(
+                return Err(Error::UnverifiedClaim(
                     "No URI provided for CATU verification".to_string(),
                 ))
             }
@@ -700,10 +731,8 @@ impl Token {
         let query = normalize_percent_encoding(parsed_uri.query().unwrap_or(""));
         let parts = PathParts::new(&path);
 
-        // No CATU claim, so nothing to verify. Parsing rejects a claim of the
-        // wrong shape, including an unknown component or match type, which
-        // skipping would let through URIs the issuer meant to restrict.
-        let Some((claim, compiled)) = self.catu_regexes()? else {
+        // No CATU claim, so nothing to verify
+        let Some((claim, compiled)) = catu else {
             return Ok(());
         };
 
@@ -776,18 +805,22 @@ impl Token {
         use crate::cat_claims::catnip::{self, NetworkIdentifier};
         use crate::constants::cat_keys;
 
+        // The claim is parsed first, so a malformed one is reported as
+        // malformed whatever the request.
+        let networks = match self.claims.custom.get(&MapKey::from(cat_keys::CATNIP)) {
+            Some(claim) if options.allow_unencrypted_precise_catnip => {
+                Some(catnip::parse_allowing_precise(claim)?)
+            }
+            Some(claim) => Some(catnip::parse_strict(claim)?),
+            None => None,
+        };
         if options.client_ip.is_none() && options.client_asn.is_none() {
-            return Err(Error::InvalidClaimValue(
+            return Err(Error::UnverifiedClaim(
                 "No client IP or ASN provided for CATNIP verification".to_string(),
             ));
         }
-        let Some(claim) = self.claims.custom.get(&MapKey::from(cat_keys::CATNIP)) else {
+        let Some(networks) = networks else {
             return Ok(());
-        };
-        let networks = if options.allow_unencrypted_precise_catnip {
-            catnip::parse_allowing_precise(claim)?
-        } else {
-            catnip::parse_strict(claim)?
         };
         if networks
             .iter()
@@ -829,25 +862,31 @@ impl Token {
     fn verify_catm_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         use crate::constants::cat_keys;
 
+        // CTA-5007-B 4.6.11: `[ + tstr ]`, compared case-sensitively, and a
+        // token with more members than the recipient processes is invalid.
+        // Checked first, so a malformed claim is reported as malformed
+        // whatever the request.
+        let allowed_methods = self
+            .claims
+            .custom
+            .get(&MapKey::from(cat_keys::CATM))
+            .map(crate::cat_claims::catm::validate)
+            .transpose()?;
+
         // Get the HTTP method to verify against
         let method = match &options.http_method {
             Some(method) => method,
             None => {
-                return Err(Error::InvalidClaimValue(
+                return Err(Error::UnverifiedClaim(
                     "No HTTP method provided for CATM verification".to_string(),
                 ))
             }
         };
 
-        // Check if token has CATM claim
-        let catm_claim = match self.claims.custom.get(&MapKey::from(cat_keys::CATM)) {
-            Some(claim) => claim,
-            None => return Ok(()), // No CATM claim, so nothing to verify
+        // No CATM claim, so nothing to verify
+        let Some(allowed_methods) = allowed_methods else {
+            return Ok(());
         };
-
-        // CTA-5007-B 4.6.11: `[ + tstr ]`, compared case-sensitively, and a
-        // token with more members than the recipient processes is invalid.
-        let allowed_methods = crate::cat_claims::catm::validate(catm_claim)?;
         let method_allowed = allowed_methods
             .iter()
             .any(|m| matches!(m, CborValue::Text(allowed) if allowed == method));
@@ -903,19 +942,31 @@ impl Token {
                 // Implementations should log or notify about reuse
                 Ok(())
             }
-            _ => Err(Error::InvalidClaimValue(format!(
-                "Invalid CATREPLAY value: {replay_value}"
-            ))),
+            // catreplay::validate returns only 0, 1 or 2; fail closed anyway.
+            other => Err(Error::malformed(
+                "catreplay",
+                format!("catreplay {other} isn't defined; use 0, 1 or 2"),
+            )),
         }
     }
 
     /// Verify the CATNETPRINT (Network Fingerprint) claim against the provided fingerprint type and value
     fn verify_catnetprint_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
+        // Check the whole shape first, so a malformed claim is reported as
+        // malformed whatever fingerprint the request has.
+        let catnetprint_claim = self
+            .claims
+            .custom
+            .get(&MapKey::from(options.catnetprint_label));
+        if let Some(claim) = catnetprint_claim {
+            crate::cat_claims::catnetprint::check(claim)?;
+        }
+
         // Get the Fingerprint type to verify against
         let fingerprint_type = match &options.fingerprint_type {
             Some(fingerprint_type) => fingerprint_type,
             None => {
-                return Err(Error::InvalidClaimValue(
+                return Err(Error::UnverifiedClaim(
                     "No Fingerprint Type provided for CATNETPRINT verification".to_string(),
                 ))
             }
@@ -925,71 +976,54 @@ impl Token {
         let fingerprint_value = match &options.fingerprint_value {
             Some(fingerprint_value) => fingerprint_value,
             None => {
-                return Err(Error::InvalidClaimValue(
+                return Err(Error::UnverifiedClaim(
                     "No Fingerprint Value provided for CATNETPRINT verification".to_string(),
                 ))
             }
         };
 
-        // Check if token has CATNETPRINT claim
-        let catnetprint_claim = match self
-            .claims
-            .custom
-            .get(&MapKey::from(options.catnetprint_label))
-        {
-            Some(claim) => claim,
-            None => return Ok(()), // No CATNETPRINT claim, so nothing to verify
+        // No CATNETPRINT claim, so nothing to verify
+        let Some(catnetprint_claim) = catnetprint_claim else {
+            return Ok(());
         };
-        // Check the whole shape first, so a malformed claim is reported as
-        // malformed whatever fingerprint the request has.
-        crate::cat_claims::catnetprint::check(catnetprint_claim)?;
 
-        // CATNETPRINT claim should be a map of 2 values
-        let catnetprint_map = match catnetprint_claim {
-            CborValue::Map(catnetprint_map) => catnetprint_map,
-            _ => {
-                return Err(Error::InvalidNetworkFingerprintClaim(
-                    "CATNETPRINT claim is not a map".to_string(),
-                ))
-            }
+        // check() confirmed the shape: a map with an integer type and a text
+        // value
+        let (Some(CborValue::Integer(claim_type)), Some(CborValue::Text(claim_value))) =
+            (match catnetprint_claim {
+                CborValue::Map(map) => (
+                    map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE)),
+                    map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE)),
+                ),
+                _ => (None, None),
+            })
+        else {
+            // check() rules this out; fail closed anyway.
+            return Err(Error::malformed(
+                "catnetprint",
+                "Missing or invalid Fingerprint Type or Value in CATNETPRINT claim",
+            ));
         };
 
         // Check if the provided Fingerprint Type matches
-        let claim_fingerprint_type =
-            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE));
-        if let Some(CborValue::Integer(claim_type)) = claim_fingerprint_type {
-            if *claim_type != (*fingerprint_type as i64) {
-                // Convert claim_type (i64) to FingerprintType for human-readable name
-                let claim_type_name = FingerprintType::from_i64(*claim_type)
-                    .map(|ft| ft.as_str())
-                    .unwrap_or("<unknown>");
-                return Err(Error::InvalidNetworkFingerprintClaim(format!(
-                    "Network Fingerprint Type '{}' does not match required value '{}'",
-                    claim_type_name,
-                    fingerprint_type.as_str()
-                )));
-            }
-        } else {
-            return Err(Error::InvalidNetworkFingerprintClaim(
-                "Missing or invalid Fingerprint Type in CATNETPRINT claim".to_string(),
-            ));
+        if *claim_type != (*fingerprint_type as i64) {
+            // Convert claim_type (i64) to FingerprintType for human-readable name
+            let claim_type_name = FingerprintType::from_i64(*claim_type)
+                .map(|ft| ft.as_str())
+                .unwrap_or("<unknown>");
+            return Err(Error::InvalidNetworkFingerprintClaim(format!(
+                "Network Fingerprint Type '{}' does not match required value '{}'",
+                claim_type_name,
+                fingerprint_type.as_str()
+            )));
         }
 
         // Check if the provided Fingerprint Value matches
-        let fingerprint_value_lower = fingerprint_value.to_lowercase();
-        let claim_fingerprint_value =
-            catnetprint_map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE));
-        if let Some(CborValue::Text(claim_value)) = claim_fingerprint_value {
-            if claim_value.to_lowercase() != fingerprint_value_lower {
-                return Err(Error::InvalidNetworkFingerprintClaim(format!(
-                    "Network Fingerprint Value '{}' does not match required value '{}'",
-                    claim_value, fingerprint_value
-                )));
-            }
-        } else {
-            return Err(Error::InvalidNetworkFingerprintClaim(
-                "Missing or invalid Fingerprint Value in CATNETPRINT claim".to_string(),
-            ));
+        if claim_value.to_lowercase() != fingerprint_value.to_lowercase() {
+            return Err(Error::InvalidNetworkFingerprintClaim(format!(
+                "Network Fingerprint Value '{}' does not match required value '{}'",
+                claim_value, fingerprint_value
+            )));
         }
 
         Ok(())
@@ -1000,7 +1034,8 @@ impl Token {
     /// The token's DPoP settings (`catdpop`, CTA-5007-B 4.8.2), checked, or
     /// `None` without the claim. The caller that verifies the DPoP proof
     /// applies them: it must use the `window` when there is one, and treat
-    /// the proof's `jti` as the mode says.
+    /// the proof's `jti` as the mode says. A malformed claim fails with
+    /// [`Error::MalformedClaim`].
     pub fn dpop_settings(&self) -> Result<Option<crate::cat_claims::catdpop::DpopSettings>, Error> {
         self.claims
             .custom
@@ -1467,7 +1502,7 @@ impl Token {
 
     /// Parse the CATU (URI) claim, if present
     ///
-    /// Fails with [`Error::InvalidUriClaim`] if the claim is malformed, as
+    /// Fails with [`Error::MalformedClaim`] if the claim is malformed, as
     /// [`Token::verify_claims`] does (see [`CatuClaim::from_cbor`]).
     pub fn catu_claim(&self) -> Result<Option<CatuClaim>, Error> {
         self.get_custom_claim(crate::constants::cat_keys::CATU)
@@ -1479,11 +1514,11 @@ impl Token {
     /// as the claim gives it, with its matches in match type code order
     ///
     /// An empty list of matches requires only that the header be present
-    /// and non-empty. Fails with [`Error::InvalidHeaderClaim`] if the claim
-    /// is malformed, as [`Token::check_well_formed`] does: a claim that isn't
-    /// a map of text keys to match conditions, that lists a header twice
-    /// (compared case-insensitively), or whose regexes or hashes the
-    /// verifier refuses. Like the verifier's, its messages name the header
+    /// and non-empty. Fails with [`Error::MalformedClaim`] if the claim is
+    /// malformed, as [`Token::check_well_formed`] does: a claim that isn't a
+    /// map of header names (RFC 9110 tokens) to match conditions, that lists
+    /// a header twice (compared case-insensitively), or whose regexes or
+    /// hashes the verifier refuses. Like the verifier's, its messages name the header
     /// but never quote the claim's values or patterns.
     pub fn cath_claim(&self) -> Result<Option<crate::cat_claims::cath::Headers>, Error> {
         self.get_custom_claim(crate::constants::cat_keys::CATH)
@@ -1508,6 +1543,9 @@ impl Token {
     }
 
     /// Parse a moqt claim stored under `label` instead of the default label
+    ///
+    /// Fails with [`Error::MalformedClaim`] if the claim is malformed (see
+    /// [`MoqtClaim::from_cbor`]).
     pub fn moqt_claim_at(&self, label: i32) -> Result<Option<MoqtClaim>, Error> {
         self.claims
             .custom
@@ -1528,6 +1566,9 @@ impl Token {
     }
 
     /// Read a moqt-reval claim stored under `label` instead of the default label
+    ///
+    /// Fails with [`Error::MalformedClaim`] if the claim isn't a finite,
+    /// non-negative number.
     pub fn moqt_reval_at(&self, label: i32) -> Result<Option<f64>, Error> {
         match self.claims.custom.get(&MapKey::from(label)) {
             Some(value) => parse_moqt_reval(value),
@@ -2024,7 +2065,7 @@ impl VerificationOptions {
     /// reject a token with an unsupported version number", so by default
     /// `verify_claims` rejects a `catv` other than the unsigned integer 1: a
     /// different version fails with `Error::UnsupportedVersion`, and a value
-    /// of another type with `Error::InvalidClaimValue`. A token without
+    /// of another type with `Error::MalformedClaim`. A token without
     /// `catv` is version 1 and is accepted either way.
     ///
     /// With this set, `catv` is ignored entirely, and the token's other
@@ -2072,9 +2113,10 @@ impl VerificationOptions {
     /// `Error::InvalidNetworkClaim` otherwise. Pass at least one of them. If
     /// the client matches nothing checked, but the claim lists ASNs and no
     /// `client_asn` was given (or prefixes and no `client_ip`), it's rejected
-    /// with `Error::UnverifiedClaim`. The claim must follow CTA-5007-B: full
-    /// addresses, IPv4 prefixes longer than /24 and IPv6 prefixes longer than
-    /// /56 make the token invalid, as do ASN ranges and ASN 0 (see
+    /// with `Error::UnverifiedClaim`, as is a check with neither given. The
+    /// claim must follow CTA-5007-B: full addresses, IPv4 prefixes longer
+    /// than /24 and IPv6 prefixes longer than /56 make the token invalid, as
+    /// do ASN ranges and ASN 0 (`Error::MalformedClaim`, see
     /// [`catnip::parse_strict`](crate::cat_claims::catnip::parse_strict)).
     pub fn verify_catnip(mut self, verify: bool) -> Self {
         self.verify_catnip = verify;
@@ -2100,7 +2142,7 @@ impl VerificationOptions {
     /// the request invalid in an unencrypted token, which keeps precise
     /// client addresses out of tokens that often travel in URLs and logs;
     /// this crate has no encrypted CWTs, so by default they're rejected with
-    /// `Error::InvalidNetworkClaim`. They only narrow which clients the token
+    /// `Error::MalformedClaim`. They only narrow which clients the token
     /// allows, so accepting them doesn't widen access. Use this for
     /// deployments that bind tokens to an exact client address, or for
     /// draft-ietf-moq-c4m-02's example tokens, which list a full address.
@@ -2182,7 +2224,8 @@ impl VerificationOptions {
     /// [`VerificationOptions::tls_alpn_unknown`] or
     /// [`VerificationOptions::not_over_tls`], is given; otherwise it's
     /// ignored. Once given, a token whose claim doesn't list the ALPN is
-    /// rejected with `Error::InvalidAlpnClaim`.
+    /// rejected with `Error::InvalidAlpnClaim`, and a malformed claim with
+    /// `Error::MalformedClaim`.
     pub fn tls_alpn(mut self, protocol_id: impl Into<Vec<u8>>) -> Self {
         self.alpn = Some(crate::cat_claims::catalpn::Alpn::Protocol(
             protocol_id.into(),
@@ -2212,8 +2255,9 @@ impl VerificationOptions {
     /// region matches any client in that country; one with a region (`US-CA`)
     /// needs [`VerificationOptions::client_region`] to name that region.
     /// Codes compare case-insensitively, and a claim with an invalid code
-    /// makes the token invalid. Fails with `Error::InvalidGeoClaim`. How the
-    /// client's location is determined is up to the recipient.
+    /// makes the token invalid (`Error::MalformedClaim`). A client the claim
+    /// doesn't list fails with `Error::InvalidGeoClaim`. How the client's
+    /// location is determined is up to the recipient.
     pub fn client_country(mut self, country: impl Into<String>) -> Self {
         self.client_country = Some(country.into());
         self
@@ -2235,8 +2279,9 @@ impl VerificationOptions {
     /// claim that its own starts with, ignoring case, so pass one at least
     /// as precise as the claim's. A claim with a geohash longer than 4
     /// characters is rejected, as these tokens are unencrypted, and so is
-    /// one in a coordinate system other than WGS84 (a CRS wrapper, tag 279).
-    /// Fails with `Error::InvalidGeoClaim`.
+    /// one in a coordinate system other than WGS84 (a CRS wrapper, tag 279),
+    /// with `Error::MalformedClaim`. A client outside the claim fails with
+    /// `Error::InvalidGeoClaim`.
     pub fn client_geohash(mut self, geohash: impl Into<String>) -> Self {
         self.client_geohash = Some(geohash.into());
         self
@@ -2357,7 +2402,7 @@ impl VerificationOptions {
     /// token names: for `jkt` ([`cnf_methods::JKT`]), a DPoP proof whose
     /// key's JWK SHA-256 thumbprint equals the `jkt` value, with every check
     /// RFC 9449 4.3 (and, for MoQ, draft-ietf-moq-c4m-02 4.3) requires. A
-    /// malformed `cnf` is rejected with `Error::InvalidClaimValue` either way.
+    /// malformed `cnf` is rejected with `Error::MalformedClaim` either way.
     ///
     /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
     pub fn dpop_verified(mut self, verified: bool) -> Self {
@@ -2621,45 +2666,39 @@ impl TokenBuilder {
     /// any value, deliberately, so negative tests and test vectors can build
     /// malformed tokens. The claim helpers ([`catm::create`] and the like)
     /// already check what they build; this also covers claims built by hand
-    /// or taken from elsewhere. `sign` then fails, before signing, when:
+    /// or taken from elsewhere. `sign` then fails, before signing, with
+    /// `Error::MalformedClaim` naming the claim, when:
     ///
-    /// - `catv` isn't the unsigned integer 1 (`Error::UnsupportedVersion`
-    ///   for another version, `Error::InvalidClaimValue` otherwise), as
-    ///   verifiers check it;
+    /// - `catv` isn't the unsigned integer 1, as verifiers check it
+    ///   (`Error::UnsupportedVersion` instead for another version);
     /// - `catu` fails to parse, or holds a regex verifiers refuse (outside
     ///   POSIX ERE, over this crate's limits, or with text group values) or
-    ///   a hash of the wrong length (`Error::InvalidUriClaim`);
+    ///   a hash of the wrong length;
     /// - `catnetprint`, at the default label, isn't a map with an integer
-    ///   type and a text value (`Error::InvalidNetworkFingerprintClaim`);
-    /// - `cnf` isn't a confirmation method map with a 32-byte `jkt`
-    ///   (`Error::InvalidClaimValue`);
-    /// - `catreplay` isn't 0, 1 or 2 (`Error::InvalidClaimValue`, as
-    ///   [`catreplay::create`]);
-    /// - `catm` isn't one to [`MAX_CATM_METHODS`] text methods
-    ///   (`Error::InvalidMethodClaim`, as [`catm::create`] and the verifier);
-    /// - `catr` isn't a renewal map [`catr::create`] accepts
-    ///   (`Error::InvalidRenewalClaim`);
-    /// - `cath` isn't a claim [`cath::create`] would build
-    ///   (`Error::InvalidHeaderClaim`);
-    /// - `catif` isn't a claim [`catif::create`] would build
-    ///   (`Error::InvalidClaimValue`);
-    /// - `catdpop` fails [`catdpop::parse`], the verifier's check
-    ///   (`Error::InvalidClaimValue`);
+    ///   type and a text value;
+    /// - `cnf` isn't a confirmation method map with a 32-byte `jkt`;
+    /// - `catreplay` isn't 0, 1 or 2, as [`catreplay::create`] checks;
+    /// - `catm` isn't one to [`MAX_CATM_METHODS`] text methods, as
+    ///   [`catm::create`] and the verifier check;
+    /// - `catr` isn't a renewal map [`catr::create`] accepts;
+    /// - `cath` isn't a claim [`cath::create`] would build;
+    /// - `catif` isn't a claim [`catif::create`] would build;
+    /// - `catdpop` fails [`catdpop::parse`], the verifier's check;
     /// - `catnip` fails [`catnip::parse_strict`], the verifier's default
-    ///   check (`Error::InvalidNetworkClaim`). This crate's tokens aren't
-    ///   encrypted, so a full address or a prefix longer than /24 or /56 is
-    ///   refused, even one built with [`catnip::create_allowing_precise`],
-    ///   unless [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
+    ///   check. This crate's tokens aren't encrypted, so a full address or a
+    ///   prefix longer than /24 or /56 is refused, even one built with
+    ///   [`catnip::create_allowing_precise`], unless
+    ///   [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
     /// - the MAY claims (`catalpn`, `catgeoiso3166`, `catgeocoord`,
     ///   `catgeoalt`, `geohash`, `cattpk`, `catpor`) or `catifdata` aren't
-    ///   values their builders would make;
+    ///   values their builders would make, or `catifdata` is outside a
+    ///   `catif` context;
     /// - the token carries a `moqt` claim, under the default label or one
     ///   given to [`TokenBuilder::moqt_at`] or [`TokenBuilder::moqt_label`],
-    ///   and that claim doesn't parse (`Error::InvalidMoqtClaim`), the
-    ///   `moqt-reval` claim doesn't parse (`Error::InvalidMoqtClaim`), or
-    ///   `catreplay` is 1 without both `cti` and `exp`
-    ///   (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02 §3 makes such a
-    ///   token single-connection, and MoQ verifiers reject it.
+    ///   and that claim doesn't parse, the `moqt-reval` claim doesn't parse,
+    ///   or `catreplay` is 1 without both `cti` and `exp`:
+    ///   draft-ietf-moq-c4m-02 §3 makes such a token single-connection, and
+    ///   MoQ verifiers reject it.
     ///
     /// Other claims are signed as given. The registered claims are always
     /// checked (see [`TokenBuilder::sign`]).
@@ -2677,7 +2716,10 @@ impl TokenBuilder {
     ///     .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7))
     ///     .validate_claims()
     ///     .sign(key);
-    /// assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
+    /// assert!(matches!(
+    ///     result,
+    ///     Err(Error::MalformedClaim { claim, .. }) if claim == "catreplay"
+    /// ));
     ///
     /// // Without validate_claims it's signed, for a negative test
     /// TokenBuilder::new()
@@ -3353,23 +3395,45 @@ fn normalize_percent_encoding(input: &str) -> String {
 pub(crate) fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     use crate::constants::cnf_methods;
     let CborValue::Map(methods) = cnf else {
-        return Err(Error::InvalidClaimValue(
-            "cnf: expected a map of confirmation methods".to_string(),
+        return Err(Error::malformed(
+            "cnf",
+            "expected a map of confirmation methods",
         ));
     };
     // RFC 8747 3.1: the claim represents a proof-of-possession key.
     if methods.is_empty() {
-        return Err(Error::InvalidClaimValue(
-            "cnf: names no confirmation method".to_string(),
-        ));
+        return Err(Error::malformed("cnf", "names no confirmation method"));
     }
     // CTA-5007-B 4.8.1: jkt is a SHA-256 thumbprint.
     match methods.get(&MapKey::from(cnf_methods::JKT)) {
         None => Ok(()),
         Some(CborValue::Bytes(jkt)) if jkt.len() == 32 => Ok(()),
-        Some(other) => Err(Error::InvalidClaimValue(format!(
-            "cnf: jkt must be a 32-byte SHA-256 thumbprint, got {other:?}"
-        ))),
+        Some(other) => Err(Error::malformed(
+            "cnf",
+            format!("jkt must be a 32-byte SHA-256 thumbprint, got {other:?}"),
+        )),
+    }
+}
+
+/// Check a restrictive claim (`catu`, `catm`, `cath`, `catnip` or
+/// `catnetprint`, by its default key) as verifiers read it, failing with
+/// `Error::MalformedClaim`
+fn check_restrictive_claim(
+    key: i32,
+    value: &CborValue,
+    options: &VerificationOptions,
+) -> Result<(), Error> {
+    use crate::cat_claims::{cath, catm, catnetprint, catnip};
+    use crate::constants::cat_keys;
+    match key {
+        cat_keys::CATU => check_catu(value).map(drop),
+        cat_keys::CATM => catm::validate(value).map(drop),
+        cat_keys::CATH => cath::parse(value).map(drop),
+        cat_keys::CATNIP if options.allow_unencrypted_precise_catnip => {
+            catnip::parse_allowing_precise(value).map(drop)
+        }
+        cat_keys::CATNIP => catnip::parse_strict(value).map(drop),
+        _ => catnetprint::check(value),
     }
 }
 
@@ -3391,9 +3455,10 @@ pub(crate) fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
         Some(CborValue::Integer(version)) if *version >= 0 => {
             Err(Error::UnsupportedVersion(*version as u64))
         }
-        Some(other) => Err(Error::InvalidClaimValue(format!(
-            "catv: expected the unsigned integer 1, got {other:?}"
-        ))),
+        Some(other) => Err(Error::malformed(
+            "catv",
+            format!("expected the unsigned integer 1, got {other:?}"),
+        )),
     }
 }
 
@@ -3436,8 +3501,8 @@ pub(crate) struct Matched<'a> {
     /// member for `Authorization` or `Cookie` can hold a credential, and so
     /// can the request's value, so neither side is quoted.
     redact: bool,
-    /// The error for a mismatch or an unsupported claim
-    invalid: fn(String) -> Error,
+    /// The error for a request the claim doesn't allow
+    mismatch: fn(String) -> Error,
 }
 
 impl<'a> Matched<'a> {
@@ -3447,7 +3512,7 @@ impl<'a> Matched<'a> {
             name,
             subject: format!("URI component {name} '{value}'"),
             redact: false,
-            invalid: Error::InvalidUriClaim,
+            mismatch: Error::InvalidUriClaim,
         }
     }
 
@@ -3457,8 +3522,13 @@ impl<'a> Matched<'a> {
             name,
             subject: name.to_string(),
             redact: true,
-            invalid: Error::InvalidHeaderClaim,
+            mismatch: Error::InvalidHeaderClaim,
         }
+    }
+
+    /// The error for a malformed or unsupported claim
+    fn malformed(&self, message: String) -> Error {
+        Error::malformed(&self.claim.to_ascii_lowercase(), message)
     }
 
     /// ` 'text'`, or nothing when redacting
@@ -3489,7 +3559,7 @@ fn verify_matches(
     use rsa::sha2::{Digest, Sha512_256};
 
     let subject = &target.subject;
-    let fail = |message: String| Err((target.invalid)(message));
+    let fail = |message: String| Err((target.mismatch)(message));
     for (i, m) in matches.iter().enumerate() {
         match m {
             UriMatch::Exact(text) => {
@@ -3580,14 +3650,13 @@ pub(crate) fn prepare_matches(
             UriMatch::Regex { pattern, groups } => prepare_regex(pattern, groups, target).map(Some),
             // A hash of another length never matches; it's malformed, not a
             // request the claim excludes.
-            UriMatch::Sha256(hash) | UriMatch::Sha512_256(hash) if hash.len() != 32 => {
-                Err((target.invalid)(format!(
+            UriMatch::Sha256(hash) | UriMatch::Sha512_256(hash) if hash.len() != 32 => Err(target
+                .malformed(format!(
                     "a {} match for {} must be 32 bytes, got {}",
                     m.type_name(),
                     target.name,
                     hash.len()
-                )))
-            }
+                ))),
             _ => Ok(None),
         })
         .collect()
@@ -3595,7 +3664,7 @@ pub(crate) fn prepare_matches(
 
 /// Parse a `catu` claim and compile its regexes (one entry per component,
 /// lined up with its matches), checking every regex and every hash's length,
-/// as verifiers do. Fails with `Error::InvalidUriClaim`.
+/// as verifiers do. Fails with `Error::MalformedClaim`.
 pub(crate) fn check_catu(value: &CborValue) -> Result<CatuRegexes, Error> {
     let claim = CatuClaim::from_cbor(value)?;
     let compiled = claim
@@ -3633,9 +3702,9 @@ fn prepare_regex(
         claim,
         name,
         redact,
-        invalid,
         ..
     } = *target;
+    let invalid = |message: String| target.malformed(message);
     // A cath pattern can be built around a credential, so messages name the
     // header instead of quoting it.
     let which = if redact {
@@ -3654,7 +3723,7 @@ fn prepare_regex(
             "Unsupported {claim} regex syntax {place} {which}: {reason}"
         ))
     })?;
-    let regex = compile_catu_regex(pattern, claim, invalid).map_err(|e| {
+    let regex = compile_catu_regex(pattern, claim, &invalid).map_err(|e| {
         if redact {
             invalid(format!(
                 "Invalid regex pattern for {name}, or over this crate's resource limits"
@@ -3701,7 +3770,7 @@ pub const MAX_CATU_REGEX_NEST: u32 = 32;
 fn compile_catu_regex(
     pattern: &str,
     claim: &str,
-    invalid: fn(String) -> Error,
+    invalid: &dyn Fn(String) -> Error,
 ) -> Result<regex_lite::Regex, Error> {
     if pattern.len() > MAX_CATU_REGEX_LEN {
         return Err(invalid(format!(
@@ -4230,7 +4299,7 @@ mod hardening_tests {
             .token_seen_before(true);
         assert!(matches!(
             token.verify_claims(&options),
-            Err(Error::InvalidClaimValue(_))
+            Err(Error::MalformedClaim { claim, .. }) if claim == "catreplay"
         ));
     }
 }

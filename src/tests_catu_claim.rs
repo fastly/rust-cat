@@ -31,11 +31,19 @@ fn verify(token: &Token, uri: &str) -> Result<(), Error> {
     token.verify_claims(&VerificationOptions::new().uri(uri))
 }
 
+#[track_caller]
 fn uri_claim_message(result: Result<impl std::fmt::Debug, Error>) -> String {
     match result {
         Err(Error::InvalidUriClaim(msg)) => msg,
         other => panic!("expected InvalidUriClaim, got {other:?}"),
     }
+}
+
+/// The reason of the `Error::MalformedClaim` for catu that `result` fails
+/// with
+#[track_caller]
+fn malformed_message(result: Result<impl std::fmt::Debug, Error>) -> String {
+    Error::malformed_reason(result, "catu")
 }
 
 /// One of each match type, and the raw builder that encodes the same match
@@ -107,7 +115,7 @@ fn components_have_codes_names_and_an_order() {
     for name in ["Host", "parentPath", "parent-path", "", " host"] {
         assert!(matches!(
             name.parse::<UriComponent>(),
-            Err(Error::InvalidUriClaim(_))
+            Err(Error::MalformedClaim { claim, .. }) if claim == "catu"
         ));
     }
 }
@@ -187,8 +195,8 @@ fn a_second_match_of_the_same_type_is_refused() {
     // Replacing the first prefix would widen the claim to every path.
     assert!(matches!(
         claim.clone().with(UriComponent::Path, UriMatch::Prefix("/".into())),
-        Err(Error::InvalidUriClaim(m))
-            if m == "CATU component path already has a prefix match; it can hold one of each type"
+        Err(Error::MalformedClaim { claim, reason: m })
+            if claim == "catu" && m == "CATU component path already has a prefix match; it can hold one of each type"
     ));
     assert_eq!(
         claim.matches(UriComponent::Path),
@@ -345,12 +353,12 @@ fn malformed_claims() -> Vec<(CborValue, String)> {
 #[test]
 fn from_cbor_rejects_what_the_verifier_rejects_with_the_same_message() {
     for (claim, needle) in malformed_claims() {
-        let parsed = uri_claim_message(CatuClaim::from_cbor(&claim));
+        let parsed = malformed_message(CatuClaim::from_cbor(&claim));
         assert!(parsed.contains(&needle), "{needle:?} in {parsed:?}");
         let token = raw_token(claim);
-        assert_eq!(uri_claim_message(token.catu_claim()), parsed);
+        assert_eq!(malformed_message(token.catu_claim()), parsed);
         assert_eq!(
-            uri_claim_message(verify(&token, "https://a.example/x")),
+            malformed_message(verify(&token, "https://a.example/x")),
             parsed
         );
     }
@@ -369,7 +377,7 @@ fn a_malformed_component_is_reported_even_after_one_that_fails_to_match() {
         (9, map(vec![(match_types::EXACT, text("x"))])),
     ]));
     assert_eq!(
-        uri_claim_message(verify(&token, "http://a.example/")),
+        malformed_message(verify(&token, "http://a.example/")),
         "Unsupported CATU URI component 9"
     );
 }
@@ -414,7 +422,7 @@ fn regular_expressions_are_checked_when_verifying() {
             .catu(parsed)
             .sign(KEY)
             .unwrap();
-        let msg = uri_claim_message(verify(&token, uri));
+        let msg = malformed_message(verify(&token, uri));
         assert!(msg.contains(needle), "{pattern}: {msg}");
     }
 }

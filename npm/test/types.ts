@@ -114,7 +114,18 @@ try {
   if (err.code === "Expired" || err.code === "SignatureVerification") {
     console.log(err.message);
   }
+  // 0.8: a malformed claim has its own code, naming the claim
+  if (err.code === "MalformedClaim") {
+    const malformed: string | undefined = err.claim;
+    console.log(malformed);
+  }
 }
+// @ts-expect-error removed in 0.8: a malformed moqt claim is MalformedClaim
+const removedMoqt: CatError["code"] = "InvalidMoqtClaim";
+// @ts-expect-error removed in 0.8: a malformed catr claim is MalformedClaim
+const removedRenewal: CatError["code"] = "InvalidRenewalClaim";
+// @ts-expect-error claim is a string
+const numericClaim: CatError["claim"] = 312;
 
 // @ts-expect-error unknown algorithm
 verifyToken(bytes, "HS512", key);
@@ -139,7 +150,7 @@ signToken({ alg, claims: new Map([[900, undefined]]) }, key);
 // @ts-expect-error codes are a closed set
 const badCode: CatError["code"] = "Nope";
 
-export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText };
+export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText, removedMoqt, removedRenewal, numericClaim };
 
 // Map types are keyed number | string, so text keys can be added later.
 const textKeyed: CborMap = new Map<MapKey, CborValue>([[1, "a"], ["Location", "b"], [[1, "a"], 2n]]);

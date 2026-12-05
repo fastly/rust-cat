@@ -419,7 +419,7 @@ unsupported version number":
 | absent | accepted (a token without `catv` is version 1) |
 | the unsigned integer `1` | accepted |
 | another unsigned integer, such as `2` | `UnsupportedVersion` |
-| any other value, such as `"1"`, `1.0` or `-1` | `InvalidClaimValue` |
+| any other value, such as `"1"`, `1.0` or `-1` | `MalformedClaim` |
 
 A recipient whose issuers emit a `catv` other than 1 for tokens that otherwise
 follow version 1 can opt out with `skip_catv_check(true)`, which ignores `catv`
@@ -448,13 +448,13 @@ let options = VerificationOptions::new().dpop_verified(true);
 ```
 
 A malformed `cnf` (not a map, no method, or a `jkt` that isn't a 32-byte
-thumbprint) is rejected with `InvalidClaimValue` either way. Tokens without
+thumbprint) is rejected with `MalformedClaim` either way. Tokens without
 `cnf` are unaffected.
 
 #### DPoP settings (`catdpop`)
 
 `verify_claims` checks a `catdpop` claim whenever it's present (CTA-5007-B
-§4.8.2). It's rejected (`InvalidClaimValue`) if it isn't a map, if its `crit`
+§4.8.2). It's rejected (`MalformedClaim`) if it isn't a map, if its `crit`
 setting lists a setting this crate doesn't understand (it understands only
 `window` and `jti`, which `crit` must not list), or if `window` or `jti` isn't
 an unsigned integer. Their values are never a reason to reject. The DPoP proof
@@ -465,22 +465,38 @@ ignored).
 
 #### Malformed tokens and requests they exclude
 
-Each claim's error, such as `InvalidNetworkClaim` or `InvalidUriClaim`, covers
-both a malformed claim and a request the claim doesn't allow. To tell an
-issuer's malformed token from a client the token excludes, call
-`check_well_formed` with the same options first:
+A claim that's malformed, or encodes something CTA-5007-B forbids, fails
+with `Error::MalformedClaim { claim, reason }` wherever it's read: when
+verifying, parsing (`token.catu_claim()`, `token.moqt_claim()`,
+`catnip::parse_strict` ...), building (`catm::create` ...) or signing with
+`validate_claims`. `claim` is the claim's name, as `claim_name` gives it
+(`"catu"`, `"catnip"`, `"moqt-reval"`, `"cnf"` ...). A request that a
+well-formed claim excludes fails with that claim's own error, such as
+`InvalidNetworkClaim` or `InvalidUriClaim`, and a claim that can't be judged
+for lack of context with `UnverifiedClaim`. So to tell an issuer's malformed
+token from a client the token excludes, match on `MalformedClaim`:
 
 ```rust
-token.check_well_formed(&options)?; // an error: the token itself is malformed
-token.verify_claims(&options)?;     // an error now: the request doesn't fit
+match token.verify_claims(&options) {
+    Ok(()) => { /* serve the request */ }
+    Err(Error::MalformedClaim { claim, .. }) => { /* malformed token: the issuer's bug, in `claim` */ }
+    Err(_) => { /* unauthorized: the request doesn't fit the token */ }
+}
 ```
 
-`check_well_formed` runs the token-only part of `verify_claims`: it checks
-each claim `verify_claims` would read with those options (restrictive claims
-unless `not_relevant`, the claims recipients MAY support when their context is
-given, and `moqt` with `verify_moqt`), including that every `catu` and `cath`
-regex compiles and every hash has its algorithm's length. It doesn't check
-`exp`, `nbf`, `iss` or `aud`.
+`verify_claims` reports the first check that fails, and checks `exp`, `nbf`,
+`iss` and `aud` before the CAT claims other than `catv`, so an expired token
+is `Expired` even if a claim is also malformed. Each claim is checked for its
+shape before it's compared with the request, or failed closed for missing
+context.
+
+`check_well_formed` runs the token-only part of `verify_claims`, for checking
+without a request: it checks each claim `verify_claims` would read with those
+options (restrictive claims unless `not_relevant`, the claims recipients MAY
+support when their context is given, and `moqt` with `verify_moqt`),
+including that every `catu` and `cath` regex compiles and every hash has its
+algorithm's length. It doesn't check `exp`, `nbf`, `iss` or `aud`. Its errors
+are always `MalformedClaim`, `UnsupportedVersion` or `InvalidOptions`.
 
 #### Non-conformant opt-outs
 
@@ -591,7 +607,10 @@ let result = TokenBuilder::new()
     .custom_cbor(cat_keys::CATREPLAY, CborValue::Integer(7)) // not 0, 1 or 2
     .validate_claims()
     .sign(b"my-secret-key-of-at-least-32-bytes");
-assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
+assert!(matches!(
+    result,
+    Err(Error::MalformedClaim { claim, .. }) if claim == "catreplay"
+));
 ```
 
 It checks every claim in the table marked "yes", with the checks verifiers
@@ -806,9 +825,11 @@ such as MoQ over native QUIC.
 Values are matched exactly as `catu` matches URI components, including its
 regular-expression rules and limits. Messages name the header but quote
 neither its value nor the claim's values and patterns, since either can be a
-credential (`Authorization`, `Cookie`). A claim that isn't a map of text keys to
-match conditions, or that lists a header twice (compared case-insensitively),
-is rejected with `Error::InvalidHeaderClaim`, as are failed matches.
+credential (`Authorization`, `Cookie`). A claim that isn't a map of header
+names (RFC 9110 tokens) to match conditions, or that lists a header twice
+(compared case-insensitively), is rejected with `Error::MalformedClaim`, and
+failed matches with `Error::InvalidHeaderClaim`. An empty claim is
+well-formed and restricts nothing.
 
 `cath::create` builds the claim from header names and the `catu` match
 helpers. It refuses a claim the verifier would reject, and what CTA-5007-B
@@ -856,7 +877,7 @@ If it matches nothing that could be checked, but the claim lists ASNs and no
 `UnverifiedClaim`. As CTA-5007-B §4.6.9 requires of an unencrypted token, a
 claim listing a full IP address, an IPv4 prefix longer than /24, an IPv6 prefix
 longer than /56, an ASN range or ASN 0 makes the token invalid
-(`InvalidNetworkClaim`). `catnip::parse` still decodes those forms, for
+(`MalformedClaim`). `catnip::parse` still decodes those forms, for
 inspection.
 
 That rule keeps precise client addresses out of tokens that often travel in
@@ -1023,7 +1044,7 @@ Notes for validators:
   matched, so `MoqtRequest::track(MoqtAction::SubscribeTracks, ns, track)`
   still ignores the track.
 - **Strict parsing.** A malformed `moqt` claim fails verification with
-  `Error::InvalidMoqtClaim`. It's never ignored. This includes a claim map with
+  `Error::MalformedClaim` (claim `"moqt"`, or `"moqt-reval"`). It's never ignored. This includes a claim map with
   any key other than 0, which the draft reserves for future scope restrictions.
 - **Default-deny.** With `verify_moqt(true)`, a token with no `moqt` claim
   authorizes no MoQ action, as draft-ietf-moq-c4m §2 requires.

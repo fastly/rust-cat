@@ -74,8 +74,10 @@ fn values_of_other_types_are_malformed() {
     ] {
         let token = with_catv(value).unwrap_or_else(|e| panic!("{what}: {e}"));
         match verify(&token) {
-            Err(Error::InvalidClaimValue(m)) => assert!(m.starts_with("catv"), "{what}: {m}"),
-            other => panic!("{what}: expected InvalidClaimValue, got {other:?}"),
+            Err(Error::MalformedClaim { claim, reason: m }) if claim == "catv" => {
+                assert!(m.contains("unsigned integer 1"), "{what}: {m}")
+            }
+            other => panic!("{what}: expected a malformed catv, got {other:?}"),
         }
         verify_skipping(&token).unwrap_or_else(|e| panic!("{what} skipped: {e}"));
     }

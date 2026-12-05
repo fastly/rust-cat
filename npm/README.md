@@ -71,12 +71,15 @@ returns a `Token`, or throws.
 untrusted until `token.verifySignature(alg, key)` and
 `token.verifyClaims(options)` pass.
 
-A claim's error code, such as `InvalidNetworkClaim`, covers both a malformed
-claim and a request the claim doesn't allow. To tell them apart, call
-`token.checkWellFormed(options)` first, with the same options: it checks the
-claims `verifyClaims` would read without comparing them with the request, so
-it throws only for a malformed token. Once it passes, an error from
-`verifyClaims` means the request, the time or the audience doesn't fit.
+A malformed claim, one the issuer shouldn't have minted, throws a
+`CatError` with code `MalformedClaim` and a `claim` naming it (`"catnip"`,
+`"catu"` ...), wherever it's read. A request a well-formed claim excludes
+throws that claim's own code, such as `InvalidNetworkClaim` or
+`InvalidUriClaim`. So to answer "malformed token" rather than "unauthorized",
+match on `MalformedClaim`. `token.checkWellFormed(options)` checks the claims
+`verifyClaims` would read with the same options without a request, and
+throws only `MalformedClaim` (or `UnsupportedVersion` for a `catv` naming
+another version).
 
 Options:
 
@@ -96,7 +99,7 @@ Options:
 | `headers` | request headers, checked against `cath`: a fetch `Headers` object, `[name, value]` pairs (one per field line), or an object of names to a value or array of values |
 | `alpn` | the TLS ALPN, checked against `catalpn` (which is ignored without it): a string or `Uint8Array`, `null` if over TLS but unknown, `false` if not over TLS. Unknown and no-TLS reject a `catalpn` token (`InvalidAlpnClaim`) |
 | `clientCountry`, `clientRegion` | the client's ISO 3166 country (`"US"`) and region (`"CA"`), checked against `catgeoiso3166` (ignored without them). A country code matches any of its regions; a region code needs that region (`InvalidGeoClaim`) |
-| `clientGeohash` | the client's geohash, checked against `geohash` (ignored without it) by prefix. Claim geohashes longer than 4 characters, or CRS-wrapped, are rejected (`InvalidGeoClaim`) |
+| `clientGeohash` | the client's geohash, checked against `geohash` (ignored without it) by prefix. Claim geohashes longer than 4 characters, or CRS-wrapped, are rejected (`MalformedClaim`); a client outside the claim with `InvalidGeoClaim` |
 | `allowUnencryptedPreciseGeohash` | accept `geohash` claims longer than 4 characters — **not CTA-5007-B conformant** |
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |
 | `allowUnencryptedPreciseCatnip` | accept `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token |
@@ -115,7 +118,7 @@ is accepted unless `audience` or `requireAud` is set. Setting
 `catv` is always checked too, before any other claim. A token without one is
 version 1. A `catv` other than the unsigned integer 1 is rejected:
 another version with `UnsupportedVersion`, and any other value with
-`InvalidClaimValue`. `skipCatvCheck` opts out.
+`MalformedClaim`. `skipCatvCheck` opts out.
 
 A token that restricts the request (`catu`, `catm`, `cath`, `catnip`,
 `catnetprint`) is checked against the context you pass: `uri`, `method`,
@@ -196,11 +199,10 @@ signToken(
 ```
 
 `signToken` checks the CAT claims the way verifiers do, and throws a
-`CatError` instead of signing a token they would reject: a `catreplay` other
-than 0, 1 or 2 (`InvalidClaimValue`), or a malformed `catm`
-(`InvalidMethodClaim`), `cath` (`InvalidHeaderClaim`), `catr`
-(`InvalidRenewalClaim`), `catif` or `catdpop`
-(`InvalidClaimValue`), or `catnip` (`InvalidNetworkClaim`; full addresses and
+`CatError` (`MalformedClaim`, with `claim` naming the claim) instead of
+signing a token they would reject: a `catreplay` other than 0, 1 or 2, or a
+malformed `catm`, `cath`, `catr`, `catif`, `catdpop` or `catnip` (full
+addresses and
 prefixes longer than /24 or /56 included, unless
 `allowUnencryptedPreciseCatnip` is set). With a `moqt` claim, given as
 `moqt` or in `claims` under `moqtLabels.moqt`, `catreplay` 1 (single
@@ -260,7 +262,7 @@ token.catuClaim();
 ```
 
 `catuClaim()` returns `undefined` without the claim, and throws a `CatError`
-(`InvalidUriClaim`) if it's malformed. It lists every component's matches in
+(`MalformedClaim`) if it's malformed. It lists every component's matches in
 an array, so its result can be passed back as `catu` and signs to the same
 bytes; a component listed with no match (`path: []`) restricts nothing. The text matches take
 strings, and `sha256` and `sha512_256` take a `Uint8Array` digest. A `regex`
@@ -303,13 +305,14 @@ decodeToken(bytes).cathClaim();
 ```
 
 `cathClaim()` returns `undefined` without the claim, and throws a `CatError`
-(`InvalidHeaderClaim`) if it's malformed, as `checkWellFormed` would: a
-header listed twice (ignoring case), or a regex or hash verifiers refuse. It
+(`MalformedClaim`) if it's malformed, as `checkWellFormed` would: a name
+that isn't an RFC 9110 token, a header listed twice (ignoring case), or a
+regex or hash verifiers refuse. It
 lists each header's matches in an array, under the name as the claim gives
 it, so its result can be passed back as `cath` and signs to the same bytes.
 
 `signToken` refuses what verifiers would reject or CTA-5007-B forbids
-issuing, with a `CatError` (`InvalidHeaderClaim`): no headers, a name that
+issuing, with a `CatError` (`MalformedClaim`): no headers, a name that
 isn't an RFC 9110 token, two names equal ignoring case, a regex verifiers
 refuse (including any string `groups` value), and a hash that isn't 32 bytes.
 Unknown match kinds, more than one match of a kind on a header, a value
@@ -372,7 +375,7 @@ actions.get(ClaimKey.Exp).status; // 307
 ```
 
 `catifClaim()` returns `undefined` without the claim, and throws a `CatError`
-(`InvalidClaimValue`) for a claim `signToken` would refuse. Its result is a
+(`MalformedClaim`) for a claim `signToken` would refuse. Its result is a
 `Map` keyed as `token.claims()` is (array keys are frozen arrays, so look one
 up by iterating), and token parts' claim sets are `Map`s whose integral
 floats, unlike `token.claims()`'s, stay `{ float: n }`. An action has
@@ -380,7 +383,7 @@ floats, unlike `token.claims()`'s, stay `{ float: n }`. An action has
 empty header map, which a `kid` needs before it), so the result can be passed
 back as `catif` and signs to the same bytes.
 
-`signToken` refuses, with a `CatError` (`InvalidClaimValue`), a status
+`signToken` refuses, with a `CatError` (`MalformedClaim`), a status
 outside 100–599, a header name that isn't an RFC 9110 token or that repeats
 ignoring case, a control character other than tab in a header value, an
 empty array of parts, more than 49 array elements in one action's headers
@@ -501,7 +504,11 @@ stays an array. `token.keyId` is the key ID as encoded (usually a
 Tokens that fail to decode, sign or verify throw an `Error` with
 `name === "CatError"` and a `code`, such as `"Expired"`,
 `"SignatureVerification"` or `"InvalidUriClaim"` (the `CatErrorCode` type
-lists them all). Bad arguments throw a `TypeError`.
+lists them all). A malformed claim has the code `"MalformedClaim"` and a
+`claim` property naming the claim; `claim` is `undefined` for every other
+code. A restrictive claim checked without the request detail it needs
+(`uri`, `method` ...) throws `"UnverifiedClaim"`. Bad arguments throw a
+`TypeError`.
 
 ```js
 // CTA-5007-B §4.6.10: if the token came in the URL, remove it without
@@ -518,6 +525,9 @@ try {
 } catch (e) {
   if (e.name === "CatError" && e.code === "Expired") {
     // ask for a new token
+  }
+  if (e.name === "CatError" && e.code === "MalformedClaim") {
+    // the issuer minted a bad token: e.claim names the claim
   }
   throw e;
 }

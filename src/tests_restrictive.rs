@@ -94,7 +94,7 @@ fn the_context_alone_runs_the_check() {
     // The 0.5 flags still work, and still require their context.
     assert!(matches!(
         token.verify_claims(&VerificationOptions::new().verify_catu(true)),
-        Err(Error::InvalidClaimValue(_))
+        Err(Error::UnverifiedClaim(m)) if m.contains("No URI provided")
     ));
 }
 

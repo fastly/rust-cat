@@ -37,6 +37,14 @@ fn verify(token: &Token, headers: &[(&str, &str)]) -> Result<(), Error> {
     token.verify_claims(&VerificationOptions::new().request_headers(headers.iter().copied()))
 }
 
+/// The reason of the `Error::MalformedClaim` for cath that `result` fails
+/// with
+#[track_caller]
+fn malformed_message(result: Result<(), Error>) -> String {
+    Error::malformed_reason(result, "cath")
+}
+
+#[track_caller]
 fn header_claim_message(result: Result<(), Error>) -> String {
     match result {
         Err(Error::InvalidHeaderClaim(msg)) => msg,
@@ -163,7 +171,8 @@ fn cookie_lines_are_joined_with_a_semicolon() {
 #[test]
 fn messages_name_the_header_but_quote_neither_side() {
     // Header values can be credentials, and so can the claim's own values
-    // and patterns, so mismatch messages quote neither.
+    // and patterns, so mismatch messages quote neither, and neither do
+    // messages for a malformed claim (the unclosed group).
     let secret = "Bearer s3cr3t-value";
     for conditions in [
         matches(vec![(match_types::EXACT, text("Bearer t0ken-in-claim"))]),
@@ -185,7 +194,10 @@ fn messages_name_the_header_but_quote_neither_side() {
         )]),
     ] {
         let token = cath(vec![("Authorization", conditions)]);
-        let msg = header_claim_message(verify(&token, &[("Authorization", secret)]));
+        let msg = match verify(&token, &[("Authorization", secret)]) {
+            Err(e @ (Error::InvalidHeaderClaim(_) | Error::MalformedClaim { .. })) => e.to_string(),
+            other => panic!("expected a cath error, got {other:?}"),
+        };
         assert!(msg.contains("header Authorization"), "{msg}");
         assert!(!msg.contains("s3cr3t"), "{msg}");
         assert!(!msg.contains("t0ken"), "{msg}");
@@ -196,6 +208,15 @@ fn messages_name_the_header_but_quote_neither_side() {
 fn hash_and_regex_matches_apply_to_header_values() {
     use hmac_sha256::Hash;
     let value = "tenant-42";
+    let hashed = cath(vec![(
+        "X-Tenant",
+        matches(vec![(
+            match_types::SHA256,
+            CborValue::Bytes(Hash::hash(value.as_bytes()).to_vec()),
+        )]),
+    )]);
+    verify(&hashed, &[("X-Tenant", value)]).unwrap();
+    header_claim_message(verify(&hashed, &[("X-Tenant", "tenant-43")]));
     let token = cath(vec![(
         "X-Tenant",
         matches(vec![
@@ -209,9 +230,10 @@ fn hash_and_regex_matches_apply_to_header_values() {
             ),
         ]),
     )]);
-    header_claim_message(verify(&token, &[("X-Tenant", "tenant-43")]));
-    // The regex has no group, so the null group value is one too many.
-    let msg = header_claim_message(verify(&token, &[("X-Tenant", value)]));
+    // The regex has no group, so the null group value is one too many,
+    // whatever the header holds.
+    malformed_message(verify(&token, &[("X-Tenant", "tenant-43")]));
+    let msg = malformed_message(verify(&token, &[("X-Tenant", value)]));
     assert_eq!(
         msg,
         "Regex pattern for header X-Tenant has 0 groups but the CATH claim lists 1 group values"
@@ -223,7 +245,7 @@ fn hash_and_regex_matches_apply_to_header_values() {
             CborValue::Array(vec![text(r"^tenant-\d+$")]),
         )]),
     )]);
-    let msg = header_claim_message(verify(&token, &[("X-Tenant", value)]));
+    let msg = malformed_message(verify(&token, &[("X-Tenant", value)]));
     assert!(
         msg.starts_with("Unsupported CATH regex syntax for header X-Tenant: "),
         "{msg}"
@@ -284,7 +306,7 @@ fn malformed_claims_are_rejected_before_any_match() {
         ),
     ] {
         assert_eq!(
-            header_claim_message(verify(&token(claim.clone()), &headers)),
+            malformed_message(verify(&token(claim.clone()), &headers)),
             expected,
             "{claim:?}"
         );
@@ -416,7 +438,7 @@ fn a_malformed_regex_is_reported_before_any_header_is_checked() {
         ),
     ]);
     for headers in [&[][..], &[("A", "other")], &[("A", "v"), ("B", "1")]] {
-        let msg = header_claim_message(verify(&token, headers));
+        let msg = malformed_message(verify(&token, headers));
         assert!(
             msg.starts_with("Unsupported CATH regex syntax for header B"),
             "{msg}"
@@ -487,8 +509,10 @@ fn the_builder_refuses_what_issuers_must_not_issue() {
         ),
     ] {
         match result {
-            Err(Error::InvalidHeaderClaim(msg)) => assert_eq!(msg, expected),
-            other => panic!("expected InvalidHeaderClaim({expected}), got {other:?}"),
+            Err(Error::MalformedClaim { claim, reason }) if claim == "cath" => {
+                assert_eq!(reason, expected)
+            }
+            other => panic!("expected a malformed cath ({expected}), got {other:?}"),
         }
     }
 }
@@ -516,7 +540,10 @@ fn validate_claims_checks_a_hand_built_cath() {
     ] {
         sign(bad.clone(), false).unwrap();
         assert!(
-            matches!(sign(bad.clone(), true), Err(Error::InvalidHeaderClaim(_))),
+            matches!(
+                sign(bad.clone(), true),
+                Err(Error::MalformedClaim { claim, .. }) if claim == "cath"
+            ),
             "{bad:?}"
         );
     }
@@ -615,18 +642,15 @@ fn cath_claim_rejects_what_the_verifier_rejects_without_quoting_patterns() {
             CborValue::map([("Bearer t0ken", text("x"))]),
         )]),
     ] {
-        let msg = match token(claim.clone()).cath_claim() {
-            Err(Error::InvalidHeaderClaim(msg)) => msg,
-            other => panic!("expected InvalidHeaderClaim, got {other:?}"),
-        };
+        let result = token(claim.clone()).cath_claim();
+        let msg = result.as_ref().map(drop).unwrap_err().to_string();
+        malformed_message(result.map(drop));
         assert!(!msg.contains("t0ken"), "{msg}");
         // check_well_formed reads the claim with the same parser.
-        let msg = match token(claim.clone())
-            .check_well_formed(&VerificationOptions::new().request_headers([("A", "b")]))
-        {
-            Err(Error::InvalidHeaderClaim(msg)) => msg,
-            other => panic!("expected InvalidHeaderClaim, got {other:?}"),
-        };
+        let result = token(claim.clone())
+            .check_well_formed(&VerificationOptions::new().request_headers([("A", "b")]));
+        let msg = result.as_ref().unwrap_err().to_string();
+        malformed_message(result);
         assert!(!msg.contains("t0ken"), "{msg}");
     }
     let array_group = CborValue::map([(
@@ -641,7 +665,9 @@ fn cath_claim_rejects_what_the_verifier_rejects_without_quoting_patterns() {
     )]);
     assert!(matches!(
         token(array_group).cath_claim(),
-        Err(Error::InvalidHeaderClaim(m)) if m == "Malformed CATH regex group value for header Authorization: expected text or null, got an array"
+        Err(Error::MalformedClaim { claim, reason: m })
+            if claim == "cath"
+                && m == "Malformed CATH regex group value for header Authorization: expected text or null, got an array"
     ));
 }
 
@@ -664,6 +690,7 @@ fn catu_messages_still_quote_a_bad_group_value() {
         .unwrap();
     assert!(matches!(
         token.catu_claim(),
-        Err(Error::InvalidUriClaim(m)) if m.ends_with("got Integer(1)")
+        Err(Error::MalformedClaim { claim, reason: m })
+            if claim == "catu" && m.ends_with("got Integer(1)")
     ));
 }

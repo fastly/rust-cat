@@ -265,9 +265,9 @@ impl UriMatch {
         let MatchTarget {
             claim,
             name,
-            invalid,
             redact,
         } = *target;
+        let invalid = |message: String| target.malformed(message);
         let malformed = || invalid(format!("Malformed {claim} match type {key} for {name}"));
         let text = || match value {
             CborValue::Text(text) => Ok(text.clone()),
@@ -371,7 +371,7 @@ impl CatuClaim {
     /// The component must satisfy every match added to it. It holds at most
     /// one match of each type, since match types are CBOR map keys, so adding
     /// a second match of a type the component already has fails with
-    /// [`Error::InvalidUriClaim`]. Replacing the first would silently drop a
+    /// [`Error::MalformedClaim`]. Replacing the first would silently drop a
     /// restriction the caller wrote, and the token would allow more than
     /// intended.
     pub fn with(mut self, component: UriComponent, m: UriMatch) -> Result<Self, Error> {
@@ -431,7 +431,7 @@ impl CatuClaim {
 
     /// Parse a claim from a CBOR value
     ///
-    /// Returns [`Error::InvalidUriClaim`], with the verifier's message, if the
+    /// Returns [`Error::MalformedClaim`], with the verifier's message, if the
     /// claim isn't a map of components to maps of matches, names a component
     /// or match type CTA-5007-B doesn't define, or holds a match value of the
     /// wrong type (text for the text and regex matches, bytes for the hash
@@ -457,7 +457,6 @@ impl CatuClaim {
             let target = MatchTarget {
                 claim: "CATU",
                 name: &name,
-                invalid,
                 redact: false,
             };
             components.insert(component, parse_matches(conditions, &target)?);
@@ -474,13 +473,19 @@ pub(crate) struct MatchTarget<'a> {
     /// What the matches apply to: a URI component (`"path"`) or a header
     /// (`"header user-agent"`)
     pub name: &'a str,
-    /// The error for a malformed claim
-    pub invalid: fn(String) -> Error,
     /// Leave the claim's values out of messages, naming only their kind: a
     /// cath match, regex group value or match key can hold a credential
     /// (`Authorization`, `Cookie`). The match type code and the name are
     /// still given.
     pub redact: bool,
+}
+
+impl MatchTarget<'_> {
+    /// The error for a malformed claim: an `Error::MalformedClaim` naming
+    /// the claim (`catu` or `cath`)
+    fn malformed(&self, message: String) -> Error {
+        Error::malformed(&self.claim.to_ascii_lowercase(), message)
+    }
 }
 
 /// Reads a map of match conditions (CTA-5007-B 4.6.10's `match`, used by
@@ -510,5 +515,5 @@ fn int_map(entries: impl IntoIterator<Item = (i32, CborValue)>) -> CborValue {
 }
 
 fn invalid(message: String) -> Error {
-    Error::InvalidUriClaim(message)
+    Error::malformed("catu", message)
 }

@@ -565,7 +565,7 @@ fn test_moqt_malformed_claims_are_rejected() {
         assert!(
             matches!(
                 MoqtClaim::from_cbor(&value),
-                Err(Error::InvalidMoqtClaim(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "moqt"
             ),
             "{name} should be rejected"
         );
@@ -573,7 +573,7 @@ fn test_moqt_malformed_claims_are_rejected() {
         let token = signed(TokenBuilder::new().custom_cbor(moqt_keys::MOQT, value));
         let result = token.verify_claims(&options(track(Subscribe, &["a"], "t")));
         assert!(
-            matches!(result, Err(Error::InvalidMoqtClaim(_))),
+            matches!(result, Err(Error::MalformedClaim { claim, .. }) if claim == "moqt"),
             "{name} should fail verification"
         );
     }
@@ -661,7 +661,7 @@ fn test_moqt_verify_requires_request() {
         .verify_moqt(true);
     assert!(matches!(
         token.verify_claims(&options),
-        Err(Error::InvalidClaimValue(_))
+        Err(Error::UnverifiedClaim(m)) if m.contains("No MoQ request")
     ));
 }
 
@@ -700,7 +700,7 @@ fn test_moqt_reval_handling() {
     );
     assert!(matches!(
         token.verify_claims(&options(request())),
-        Err(Error::InvalidMoqtClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "moqt-reval"
     ));
 }
 
@@ -931,8 +931,10 @@ fn test_moqt_claim_encodes_as_map() {
 fn test_moqt_draft01_array_form_is_rejected() {
     let legacy = arr(vec![arr(vec![ints(&[4])])]);
     match MoqtClaim::from_cbor(&legacy) {
-        Err(Error::InvalidMoqtClaim(msg)) => assert!(msg.contains("draft-ietf-moq-c4m-01")),
-        other => panic!("expected InvalidMoqtClaim, got {other:?}"),
+        Err(Error::MalformedClaim { claim, reason }) if claim == "moqt" => {
+            assert!(reason.contains("draft-ietf-moq-c4m-01"))
+        }
+        other => panic!("expected a malformed moqt claim, got {other:?}"),
     }
 }
 
@@ -999,7 +1001,7 @@ fn test_moqt_catreplay_single_connection_requires_cti_exp_and_a_stated_binding()
         assert!(
             matches!(
                 build(cti, exp).verify_claims(&first_use()),
-                Err(Error::InvalidClaimValue(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catreplay"
             ),
             "cti={cti} exp={exp} should be rejected"
         );
@@ -1760,7 +1762,7 @@ fn test_draft02_token_hmac_full() {
         assert!(
             matches!(
                 token.verify_claims(&options),
-                Err(Error::InvalidNetworkClaim(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
             ),
             "{relay}"
         );

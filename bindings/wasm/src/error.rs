@@ -1,7 +1,8 @@
 //! Errors thrown to JavaScript.
 //!
 //! Library errors become an `Error` named `"CatError"` with a stable `code`
-//! (the Rust variant name, listed in the `CatErrorCode` TypeScript type). Bad
+//! (the Rust variant name, listed in the `CatErrorCode` TypeScript type) and,
+//! for `MalformedClaim`, a `claim` naming the malformed claim. Bad
 //! arguments, such as a misspelled option or a value CBOR can't hold, are
 //! thrown as a plain `TypeError`.
 
@@ -34,15 +35,14 @@ pub fn code(error: &Error) -> &'static str {
         Error::InvalidAudience => "InvalidAudience",
         Error::InvalidClaimValue(_) => "InvalidClaimValue",
         Error::InvalidRegisteredClaim(_) => "InvalidRegisteredClaim",
+        Error::MalformedClaim { .. } => "MalformedClaim",
         Error::InvalidUriClaim(_) => "InvalidUriClaim",
         Error::InvalidHeaderClaim(_) => "InvalidHeaderClaim",
         Error::InvalidAlpnClaim(_) => "InvalidAlpnClaim",
         Error::InvalidGeoClaim(_) => "InvalidGeoClaim",
         Error::InvalidMethodClaim(_) => "InvalidMethodClaim",
-        Error::InvalidRenewalClaim(_) => "InvalidRenewalClaim",
         Error::ReplayViolation(_) => "ReplayViolation",
         Error::InvalidNetworkFingerprintClaim(_) => "InvalidNetworkFingerprintClaim",
-        Error::InvalidMoqtClaim(_) => "InvalidMoqtClaim",
         Error::MoqtNotAuthorized(_) => "MoqtNotAuthorized",
         Error::MoqtRevalidationUnsupported(_) => "MoqtRevalidationUnsupported",
         Error::MoqtDpopRequired(_) => "MoqtDpopRequired",
@@ -64,6 +64,9 @@ pub fn cat_error(error: Error) -> JsValue {
     js.set_name("CatError");
     // Setting a property on a fresh Error object can't fail.
     let _ = Reflect::set(&js, &"code".into(), &code(&error).into());
+    if let Error::MalformedClaim { claim, .. } = &error {
+        let _ = Reflect::set(&js, &"claim".into(), &claim.into());
+    }
     js.into()
 }
 

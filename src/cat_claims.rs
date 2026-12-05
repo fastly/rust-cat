@@ -164,9 +164,9 @@ pub mod catnetprint {
 
     /// Checks a CATNETPRINT claim's shape as `Token::verify_claims` reads
     /// it: a map with an integer fingerprint type and a text fingerprint
-    /// value. Fails with `Error::InvalidNetworkFingerprintClaim`.
+    /// value. Fails with `Error::MalformedClaim`.
     pub(crate) fn check(value: &CborValue) -> Result<(), Error> {
-        let invalid = |why: &str| Error::InvalidNetworkFingerprintClaim(why.to_string());
+        let invalid = |why: &str| Error::malformed("catnetprint", why);
         let CborValue::Map(map) = value else {
             return Err(invalid("CATNETPRINT claim is not a map"));
         };
@@ -299,7 +299,7 @@ pub mod catr {
     ///
     /// The parameters are checked against CTA-5007-B 4.9.2, so a recipient
     /// following the spec doesn't refuse to renew the token. Fails with
-    /// `Error::InvalidRenewalClaim` when:
+    /// `Error::MalformedClaim` when:
     /// - the renewal type (0) or expiration extension (1) is missing, or
     ///   either is of the wrong type; the extension and the renewal deadline
     ///   (2) must be non-negative numbers;
@@ -327,10 +327,9 @@ pub mod catr {
     }
 
     /// Checks a CATR claim as [`create`] does, failing with
-    /// `Error::InvalidRenewalClaim`; a value that isn't a map fails too
+    /// `Error::MalformedClaim`; a value that isn't a map fails too
     pub(crate) fn validate(value: &CborValue) -> Result<(), crate::error::Error> {
-        let invalid =
-            |why: String| crate::error::Error::InvalidRenewalClaim(format!("catr: {why}"));
+        let invalid = |why: String| crate::error::Error::malformed("catr", why);
         let CborValue::Map(params) = value else {
             return Err(invalid(format!(
                 "expected a map of renewal parameters, got {value:?}"
@@ -724,7 +723,7 @@ pub mod catm {
     ///
     /// Methods are compared case-sensitively, so list them as clients send
     /// them (standard methods are uppercase). Fails with
-    /// `Error::InvalidMethodClaim` for an empty list (CTA-5007-B 4.6.11 is
+    /// `Error::MalformedClaim` for an empty list (CTA-5007-B 4.6.11 is
     /// `[ + tstr ]`) or more than [`MAX_CATM_METHODS`] methods, which
     /// verifiers reject.
     ///
@@ -744,15 +743,16 @@ pub mod catm {
     /// Checks a CATM claim's shape as verifiers do (CTA-5007-B 4.6.11,
     /// `[ + tstr ]`), returning the listed methods
     ///
-    /// Fails with `Error::InvalidMethodClaim` for a value that isn't an
+    /// Fails with `Error::MalformedClaim` for a value that isn't an
     /// array, an empty array, more than [`MAX_CATM_METHODS`] members, or a
     /// member that isn't text.
     ///
     /// [`MAX_CATM_METHODS`]: crate::token::MAX_CATM_METHODS
     pub(crate) fn validate(value: &CborValue) -> Result<&[CborValue], crate::error::Error> {
         let CborValue::Array(methods) = value else {
-            return Err(crate::error::Error::InvalidMethodClaim(
-                "CATM claim is not an array".to_string(),
+            return Err(crate::error::Error::malformed(
+                "catm",
+                "CATM claim is not an array",
             ));
         };
         validate_methods(methods)?;
@@ -764,9 +764,10 @@ pub mod catm {
         use crate::error::Error;
         check_count(methods.len())?;
         if let Some(bad) = methods.iter().find(|m| !matches!(m, CborValue::Text(_))) {
-            return Err(Error::InvalidMethodClaim(format!(
-                "CATM members must be text, got {bad:?}"
-            )));
+            return Err(Error::malformed(
+                "catm",
+                format!("CATM members must be text, got {bad:?}"),
+            ));
         }
         Ok(())
     }
@@ -778,14 +779,15 @@ pub mod catm {
     fn check_count(count: usize) -> Result<(), crate::error::Error> {
         use crate::{error::Error, token::MAX_CATM_METHODS};
         if count == 0 {
-            return Err(Error::InvalidMethodClaim(
-                "CATM claim lists no methods".to_string(),
-            ));
+            return Err(Error::malformed("catm", "CATM claim lists no methods"));
         }
         if count > MAX_CATM_METHODS {
-            return Err(Error::InvalidMethodClaim(format!(
-                "CATM claim lists {count} methods; at most {MAX_CATM_METHODS} are processed"
-            )));
+            return Err(Error::malformed(
+                "catm",
+                format!(
+                    "CATM claim lists {count} methods; at most {MAX_CATM_METHODS} are processed"
+                ),
+            ));
         }
         Ok(())
     }
@@ -798,7 +800,7 @@ pub mod catreplay {
 
     /// Creates a CATREPLAY claim with the specified value
     ///
-    /// Fails with `Error::InvalidClaimValue` for a value CTA-5007-B 4.6.6
+    /// Fails with `Error::MalformedClaim` for a value CTA-5007-B 4.6.6
     /// doesn't define: only 0 (permitted), 1 (prohibited) and 2 (reuse
     /// detection) are.
     pub fn create(value: i32) -> Result<CborValue, crate::error::Error> {
@@ -809,14 +811,15 @@ pub mod catreplay {
 
     /// Checks a CATREPLAY claim as verifiers do, returning its value
     ///
-    /// Fails with `Error::InvalidClaimValue` for a value that isn't an
+    /// Fails with `Error::MalformedClaim` for a value that isn't an
     /// integer, or isn't one of the values CTA-5007-B 4.6.6 defines (0, 1
     /// and 2).
     pub(crate) fn validate(value: &CborValue) -> Result<i32, crate::error::Error> {
         let CborValue::Integer(v) = value else {
-            return Err(crate::error::Error::InvalidClaimValue(format!(
-                "catreplay must be an integer, got {value:?}"
-            )));
+            return Err(crate::error::Error::malformed(
+                "catreplay",
+                format!("catreplay must be an integer, got {value:?}"),
+            ));
         };
         match i32::try_from(*v) {
             Ok(
@@ -824,9 +827,10 @@ pub mod catreplay {
                 | replay_values::PROHIBITED
                 | replay_values::REUSE_DETECTION),
             ) => Ok(v),
-            _ => Err(crate::error::Error::InvalidClaimValue(format!(
-                "catreplay {v} isn't defined; use 0, 1 or 2"
-            ))),
+            _ => Err(crate::error::Error::malformed(
+                "catreplay",
+                format!("catreplay {v} isn't defined; use 0, 1 or 2"),
+            )),
         }
     }
 
@@ -921,7 +925,7 @@ pub mod catnip {
         /// A prefix's host bits are cleared, so `10.1.2.3/8` becomes
         /// `10.0.0.0/8`.
         pub fn parse(s: &str) -> Result<Self, Error> {
-            let invalid = || Error::InvalidClaimValue(format!("invalid catnip entry: {s:?}"));
+            let invalid = || Error::malformed("catnip", format!("invalid catnip entry: {s:?}"));
             if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
                 return s.parse().map(Self::Asn).map_err(|_| invalid());
             }
@@ -939,9 +943,10 @@ pub mod catnip {
         pub fn prefix(addr: IpAddr, len: u8) -> Result<Self, Error> {
             let max = if addr.is_ipv4() { 32 } else { 128 };
             if len > max {
-                return Err(Error::InvalidClaimValue(format!(
-                    "catnip prefix length {len} exceeds {max}"
-                )));
+                return Err(Error::malformed(
+                    "catnip",
+                    format!("catnip prefix length {len} exceeds {max}"),
+                ));
             }
             let mut bytes = ip_bytes(addr);
             mask(&mut bytes, len);
@@ -983,7 +988,7 @@ pub mod catnip {
 
         fn validate(&self) -> Result<(), Error> {
             let invalid =
-                |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
+                |why: &str| Error::malformed("catnip", format!("invalid catnip entry: {why}"));
             match *self {
                 Self::Prefix(addr, len) => {
                     let max = if addr.is_ipv4() { 32 } else { 128 };
@@ -1016,7 +1021,7 @@ pub mod catnip {
         /// includes one. [`NetworkIdentifier::to_cbor`] never writes them.
         pub fn from_cbor(value: &CborValue) -> Result<Self, Error> {
             let invalid =
-                |why: &str| Error::InvalidClaimValue(format!("invalid catnip entry: {why}"));
+                |why: &str| Error::malformed("catnip", format!("invalid catnip entry: {why}"));
             match value {
                 CborValue::Integer(asn) => u32::try_from(*asn)
                     .map(Self::Asn)
@@ -1132,7 +1137,7 @@ pub mod catnip {
     /// ```
     ///
     /// The claim is checked with [`parse_strict`], the same check verifiers
-    /// apply by default, so it fails (with `Error::InvalidNetworkClaim`) for
+    /// apply by default, so it fails (with `Error::MalformedClaim`) for
     /// a full address, a longer prefix, an ASN range or ASN 0. For an
     /// encrypted token, or a deployment that deliberately binds tokens to an
     /// exact address, use [`create_allowing_precise`].
@@ -1196,9 +1201,7 @@ pub mod catnip {
     pub fn parse(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
         match value {
             CborValue::Array(entries) => entries.iter().map(NetworkIdentifier::from_cbor).collect(),
-            _ => Err(Error::InvalidClaimValue(
-                "catnip claim must be an array".to_string(),
-            )),
+            _ => Err(Error::malformed("catnip", "catnip claim must be an array")),
         }
     }
 
@@ -1218,7 +1221,7 @@ pub mod catnip {
     ///   CTA-5007-B doesn't define;
     /// - ASN 0, which isn't positive.
     ///
-    /// All errors are `Error::InvalidNetworkClaim`. See
+    /// All errors are `Error::MalformedClaim`. See
     /// [`parse_allowing_precise`] for the non-conformant form that accepts
     /// full addresses and longer prefixes.
     pub fn parse_strict(value: &CborValue) -> Result<Vec<NetworkIdentifier>, Error> {
@@ -1246,7 +1249,7 @@ pub mod catnip {
     }
 
     fn parse_cta(value: &CborValue, allow_precise: bool) -> Result<Vec<NetworkIdentifier>, Error> {
-        let invalid = |why: String| Error::InvalidNetworkClaim(why);
+        let invalid = |why: String| Error::malformed("catnip", why);
         let CborValue::Array(entries) = value else {
             return Err(invalid("catnip claim must be an array".to_string()));
         };
@@ -1257,8 +1260,7 @@ pub mod catnip {
         entries
             .iter()
             .map(|entry| {
-                let id =
-                    NetworkIdentifier::from_cbor(entry).map_err(|e| invalid(format!("{e}")))?;
+                let id = NetworkIdentifier::from_cbor(entry)?;
                 match id {
                     NetworkIdentifier::Prefix(..) | NetworkIdentifier::Address(_)
                         if allow_precise => {}
@@ -1345,7 +1347,7 @@ pub mod catgeoiso3166 {
     /// by `-` and an ISO 3166-2 region code for that country, such as `US`
     /// or `US-CA` (CTA-5007-B 4.6.14). Codes are matched case-insensitively,
     /// as the spec's own examples use lowercase (`fr`), and kept exactly as
-    /// given. Fails with `Error::InvalidClaimValue` for an empty list (the
+    /// given. Fails with `Error::MalformedClaim` for an empty list (the
     /// claim is `[ + tstr ]`), a country code that isn't one of the
     /// officially assigned ISO 3166-1 codes (or `XK`, Kosovo; see
     /// [`ISO_3166_1_ALPHA_2`]), or a region that isn't 1 to 3
@@ -1357,9 +1359,7 @@ pub mod catgeoiso3166 {
             .into_iter()
             .map(|code| CborValue::Text(code.to_string()))
             .collect();
-        parse(&CborValue::Array(claim.clone())).map_err(|why| {
-            crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}"))
-        })?;
+        parse(&CborValue::Array(claim.clone())).map_err(malformed)?;
         Ok(claim)
     }
 
@@ -1416,21 +1416,14 @@ pub mod catgeoiso3166 {
             .collect()
     }
 
-    /// Checks a CATGEOISO3166 claim at sign time, as [`create`] does
+    /// Checks a CATGEOISO3166 claim as [`create`] and [`verify`] do,
+    /// failing with `Error::MalformedClaim`
     pub(crate) fn validate(value: &CborValue) -> Result<(), crate::error::Error> {
-        parse(value)
-            .map(drop)
-            .map_err(|why| crate::error::Error::InvalidClaimValue(format!("catgeoiso3166: {why}")))
+        parse(value).map(drop).map_err(malformed)
     }
 
-    fn invalid(why: String) -> crate::error::Error {
-        crate::error::Error::InvalidGeoClaim(format!("catgeoiso3166: {why}"))
-    }
-
-    /// Checks a CATGEOISO3166 claim's shape as [`verify`] does, failing with
-    /// `Error::InvalidGeoClaim`
-    pub(crate) fn check(value: &CborValue) -> Result<(), crate::error::Error> {
-        parse(value).map(drop).map_err(invalid)
+    fn malformed(why: String) -> crate::error::Error {
+        crate::error::Error::malformed("catgeoiso3166", why)
     }
 
     /// Checks a CATGEOISO3166 claim (CTA-5007-B 4.6.14) against the
@@ -1439,14 +1432,14 @@ pub mod catgeoiso3166 {
     /// A country code matches a client in that country, whatever its
     /// region; a code with a region needs the client to be known to be in
     /// that region. Codes compare case-insensitively. A claim with an
-    /// invalid code makes the token invalid. Fails with
-    /// `Error::InvalidGeoClaim`.
+    /// invalid code makes the token invalid (`Error::MalformedClaim`). A
+    /// client the claim doesn't list fails with `Error::InvalidGeoClaim`.
     pub(crate) fn verify(
         value: &CborValue,
         country: &str,
         region: Option<&str>,
     ) -> Result<(), crate::error::Error> {
-        let codes = parse(value).map_err(invalid)?;
+        let codes = parse(value).map_err(malformed)?;
         let matches = codes.iter().any(|code| {
             code.country.eq_ignore_ascii_case(country)
                 && match (&code.region, region) {
@@ -1458,8 +1451,8 @@ pub mod catgeoiso3166 {
         if matches {
             Ok(())
         } else {
-            Err(invalid(format!(
-                "the client's location ({}) isn't one the token lists",
+            Err(crate::error::Error::InvalidGeoClaim(format!(
+                "catgeoiso3166: the client's location ({}) isn't one the token lists",
                 match region {
                     Some(region) => format!("{country}-{region}"),
                     None => format!("{country}, region unknown"),
@@ -1574,7 +1567,7 @@ pub mod catdpop {
 
     /// Parses and checks a `catdpop` claim (CTA-5007-B 4.8.2)
     ///
-    /// Rejected with `Error::InvalidClaimValue`: a claim that isn't a map; a
+    /// Rejected with `Error::MalformedClaim`: a claim that isn't a map; a
     /// `crit` that isn't an array of integers, lists -1, 0 or 1 (which are
     /// always understood), or lists any other setting, since this crate
     /// understands only `window` and `jti`; and a `window` or `jti` that isn't
@@ -1582,7 +1575,7 @@ pub mod catdpop {
     /// reason to reject, as the spec requires: a `jti` value other than 0 or 1
     /// is treated as 0. Other settings are ignored unless listed in `crit`.
     pub fn parse(value: &CborValue) -> Result<DpopSettings, Error> {
-        let invalid = |why: String| Error::InvalidClaimValue(format!("catdpop: {why}"));
+        let invalid = |why: String| Error::malformed("catdpop", why);
         let CborValue::Map(settings) = value else {
             return Err(invalid("expected a map of settings".to_string()));
         };
@@ -1809,7 +1802,7 @@ pub mod catif {
     /// Creates a CATIF claim from actions, each keyed by the claim key, or
     /// array of claim keys, whose failure it responds to
     ///
-    /// Fails with `Error::InvalidClaimValue` for what CTA-5007-B 4.9.1
+    /// Fails with `Error::MalformedClaim` for what CTA-5007-B 4.9.1
     /// doesn't allow, or recipients needn't process:
     ///
     /// - a key that's an empty array or holds another array, or a key given
@@ -1865,7 +1858,7 @@ pub mod catif {
     /// Checks a CATIF claim as [`create`] does, such as one read from a
     /// token
     ///
-    /// Fails with `Error::InvalidClaimValue` for anything [`create`] refuses,
+    /// Fails with `Error::MalformedClaim` for anything [`create`] refuses,
     /// and for a value that isn't a map of keys to `[status, ? headers,
     /// ? kid]` actions. On success, the claim has that shape: each status is
     /// an integer from 100 to 599, the headers (when present) a map of text
@@ -2050,7 +2043,7 @@ pub mod catif {
     }
 
     fn invalid(why: String) -> Error {
-        Error::InvalidClaimValue(format!("catif: {why}"))
+        Error::malformed("catif", why)
     }
 }
 
@@ -2097,11 +2090,15 @@ pub mod cath {
         pub regexes: Vec<Option<regex_lite::Regex>>,
     }
 
-    /// Parses a cath claim as the verifier does: a map of text keys to match
-    /// conditions, no two keys equal ignoring case, every regex valid.
-    /// Fails with `Error::InvalidHeaderClaim`.
+    /// Parses a cath claim as the verifier does: a map of header names
+    /// (RFC 9110 field-name tokens) to match conditions, no two names equal
+    /// ignoring case, every regex valid. Fails with `Error::MalformedClaim`.
+    ///
+    /// An empty map is well-formed (4.6.13's CDDL is `{ * text => match }`);
+    /// it restricts nothing, and only [`create`] and [`validate`], the
+    /// issuer-side checks, refuse it.
     pub(crate) fn parse(value: &CborValue) -> Result<Vec<Member<'_>>, Error> {
-        let invalid = |message: String| Err(Error::InvalidHeaderClaim(message));
+        let invalid = |message: String| Err(Error::malformed("cath", message));
         let CborValue::Map(map) = value else {
             return invalid("CATH claim is not a map".to_string());
         };
@@ -2113,6 +2110,13 @@ pub mod cath {
                     "CATH claim keys are header names (text), got {key}"
                 ));
             };
+            // The keys are header names (4.6.13), and RFC 9110 5.1 makes a
+            // field name a token: a key that isn't one names no header a
+            // request can have, so the claim is malformed, not unmatched.
+            // Header names aren't secret, so the name is quoted.
+            if !super::catr::is_token(name) {
+                return invalid(format!("CATH claim key {name:?} isn't a valid header name"));
+            }
             // 4.6.13: a recipient MAY consider a token whose keys match
             // case-insensitively invalid; which one applies would be
             // ambiguous, so it is.
@@ -2130,7 +2134,6 @@ pub mod cath {
                 &MatchTarget {
                     claim: "CATH",
                     name: &label,
-                    invalid: Error::InvalidHeaderClaim,
                     redact: true,
                 },
             )?;
@@ -2152,7 +2155,7 @@ pub mod cath {
     /// maps to require several; an empty map requires only that the header
     /// be present and non-empty.
     ///
-    /// Fails with `Error::InvalidHeaderClaim` for a claim the verifier
+    /// Fails with `Error::MalformedClaim` for a claim the verifier
     /// rejects, or that CTA-5007-B 4.6.13 forbids issuing:
     ///
     /// - no headers;
@@ -2170,9 +2173,13 @@ pub mod cath {
             let key = MapKey::Text(name.clone());
             // An equal name would replace this one in the map unseen.
             if map.contains_key(&key) {
-                return Err(Error::InvalidHeaderClaim(format!(
-                    "CATH claim lists header {name} more than once (names are case-insensitive)"
-                )));
+                return Err(Error::malformed(
+                    "cath",
+                    format!(
+                        "CATH claim lists header {name} more than once (names are \
+                         case-insensitive)"
+                    ),
+                ));
             }
             map.insert(key, CborValue::map(conditions));
         }
@@ -2181,22 +2188,14 @@ pub mod cath {
         Ok(claim)
     }
 
-    /// Checks a CATH claim as [`create`] does
+    /// Checks a CATH claim as [`create`] does: [`parse`]'s checks, which
+    /// are verifiers' (header names, duplicates, regexes and hash lengths),
+    /// and, for issuers only, at least one header
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
-        let invalid = |message: String| Err(Error::InvalidHeaderClaim(message));
         let members = parse(value)?;
         if members.is_empty() {
-            return invalid("CATH claim lists no headers".to_string());
+            return Err(Error::malformed("cath", "CATH claim lists no headers"));
         }
-        for member in &members {
-            if !super::catr::is_token(member.name) {
-                return invalid(format!(
-                    "CATH claim key {:?} isn't a valid header name",
-                    member.name
-                ));
-            }
-        }
-        // parse checked each hash's length, as verifiers do.
         Ok(())
     }
 }
@@ -2282,7 +2281,7 @@ pub mod catpor {
 
     /// Creates a CATPOR claim: `[probability, id, ? expiration]`
     ///
-    /// Fails with `Error::InvalidClaimValue` for a probability outside 0 to
+    /// Fails with `Error::MalformedClaim` for a probability outside 0 to
     /// 1 (a token with one "MUST be rejected"), or an [`Id::Claim`] whose
     /// label is an array. Whether a referenced claim is present and a byte
     /// string depends on the rest of the token, so
@@ -2364,7 +2363,7 @@ pub mod catpor {
     }
 
     pub(crate) fn invalid(why: String) -> Error {
-        Error::InvalidClaimValue(format!("catpor: {why}"))
+        Error::malformed("catpor", why)
     }
 }
 
@@ -2389,7 +2388,7 @@ pub mod catalpn {
     /// Creates a CATALPN claim from ALPN protocol IDs, compared byte for
     /// byte
     ///
-    /// Fails with `Error::InvalidClaimValue` for no IDs (the claim is
+    /// Fails with `Error::MalformedClaim` for no IDs (the claim is
     /// `[ + bstr ]`), an ID that isn't 1 to 255 bytes (RFC 7301 3.1), a
     /// repeated ID (issuers SHOULD NOT), or more than [`MAX_ALPNS`], which a
     /// recipient may refuse.
@@ -2420,12 +2419,13 @@ pub mod catalpn {
     /// Checks a CATALPN claim (CTA-5007-B 4.6.12) against the request's TLS
     /// connection, failing with `Error::InvalidAlpnClaim`
     ///
-    /// The claim is checked as [`create`] checks it. The ALPN must be one it
+    /// The claim is checked as [`create`] checks it, failing with
+    /// `Error::MalformedClaim`. The ALPN must be one it
     /// lists, compared byte for byte; a request whose ALPN the recipient
     /// doesn't know, or that isn't over TLS, "MUST be rejected".
     pub(crate) fn verify(value: &CborValue, alpn: &Alpn) -> Result<(), Error> {
         let invalid = |why: &str| Error::InvalidAlpnClaim(format!("catalpn: {why}"));
-        check(value)?;
+        validate(value)?;
         let CborValue::Array(alpns) = value else {
             unreachable!("validate checked the shape")
         };
@@ -2447,18 +2447,10 @@ pub mod catalpn {
         }
     }
 
-    /// Checks a CATALPN claim's shape as [`verify`] does, failing with
-    /// `Error::InvalidAlpnClaim`
-    pub(crate) fn check(value: &CborValue) -> Result<(), Error> {
-        validate(value).map_err(|e| match e {
-            Error::InvalidClaimValue(m) => Error::InvalidAlpnClaim(m),
-            other => other,
-        })
-    }
-
-    /// Checks a CATALPN claim as [`create`] does
+    /// Checks a CATALPN claim as [`create`] and [`verify`] do, failing with
+    /// `Error::MalformedClaim`
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
-        let invalid = |why: String| Error::InvalidClaimValue(format!("catalpn: {why}"));
+        let invalid = |why: String| Error::malformed("catalpn", why);
         let CborValue::Array(alpns) = value else {
             return Err(invalid(format!(
                 "expected an array of byte strings, got {value:?}"
@@ -2546,7 +2538,7 @@ pub mod catgeocoord {
     /// Creates a CATGEOCOORD claim, `[ + [latitude, longitude, radius] ]`,
     /// always an array of locations (4.6.15), in WGS84, untagged
     ///
-    /// Fails with `Error::InvalidClaimValue` for no locations, or a
+    /// Fails with `Error::MalformedClaim` for no locations, or a
     /// latitude or longitude out of range or not finite.
     pub fn create(locations: impl IntoIterator<Item = Location>) -> Result<CborValue, Error> {
         let claim = CborValue::Array(
@@ -2567,7 +2559,7 @@ pub mod catgeocoord {
 
     /// Checks a CATGEOCOORD claim's shape, CRS wrappers (tag 279) included
     pub(crate) fn validate_shape(value: &CborValue) -> Result<(), Error> {
-        let invalid = |why: String| Error::InvalidClaimValue(format!("catgeocoord: {why}"));
+        let invalid = |why: String| Error::malformed("catgeocoord", why);
         let CborValue::Array(locations) = unwrap_crs(value).map_err(invalid)? else {
             return Err(invalid(format!(
                 "expected an array of locations, got {value:?}"
@@ -2630,7 +2622,7 @@ pub mod catgeocoord {
                 "; TokenBuilder::allow_unencrypted_catgeocoord is the non-conformant opt-out",
             );
         }
-        Err(Error::InvalidClaimValue(message))
+        Err(Error::malformed("catgeocoord", message))
     }
 }
 
@@ -2653,7 +2645,7 @@ pub mod catgeoalt {
     /// Creates a CATGEOALT claim, `[altitude, deviation]`, in meters (a
     /// negative altitude is below the datum), in WGS84, untagged
     ///
-    /// Fails with `Error::InvalidClaimValue` for a value that isn't finite,
+    /// Fails with `Error::MalformedClaim` for a value that isn't finite,
     /// or a negative deviation.
     pub fn create(altitude: f64, deviation: f64) -> Result<CborValue, Error> {
         let claim = CborValue::Array(vec![number(altitude), number(deviation)]);
@@ -2664,7 +2656,7 @@ pub mod catgeoalt {
     /// Checks a CATGEOALT claim as [`create`] does, CRS wrappers (tag 279)
     /// included
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
-        let invalid = |why: String| Error::InvalidClaimValue(format!("catgeoalt: {why}"));
+        let invalid = |why: String| Error::malformed("catgeoalt", why);
         let spec = unwrap_crs(value).map_err(invalid)?;
         match spec {
             CborValue::Array(parts) => match parts.as_slice() {
@@ -2709,7 +2701,7 @@ pub mod cattpk {
 
     /// Creates a CATTPK claim from a DER-encoded SubjectPublicKeyInfo
     ///
-    /// Fails with `Error::InvalidClaimValue` if the bytes don't parse as
+    /// Fails with `Error::MalformedClaim` if the bytes don't parse as
     /// one.
     pub fn create(spki_der: &[u8]) -> Result<CborValue, Error> {
         let claim = CborValue::Bytes(spki_der.to_vec());
@@ -2720,7 +2712,7 @@ pub mod cattpk {
     /// Checks a CATTPK claim as [`create`] does
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
         use p256::pkcs8::spki::SubjectPublicKeyInfoRef;
-        let invalid = |why: String| Error::InvalidClaimValue(format!("cattpk: {why}"));
+        let invalid = |why: String| Error::malformed("cattpk", why);
         let CborValue::Bytes(der) = value else {
             return Err(invalid(format!("expected a byte string, got {value:?}")));
         };
@@ -2785,7 +2777,7 @@ pub mod catifdata {
     /// value, without concatenating them: text as it is, replacer integers
     /// replaced, and claim sets turned into empty strings
     ///
-    /// Fails with `Error::InvalidClaimValue` for a part [`catif::create`]
+    /// Fails with `Error::MalformedClaim` for a part [`catif::create`]
     /// would refuse in a header value.
     ///
     /// [`catif::create`]: super::catif::create
@@ -2800,7 +2792,7 @@ pub mod catifdata {
     /// Checks a CATIFDATA claim: `string / [ * string ]`, or, in a catif
     /// token template, an array that may also hold integers and claim sets
     pub(crate) fn validate(value: &CborValue, in_catif_template: bool) -> Result<(), Error> {
-        let invalid = |why: String| Error::InvalidClaimValue(format!("catifdata: {why}"));
+        let invalid = |why: String| Error::malformed("catifdata", why);
         match value {
             CborValue::Text(_) => Ok(()),
             CborValue::Array(items) => {
@@ -2858,7 +2850,7 @@ pub mod geohash {
     /// Creates a `geohash` claim listing geohashes of up to
     /// [`MAX_UNENCRYPTED_LEN`] characters
     ///
-    /// Fails with `Error::InvalidClaimValue` for no geohashes (which would
+    /// Fails with `Error::MalformedClaim` for no geohashes (which would
     /// match no client), an empty one, a character outside the geohash
     /// alphabet, or one longer than [`MAX_UNENCRYPTED_LEN`].
     pub fn create<S: AsRef<str>>(hashes: impl IntoIterator<Item = S>) -> Result<CborValue, Error> {
@@ -2963,15 +2955,18 @@ pub mod geohash {
     pub(crate) fn validate(value: &CborValue, allow_precise: bool) -> Result<(), Error> {
         members(value, true, allow_precise)
             .map(drop)
-            .map_err(|why| Error::InvalidClaimValue(format!("geohash: {why}")))
+            .map_err(|why| Error::malformed("geohash", why))
     }
 
     /// Checks a `geohash` claim's shape as [`verify`] does, failing with
-    /// `Error::InvalidGeoClaim`
+    /// `Error::MalformedClaim`
     pub(crate) fn check(value: &CborValue, allow_precise: bool) -> Result<(), Error> {
-        members(value, false, allow_precise)
-            .map(drop)
-            .map_err(|why| Error::InvalidGeoClaim(format!("geohash: {why}")))
+        check_members(value, allow_precise).map(drop)
+    }
+
+    /// The members of a `geohash` claim, read as [`verify`] does
+    fn check_members(value: &CborValue, allow_precise: bool) -> Result<Vec<&str>, Error> {
+        members(value, false, allow_precise).map_err(|why| Error::malformed("geohash", why))
     }
 
     /// Checks a `geohash` claim (CTA-5009-A 14, CTA-5007-B 4.6.16) against
@@ -2980,14 +2975,14 @@ pub mod geohash {
     /// The client matches a member its geohash starts with, ignoring case.
     /// A member longer than [`MAX_UNENCRYPTED_LEN`] characters makes the
     /// token invalid unless `allow_precise`, and a CRS wrapper (tag 279)
-    /// does too, as this crate supports only WGS84.
+    /// does too, as this crate supports only WGS84: both fail with
+    /// `Error::MalformedClaim`.
     pub(crate) fn verify(
         value: &CborValue,
         client: &str,
         allow_precise: bool,
     ) -> Result<(), Error> {
-        let invalid = |why: String| Error::InvalidGeoClaim(format!("geohash: {why}"));
-        let members = members(value, false, allow_precise).map_err(invalid)?;
+        let members = check_members(value, allow_precise)?;
         let client = client.to_ascii_lowercase();
         if members
             .iter()
@@ -2995,8 +2990,8 @@ pub mod geohash {
         {
             Ok(())
         } else {
-            Err(invalid(
-                "the client's geohash isn't within one the token lists".to_string(),
+            Err(Error::InvalidGeoClaim(
+                "geohash: the client's geohash isn't within one the token lists".to_string(),
             ))
         }
     }

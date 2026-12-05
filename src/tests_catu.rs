@@ -46,6 +46,15 @@ fn path_regex(pattern: &str, groups: &[Option<&str>]) -> CborValue {
     catu::create(components)
 }
 
+/// `result` fails with an `Error::MalformedClaim` for catu whose reason
+/// holds `needle`
+#[track_caller]
+fn assert_malformed(result: Result<(), Error>, needle: &str) {
+    let reason = Error::malformed_reason(result, "catu");
+    assert!(reason.contains(needle), "expected {needle:?} in {reason:?}");
+}
+
+#[track_caller]
 fn assert_uri_claim_error(result: Result<(), Error>, needle: &str) {
     match result {
         Err(Error::InvalidUriClaim(msg)) => {
@@ -69,7 +78,7 @@ fn regex_group_values_are_rejected_as_unsupported() {
         &[None, Some("42")],
         &[Some("bob")],
     ] {
-        assert_uri_claim_error(
+        assert_malformed(
             verify(path_regex(pattern, groups), URI),
             "Unsupported CATU regex group constraint",
         );
@@ -77,7 +86,7 @@ fn regex_group_values_are_rejected_as_unsupported() {
     // Review example: leftmost-first captures "a" for /ab where POSIX
     // captures "ab"; neither value is accepted.
     for value in ["a", "ab"] {
-        assert_uri_claim_error(
+        assert_malformed(
             verify(
                 path_regex("^/(a|ab)", &[Some(value)]),
                 "https://example.com/ab",
@@ -109,11 +118,11 @@ fn regex_null_group_values_only_require_the_pattern() {
 #[test]
 fn regex_with_more_values_than_groups_is_rejected() {
     // Even trailing nulls: null matches any value, not the absence of a group.
-    assert_uri_claim_error(
+    assert_malformed(
         verify(path_regex("^/users/([a-z]+)/", &[None, None]), URI),
         "has 1 groups",
     );
-    assert_uri_claim_error(verify(path_regex("^/users/", &[None]), URI), "has 0 groups");
+    assert_malformed(verify(path_regex("^/users/", &[None]), URI), "has 0 groups");
 }
 
 #[test]
@@ -124,13 +133,13 @@ fn malformed_regex_values_are_rejected() {
             URI,
         )
     };
-    assert_uri_claim_error(regex(CborValue::Array(vec![])), "Malformed");
-    assert_uri_claim_error(
+    assert_malformed(regex(CborValue::Array(vec![])), "Malformed");
+    assert_malformed(
         regex(CborValue::Array(vec![CborValue::Integer(1)])),
         "Malformed",
     );
-    assert_uri_claim_error(regex(text("^/users/")), "Malformed");
-    assert_uri_claim_error(
+    assert_malformed(regex(text("^/users/")), "Malformed");
+    assert_malformed(
         regex(CborValue::Array(vec![
             text("^/users/([a-z]+)"),
             CborValue::Integer(1),
@@ -143,7 +152,7 @@ fn malformed_regex_values_are_rejected() {
 fn unsupported_match_types_are_rejected() {
     // 5 is unassigned; values at or below -25 are private use.
     for match_type in [5, 9, -3, -25, -30] {
-        assert_uri_claim_error(
+        assert_malformed(
             verify(
                 one_match(uri_components::PATH, match_type, text("/users")),
                 URI,
@@ -162,21 +171,21 @@ fn match_values_of_the_wrong_type_are_rejected() {
         match_types::SUFFIX,
         match_types::CONTAINS,
     ] {
-        assert_uri_claim_error(
+        assert_malformed(
             path(match_type, CborValue::Bytes(b"/users".to_vec())),
             "Malformed",
         );
-        assert_uri_claim_error(path(match_type, CborValue::Integer(0)), "Malformed");
+        assert_malformed(path(match_type, CborValue::Integer(0)), "Malformed");
     }
     for match_type in [match_types::SHA256, match_types::SHA512_256] {
-        assert_uri_claim_error(path(match_type, text("00")), "Malformed");
+        assert_malformed(path(match_type, text("00")), "Malformed");
     }
 }
 
 #[test]
 fn unsupported_uri_components_are_rejected() {
     for component in [9, 100, -1] {
-        assert_uri_claim_error(
+        assert_malformed(
             verify(one_match(component, match_types::EXACT, text("x")), URI),
             &format!("Unsupported CATU URI component {component}"),
         );
@@ -628,12 +637,14 @@ fn regex_syntax_outside_posix_ere_is_rejected() {
         ("^/v[5", "unterminated bracket"),
         ("m3u8\\", "trailing backslash"),
     ] {
-        assert_uri_claim_error(
+        assert_malformed(
             verify(path_regex(pattern, &[]), uri),
             "Unsupported CATU regex syntax",
         );
         match verify(path_regex(pattern, &[]), uri) {
-            Err(Error::InvalidUriClaim(m)) => assert!(m.contains(why), "{pattern}: {m}"),
+            Err(Error::MalformedClaim { claim, reason: m }) if claim == "catu" => {
+                assert!(m.contains(why), "{pattern}: {m}")
+            }
             other => panic!("{pattern}: {other:?}"),
         }
     }
@@ -665,9 +676,9 @@ fn regex_resource_limits_are_enforced() {
     let uri = "https://example.com/v5/a.m3u8";
     // Longer than the length limit
     let long = format!("^/{}", "a".repeat(MAX_CATU_REGEX_LEN));
-    assert_uri_claim_error(verify(path_regex(&long, &[]), uri), "longer than");
+    assert_malformed(verify(path_regex(&long, &[]), uri), "longer than");
     // Over the compiled-size limit
-    assert_uri_claim_error(
+    assert_malformed(
         verify(path_regex("[a-z]{10000}", &[]), uri),
         "resource limits",
     );
@@ -677,7 +688,7 @@ fn regex_resource_limits_are_enforced() {
         "(".repeat(MAX_CATU_REGEX_NEST as usize + 1),
         ")".repeat(MAX_CATU_REGEX_NEST as usize + 1)
     );
-    assert_uri_claim_error(verify(path_regex(&deep, &[]), uri), "resource limits");
+    assert_malformed(verify(path_regex(&deep, &[]), uri), "resource limits");
     // Ordinary patterns are well within them.
     for pattern in [
         "^/v[0-9]/[[:alnum:]_-]+\\.m3u8$",

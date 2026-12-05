@@ -11,10 +11,12 @@ fn text(s: &str) -> CborValue {
     CborValue::Text(s.to_string())
 }
 
+/// `claim: reason` for the `Error::MalformedClaim` `result` fails with
+#[track_caller]
 fn message(result: Result<CborValue, Error>) -> String {
     match result {
-        Err(Error::InvalidClaimValue(msg)) => msg,
-        other => panic!("expected InvalidClaimValue, got {other:?}"),
+        Err(Error::MalformedClaim { claim, reason }) => format!("{claim}: {reason}"),
+        other => panic!("expected MalformedClaim, got {other:?}"),
     }
 }
 
@@ -249,7 +251,8 @@ fn validate_claims_checks_a_hand_built_catif() {
     builder().sign(KEY).unwrap();
     assert!(matches!(
         builder().validate_claims().sign(KEY),
-        Err(Error::InvalidClaimValue(m)) if m.starts_with("catif: the action for 4: header Location must be text")
+        Err(Error::MalformedClaim { claim, reason: m })
+            if claim == "catif" && m.starts_with("the action for 4: header Location must be text")
     ));
     for bad in [
         text("x"),
@@ -285,7 +288,7 @@ fn validate_claims_checks_a_hand_built_catif() {
                     .custom_cbor(cat_keys::CATIF, bad.clone())
                     .validate_claims()
                     .sign(KEY),
-                Err(Error::InvalidClaimValue(m)) if m.starts_with("catif: ")
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catif"
             ),
             "{bad:?}"
         );
@@ -439,10 +442,10 @@ fn validate_checks_a_decoded_claim_as_create_does() {
         CborValue::Array(vec![CborValue::Integer(99)]),
     )]);
     match catif::validate(&bad) {
-        Err(Error::InvalidClaimValue(msg)) => assert!(
-            msg.starts_with("catif: the action for 4: the status must be"),
-            "{msg}"
+        Err(Error::MalformedClaim { claim, reason }) if claim == "catif" => assert!(
+            reason.starts_with("the action for 4: the status must be"),
+            "{reason}"
         ),
-        other => panic!("expected InvalidClaimValue, got {other:?}"),
+        other => panic!("expected a malformed catif, got {other:?}"),
     }
 }

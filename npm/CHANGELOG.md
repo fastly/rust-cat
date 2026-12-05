@@ -16,9 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`{ "User-Agent": { contains: "Mozilla" } }`), and `Token.cathClaim()`,
   which reads it back in the same shape. An empty array requires only that
   the header be present and non-empty, and a decoded claim signs back to the
-  same bytes. `signToken` refuses what `cath::create` refuses
-  (`InvalidHeaderClaim`), and `cathClaim()` throws `InvalidHeaderClaim` for
-  a claim verifiers reject. Neither quotes a match's value or pattern in an
+  same bytes. `signToken` refuses what `cath::create` refuses, and
+  `cathClaim()` throws for a claim verifiers reject (both `MalformedClaim`,
+  with `claim` `"cath"`). Neither quotes a match's value or pattern in an
   error, as a header can carry a credential. New types: `CathSpec` and
   `CathClaim`.
 - A typed `catif` claim (CTA-5007-B 4.9.1): `TokenSpec.catif`, a `Map` (or
@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a token part's claims read back as `{ float: n }`, so a decoded claim
   signs back to the same bytes. `signToken` refuses what the core crate's
   catif builder refuses, and `catifClaim()` throws for the same claims (both
-  `InvalidClaimValue`). New types: `CatifSpec`, `CatifActionSpec`,
+  `MalformedClaim`, with `claim` `"catif"`). New types: `CatifSpec`, `CatifActionSpec`,
   `CatifHeaderValueSpec`, `CatifPartSpec`, `CatifClaim`, `CatifAction`,
   `CatifHeaderValue` and `CatifPart`.
 - The `CatifReplace` enum: the integers a `catif` header part can hold for
@@ -45,6 +45,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catu` (including a regex verifiers refuse, text group values, or a hash of
   the wrong length), a malformed `catnetprint` or `cnf`, and a malformed
   `moqt` or `moqt-reval` claim in a MoQ token: tokens verifiers would reject.
+- **Breaking:** a malformed claim now throws a `CatError` with the new code
+  `"MalformedClaim"` and a new `claim` property naming the claim (`"catu"`,
+  `"catnip"`, `"moqt"` ...; `undefined` for every other code), wherever it's
+  read: `signToken`, `verifyToken`, `verifyClaims`, `checkWellFormed`,
+  `catuClaim`, `moqtClaim`, `moqtReval` and `dpopSettings`. The codes
+  `InvalidUriClaim`, `InvalidHeaderClaim`, `InvalidMethodClaim`,
+  `InvalidNetworkClaim`, `InvalidNetworkFingerprintClaim`, `InvalidAlpnClaim`
+  and `InvalidGeoClaim` now mean only that the request doesn't satisfy a
+  well-formed claim, and `InvalidClaimValue` is no longer thrown for a
+  malformed claim (it's left for a `uri` that doesn't parse). A restrictive
+  claim checked without its request detail (`uri`, `method`, `clientIp` or
+  `clientAsn`, `fingerprint`, `moqt`) throws `UnverifiedClaim`.
+  `checkWellFormed` throws only `MalformedClaim` or `UnsupportedVersion`.
+  A `cath` key that isn't an RFC 9110 header name is now `MalformedClaim`
+  when verifying too (`checkWellFormed`, `verifyClaims`, `cathClaim`), as it
+  already was in `signToken`.
+  Migration: check `e.code === "MalformedClaim"` (and `e.claim`) for a
+  malformed token.
+
+### Removed
+
+- **Breaking:** the `CatErrorCode` values `"InvalidMoqtClaim"` and
+  `"InvalidRenewalClaim"`. A malformed `moqt`, `moqt-reval` or `catr` claim
+  throws `"MalformedClaim"`.
 
 ## [0.7.1] - 2026-12-05
 

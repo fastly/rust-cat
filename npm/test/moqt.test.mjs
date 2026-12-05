@@ -16,10 +16,13 @@ const DRAFT_KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 const fromHex = (hex) => new Uint8Array(Buffer.from(hex, "hex"));
 const bytes = (s) => new TextEncoder().encode(s);
 
-function throwsCat(fn, code) {
+// Asserts `fn` throws a CatError with `code`; for "MalformedClaim", `claim`
+// is the claim it names, and every other code has no `claim`.
+function throwsCat(fn, code, claim) {
   assert.throws(fn, (e) => {
     assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
     assert.equal(e.code, code, e.message);
+    assert.equal(e.claim, code === "MalformedClaim" ? claim : undefined, e.message);
     return true;
   });
 }
@@ -334,13 +337,13 @@ test("single-connection tokens need cti and exp", () => {
   const replay = { [ClaimKey.Catreplay]: ReplayValue.Prohibited };
   const request = { moqt: { action: MoqtAction.Setup }, tokenSeenBefore: false };
   // signToken won't sign it with a moqt claim, since MoQ verifiers reject it.
-  throwsCat(() => signToken({ alg: "HS256", moqt, claims: replay }, KEY), "InvalidClaimValue");
+  throwsCat(() => signToken({ alg: "HS256", moqt, claims: replay }, KEY), "MalformedClaim", "catreplay");
   // Without one it signs (outside MoQ the rule doesn't apply), and the
   // verifier checks the rule before looking for the moqt claim.
   const without = signToken({ alg: "HS256", claims: replay }, KEY);
   assert.throws(
     () => verifyToken(without, "HS256", KEY, request),
-    (e) => e.code === "InvalidClaimValue" && /requires both cti and exp/.test(e.message),
+    (e) => e.code === "MalformedClaim" && e.claim === "catreplay" && /requires both cti and exp/.test(e.message),
   );
   const withBoth = signToken({ alg: "HS256", moqt, claims: replay, cti: Uint8Array.of(9), expiresIn: 60 }, KEY);
   verifyToken(withBoth, "HS256", KEY, request);
@@ -348,7 +351,7 @@ test("single-connection tokens need cti and exp", () => {
   // A moqt claim given in spec.claims under moqtLabels.moqt is checked too.
   const moqtLabels = { moqt: -70000 };
   const raw = { ...replay, [-70000]: { 0: [[[MoqtAction.Setup]]] } };
-  throwsCat(() => signToken({ alg: "HS256", claims: raw, moqtLabels, moqtReval: 0 }, KEY), "InvalidClaimValue");
+  throwsCat(() => signToken({ alg: "HS256", claims: raw, moqtLabels, moqtReval: 0 }, KEY), "MalformedClaim", "catreplay");
   const labelled = signToken(
     { alg: "HS256", claims: raw, moqtLabels, moqtReval: 0, cti: Uint8Array.of(9), expiresIn: 60 },
     KEY,
@@ -361,7 +364,8 @@ test("moqt-reval is checked under the label moqtLabels.reval names", () => {
   // Under a custom reval label, a malformed interval is refused.
   throwsCat(
     () => signToken({ alg: "HS256", moqt, moqtLabels: { reval: -70001 }, claims: new Map([[-70001, "soon"]]) }, KEY),
-    "InvalidMoqtClaim",
+    "MalformedClaim",
+    "moqt-reval",
   );
   // moqt under the default reval label, with reval moved: the scope isn't
   // read as an interval.
@@ -402,8 +406,8 @@ test("custom claim labels", () => {
 
 test("malformed MoQ input is rejected", () => {
   const sign = (spec) => signToken({ alg: "HS256", ...spec }, KEY);
-  throwsCat(() => sign({ moqt: [] }), "InvalidMoqtClaim");
-  throwsCat(() => sign({ moqt: [{ actions: [] }] }), "InvalidMoqtClaim");
+  throwsCat(() => sign({ moqt: [] }), "MalformedClaim", "moqt");
+  throwsCat(() => sign({ moqt: [{ actions: [] }] }), "MalformedClaim", "moqt");
   assert.throws(() => sign({ moqt: [{ actions: [1], tracks: "x" }] }), /unknown option "tracks"/);
   assert.throws(() => sign({ moqt: [{ actions: [1], track: { prefix: "a", suffix: "b" } }] }), /exactly one of/);
   assert.throws(() => sign({ moqt: [{ actions: [1], namespace: [42] }] }), TypeError);
@@ -459,5 +463,5 @@ test("malformed MoQ input is rejected", () => {
       e.message === "options.moqtLabels: moqt and reval must be different labels (both 327)",
   );
   // A malformed claim throws when read.
-  throwsCat(() => decodeToken(sign({ claims: { [ClaimKey.Moqt]: "nope" } })).moqtClaim(), "InvalidMoqtClaim");
+  throwsCat(() => decodeToken(sign({ claims: { [ClaimKey.Moqt]: "nope" } })).moqtClaim(), "MalformedClaim", "moqt");
 });
