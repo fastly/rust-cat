@@ -72,8 +72,11 @@ fn a_malformed_cnf_is_rejected_even_with_a_proof() {
             VerificationOptions::new().dpop_verified(true),
         ] {
             match token.verify_claims(&options) {
-                Err(Error::InvalidClaimValue(m)) => assert!(m.starts_with("cnf"), "{what}: {m}"),
-                other => panic!("{what}: expected InvalidClaimValue, got {other:?}"),
+                Err(Error::MalformedClaim { claim, reason: m }) if claim == "cnf" => assert!(
+                    m.contains("confirmation method") || m.contains("jkt must be"),
+                    "{what}: {m}"
+                ),
+                other => panic!("{what}: expected a malformed cnf, got {other:?}"),
             }
         }
     }

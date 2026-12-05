@@ -598,7 +598,7 @@ impl MoqtClaim {
     /// Parse a claim from a CBOR value
     ///
     /// Parsing is strict: any value outside the draft's grammar is rejected
-    /// with [`Error::InvalidMoqtClaim`] rather than ignored, so a malformed
+    /// with [`Error::MalformedClaim`] rather than ignored, so a malformed
     /// scope can never widen access. Specifically:
     ///
     /// - The map may hold only key 0. Draft -02 §2.1.1 requires any other key
@@ -754,7 +754,8 @@ pub fn parse_moqt_reval(value: &CborValue) -> Result<Option<f64>, Error> {
         CborValue::Integer(i) if *i >= 0 => *i as f64,
         CborValue::Float(f) if f.is_finite() && *f >= 0.0 => *f,
         _ => {
-            return Err(invalid(
+            return Err(Error::malformed(
+                "moqt-reval",
                 "moqt-reval must be a finite, non-negative number of seconds",
             ))
         }
@@ -763,5 +764,5 @@ pub fn parse_moqt_reval(value: &CborValue) -> Result<Option<f64>, Error> {
 }
 
 fn invalid(msg: &str) -> Error {
-    Error::InvalidMoqtClaim(msg.to_string())
+    Error::malformed("moqt", msg)
 }

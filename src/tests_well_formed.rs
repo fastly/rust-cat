@@ -1,11 +1,12 @@
-//! `Token::check_well_formed`: an error there means the token is malformed
-//! whatever the request, and `verify_claims` rejects it too; once it passes,
-//! a `verify_claims` error comes from the request, not a claim's shape.
+//! `Token::check_well_formed` and `Error::MalformedClaim`: a malformed claim
+//! fails both `check_well_formed` and `verify_claims` with `MalformedClaim`,
+//! whatever the request; once `check_well_formed` passes, a `verify_claims`
+//! error comes from the request, not a claim's shape.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
-use crate::cat_claims::{catnetprint, catu};
+use crate::cat_claims::{cath, catnetprint, catu};
 use crate::constants::{cat_keys, match_types, netprint_params, uri_components};
 use crate::header::{Algorithm, CborValue, MapKey};
 use crate::moqt::{MoqtAction, MoqtRequest};
@@ -23,15 +24,20 @@ fn token(claims: &[(i32, CborValue)]) -> Token {
     Token::from_bytes(&built.to_bytes().unwrap()).unwrap()
 }
 
-/// The token is malformed under `options`: `check_well_formed` fails, and so
-/// does `verify_claims`.
-fn malformed(t: &Token, options: &VerificationOptions) -> Error {
-    let err = t.check_well_formed(options).unwrap_err();
-    assert!(
-        t.verify_claims(options).is_err(),
-        "verify_claims accepted it"
-    );
-    err
+/// The token's `claim` is malformed under `options`: `check_well_formed` and
+/// `verify_claims` both fail with the same `Error::MalformedClaim` naming
+/// it. Returns the reason.
+fn malformed(t: &Token, options: &VerificationOptions, claim: &str) -> String {
+    let checked = t.check_well_formed(options).unwrap_err();
+    let verified = t.verify_claims(options).unwrap_err();
+    assert_eq!(checked.to_string(), verified.to_string());
+    match verified {
+        Error::MalformedClaim {
+            claim: name,
+            reason,
+        } if name == claim => reason,
+        other => panic!("expected a malformed {claim} claim, got {other:?}"),
+    }
 }
 
 fn catnip_addr(bytes: [u8; 4]) -> CborValue {
@@ -52,10 +58,8 @@ fn catnip_malformed_versus_client_outside() {
     let options = VerificationOptions::new().client_ip(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)));
     // A full address is malformed in an unencrypted token (4.6.9).
     let full = token(&[(cat_keys::CATNIP, catnip_addr([192, 0, 2, 1]))]);
-    assert!(matches!(
-        malformed(&full, &options),
-        Error::InvalidNetworkClaim(_)
-    ));
+    let reason = malformed(&full, &options, "catnip");
+    assert!(reason.contains("full address 192.0.2.1"), "{reason}");
     // ... unless the recipient allows precise entries.
     let precise = options.clone().allow_unencrypted_precise_catnip(true);
     full.check_well_formed(&precise).unwrap();
@@ -86,25 +90,15 @@ fn catu_regexes_and_hashes_are_checked_before_any_match() {
             ),
         ]),
     )]);
-    let err = malformed(&bad_regex, &options);
-    assert!(
-        matches!(&err, Error::InvalidUriClaim(m) if m.contains("regex syntax")),
-        "{err}"
-    );
-    let Err(Error::InvalidUriClaim(m)) = bad_regex.verify_claims(&options) else {
-        panic!("verify_claims accepted it");
-    };
-    assert!(m.contains("regex syntax"), "{m}");
+    let reason = malformed(&bad_regex, &options, "catu");
+    assert!(reason.contains("regex syntax"), "{reason}");
 
     let short_hash = token(&[(
         cat_keys::CATU,
         catu_path(vec![(match_types::SHA256, CborValue::Bytes(vec![0; 31]))]),
     )]);
-    let err = malformed(&short_hash, &options);
-    assert!(
-        matches!(&err, Error::InvalidUriClaim(m) if m.contains("must be 32 bytes, got 31")),
-        "{err}"
-    );
+    let reason = malformed(&short_hash, &options, "catu");
+    assert!(reason.contains("must be 32 bytes, got 31"), "{reason}");
 
     let mismatch = token(&[(
         cat_keys::CATU,
@@ -136,14 +130,16 @@ fn cath_hash_lengths_are_checked_before_any_header_is_matched() {
     ]));
     let short_hash = token(&[(cat_keys::CATH, claim)]);
     let options = VerificationOptions::new().request_header("X-A", "no");
-    let err = malformed(&short_hash, &options);
-    assert!(
-        matches!(&err, Error::InvalidHeaderClaim(m) if m.contains("must be 32 bytes, got 31")),
-        "{err}"
-    );
+    let reason = malformed(&short_hash, &options, "cath");
+    assert!(reason.contains("must be 32 bytes, got 31"), "{reason}");
+
+    // Well-formed, but X-A doesn't match: the request's fault
+    let claim = cath::create([("X-A", catu::exact_match("yes"))]).unwrap();
+    let mismatch = token(&[(cat_keys::CATH, claim)]);
+    mismatch.check_well_formed(&options).unwrap();
     assert!(matches!(
-        short_hash.verify_claims(&options),
-        Err(Error::InvalidHeaderClaim(m)) if m.contains("must be 32 bytes, got 31")
+        mismatch.verify_claims(&options),
+        Err(Error::InvalidHeaderClaim(_))
     ));
 }
 
@@ -164,15 +160,11 @@ fn catnetprint_shape_is_checked_before_the_fingerprint() {
         CborValue::Integer(7),
     );
     let bad = token(&[(cat_keys::CATNETPRINT, CborValue::Map(map))]);
-    let err = malformed(&bad, &options);
+    let reason = malformed(&bad, &options, "catnetprint");
     assert!(
-        matches!(&err, Error::InvalidNetworkFingerprintClaim(m) if m.contains("Value")),
-        "{err}"
+        reason.contains("Missing or invalid Fingerprint Value"),
+        "{reason}"
     );
-    assert!(matches!(
-        bad.verify_claims(&options),
-        Err(Error::InvalidNetworkFingerprintClaim(m)) if m.contains("Missing or invalid")
-    ));
 
     let other = token(&[(
         cat_keys::CATNETPRINT,
@@ -192,10 +184,18 @@ fn only_the_claims_verify_claims_reads_are_checked() {
     let skip = VerificationOptions::new().not_relevant([cat_keys::CATNIP]);
     full.check_well_formed(&skip).unwrap();
     full.verify_claims(&skip).unwrap();
-    // Without context it isn't skipped: verify_claims fails closed, and the
-    // check still reports the malformed claim.
-    let err = malformed(&full, &VerificationOptions::new());
-    assert!(matches!(err, Error::InvalidNetworkClaim(_)), "{err}");
+    // Without context it isn't skipped: verify_claims fails closed, but
+    // reports the claim as malformed rather than unverified, as the check
+    // does.
+    malformed(&full, &VerificationOptions::new(), "catnip");
+    // A well-formed claim without its context is unverified.
+    let networks = crate::cat_claims::catnip::create(vec!["192.0.2.0/24"]).unwrap();
+    let fine = token(&[(cat_keys::CATNIP, CborValue::Array(networks))]);
+    fine.check_well_formed(&VerificationOptions::new()).unwrap();
+    assert!(matches!(
+        fine.verify_claims(&VerificationOptions::new()),
+        Err(Error::UnverifiedClaim(_))
+    ));
 
     // A MAY claim is read only with its context.
     let long_geohash = token(&[(
@@ -206,10 +206,7 @@ fn only_the_claims_verify_claims_reads_are_checked() {
         .check_well_formed(&VerificationOptions::new())
         .unwrap();
     let located = VerificationOptions::new().client_geohash("u4pruydqqvj");
-    assert!(matches!(
-        malformed(&long_geohash, &located),
-        Error::InvalidGeoClaim(_)
-    ));
+    malformed(&long_geohash, &located, "geohash");
 
     // moqt is read only with verify_moqt.
     let bad_moqt = token(&[(
@@ -222,25 +219,28 @@ fn only_the_claims_verify_claims_reads_are_checked() {
     let moq = VerificationOptions::new()
         .verify_moqt(true)
         .moqt_request(MoqtRequest::session(MoqtAction::Setup));
-    assert!(matches!(
-        malformed(&bad_moqt, &moq),
-        Error::InvalidMoqtClaim(_)
-    ));
+    malformed(&bad_moqt, &moq, "moqt");
+    // ... before the MoQ request is asked for
+    let no_request = VerificationOptions::new().verify_moqt(true);
+    malformed(&bad_moqt, &no_request, "moqt");
 }
 
 #[test]
 fn catv_cnf_and_options() {
     let text_catv = token(&[(cat_keys::CATV, CborValue::Text("1".into()))]);
+    malformed(&text_catv, &VerificationOptions::new(), "catv");
+    // Another version is unsupported, not malformed.
+    let catv2 = token(&[(cat_keys::CATV, CborValue::Integer(2))]);
     assert!(matches!(
-        malformed(&text_catv, &VerificationOptions::new()),
-        Error::InvalidClaimValue(_)
+        catv2.check_well_formed(&VerificationOptions::new()),
+        Err(Error::UnsupportedVersion(2))
     ));
     text_catv
         .check_well_formed(&VerificationOptions::new().skip_catv_check(true))
         .unwrap();
 
     let bad_cnf = token(&[(crate::constants::cwt_keys::CNF, CborValue::Integer(1))]);
-    malformed(&bad_cnf, &VerificationOptions::new());
+    malformed(&bad_cnf, &VerificationOptions::new(), "cnf");
 
     // Contradictory options are reported whatever the token.
     let bare = token(&[]);
@@ -253,4 +253,121 @@ fn catv_cnf_and_options() {
         Err(Error::InvalidOptions(_))
     ));
     bare.check_well_formed(&VerificationOptions::new()).unwrap();
+}
+
+#[test]
+fn missing_context_is_unverified_unless_the_claim_is_malformed() {
+    let unverified =
+        |t: &Token, options: &VerificationOptions, needle: &str| match t.verify_claims(options) {
+            Err(Error::UnverifiedClaim(m)) => assert!(m.contains(needle), "{needle}: {m}"),
+            other => panic!("{needle}: expected UnverifiedClaim, got {other:?}"),
+        };
+    let fine = token(&[
+        (
+            cat_keys::CATU,
+            catu_path(vec![(match_types::PREFIX, CborValue::Text("/a".into()))]),
+        ),
+        (
+            cat_keys::CATM,
+            CborValue::Array(vec![CborValue::Text("GET".into())]),
+        ),
+        (
+            cat_keys::CATNIP,
+            CborValue::Array(crate::cat_claims::catnip::create(vec!["64496"]).unwrap()),
+        ),
+        (
+            cat_keys::CATNETPRINT,
+            catnetprint::create(FingerprintType::JA3, "abc"),
+        ),
+    ]);
+    let others = |key: i32| {
+        [
+            cat_keys::CATU,
+            cat_keys::CATM,
+            cat_keys::CATNIP,
+            cat_keys::CATNETPRINT,
+        ]
+        .into_iter()
+        .filter(move |k| *k != key)
+    };
+    // Each check enabled without the request detail it needs
+    for (options, needle) in [
+        (
+            VerificationOptions::new()
+                .verify_catu(true)
+                .not_relevant(others(cat_keys::CATU)),
+            "No URI provided",
+        ),
+        (
+            VerificationOptions::new()
+                .verify_catm(true)
+                .not_relevant(others(cat_keys::CATM)),
+            "No HTTP method provided",
+        ),
+        (
+            VerificationOptions::new()
+                .verify_catnip(true)
+                .not_relevant(others(cat_keys::CATNIP)),
+            "No client IP or ASN provided",
+        ),
+        (
+            VerificationOptions::new()
+                .verify_catnetprint(true)
+                .not_relevant(others(cat_keys::CATNETPRINT)),
+            "No Fingerprint Type provided",
+        ),
+        (
+            VerificationOptions::new()
+                .verify_catnetprint(true)
+                .fingerprint_type(FingerprintType::JA3)
+                .not_relevant(others(cat_keys::CATNETPRINT)),
+            "No Fingerprint Value provided",
+        ),
+        (
+            VerificationOptions::new()
+                .verify_moqt(true)
+                .not_relevant(others(0)),
+            "No MoQ request provided",
+        ),
+    ] {
+        fine.check_well_formed(&options).unwrap();
+        unverified(&fine, &options, needle);
+    }
+
+    // The same checks with a malformed claim report the claim, not the
+    // missing context.
+    let bad_catm = token(&[(cat_keys::CATM, CborValue::Array(vec![]))]);
+    malformed(
+        &bad_catm,
+        &VerificationOptions::new().verify_catm(true),
+        "catm",
+    );
+    let bad_catu = token(&[(cat_keys::CATU, CborValue::Integer(1))]);
+    malformed(
+        &bad_catu,
+        &VerificationOptions::new().verify_catu(true),
+        "catu",
+    );
+    let bad_catnip = token(&[(cat_keys::CATNIP, CborValue::Array(vec![]))]);
+    malformed(
+        &bad_catnip,
+        &VerificationOptions::new().verify_catnip(true),
+        "catnip",
+    );
+    let bad_netprint = token(&[(cat_keys::CATNETPRINT, CborValue::Integer(1))]);
+    malformed(
+        &bad_netprint,
+        &VerificationOptions::new().verify_catnetprint(true),
+        "catnetprint",
+    );
+    let bad_cath = token(&[(cat_keys::CATH, CborValue::Integer(1))]);
+    malformed(&bad_cath, &VerificationOptions::new(), "cath");
+
+    // An unparseable request URI is neither: the request is bad.
+    let options = VerificationOptions::new().uri("not a uri");
+    fine.check_well_formed(&options).unwrap();
+    assert!(matches!(
+        fine.verify_claims(&options),
+        Err(Error::InvalidClaimValue(m)) if m.contains("Invalid URI format")
+    ));
 }

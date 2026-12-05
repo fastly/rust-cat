@@ -17,10 +17,12 @@ const POR_ID: [u8; 16] = [
     0x08, 0x7e, 0xe4, 0x4f, 0x23, 0x9f, 0x7a, 0x2e, 0x34, 0xb3, 0xd1, 0x64, 0x9a, 0xad, 0x8c, 0x1d,
 ];
 
+/// `claim: reason` for the `Error::MalformedClaim` `result` fails with
+#[track_caller]
 fn message(result: Result<CborValue, Error>) -> String {
     match result {
-        Err(Error::InvalidClaimValue(msg)) => msg,
-        other => panic!("expected InvalidClaimValue, got {other:?}"),
+        Err(Error::MalformedClaim { claim, reason }) => format!("{claim}: {reason}"),
+        other => panic!("expected MalformedClaim, got {other:?}"),
     }
 }
 
@@ -124,13 +126,13 @@ fn validate_claims_checks_a_catpor_reference() {
         ),
     ] {
         match sign_validated(claims) {
-            Err(Error::InvalidClaimValue(m)) => assert_eq!(
-                m,
+            Err(Error::MalformedClaim { claim, reason }) => assert_eq!(
+                format!("{claim}: {reason}"),
                 format!(
                     "catpor: the id refers to claim {label}, which the token doesn't hold as a byte string"
                 )
             ),
-            other => panic!("expected InvalidClaimValue, got {other:?}"),
+            other => panic!("expected MalformedClaim, got {other:?}"),
         }
     }
     sign_validated(vec![
@@ -151,7 +153,7 @@ fn validate_claims_checks_a_catpor_reference() {
         ]),
     ] {
         assert!(
-            matches!(sign_validated(vec![(cat_keys::CATPOR, bad.clone())]), Err(Error::InvalidClaimValue(m)) if m.starts_with("catpor: ")),
+            matches!(sign_validated(vec![(cat_keys::CATPOR, bad.clone())]), Err(Error::MalformedClaim { claim, .. }) if claim == "catpor"),
             "{bad:?}"
         );
     }
@@ -226,8 +228,10 @@ fn catgeocoord_builds_but_isn_t_signed_unencrypted() {
     // 4.6.15: an unencrypted catgeocoord is invalid, and these tokens aren't
     // encrypted.
     match sign_validated(vec![(cat_keys::CATGEOCOORD, claim)]) {
-        Err(Error::InvalidClaimValue(m)) => assert!(m.contains("encrypted claim"), "{m}"),
-        other => panic!("expected InvalidClaimValue, got {other:?}"),
+        Err(Error::MalformedClaim { claim, reason: m }) if claim == "catgeocoord" => {
+            assert!(m.contains("encrypted claim"), "{m}")
+        }
+        other => panic!("expected MalformedClaim, got {other:?}"),
     }
     for (locations, expected) in [
         (
@@ -343,12 +347,12 @@ fn catifdata_in_a_recipient_s_token_holds_text() {
     // In any other token it's refused (4.7.3: issuers "MUST NOT" use it).
     for value in [one, many] {
         match sign_validated(vec![(cat_keys::CATIFDATA, value)]) {
-            Err(Error::InvalidClaimValue(m)) => assert_eq!(
-                m,
+            Err(Error::MalformedClaim { claim, reason }) => assert_eq!(
+                format!("{claim}: {reason}"),
                 "catifdata: CTA-5007-B 4.7.3 allows it only in the context of a catif claim; \
                  set TokenBuilder::catif_response for a token issued in response to one"
             ),
-            other => panic!("expected InvalidClaimValue, got {other:?}"),
+            other => panic!("expected MalformedClaim, got {other:?}"),
         }
     }
     // Without validate_claims it signs, as any hand-built claim does.
@@ -364,7 +368,7 @@ fn catifdata_in_a_recipient_s_token_holds_text() {
         CborValue::Bytes(vec![1]),
     ] {
         assert!(
-            matches!(response(bad.clone()), Err(Error::InvalidClaimValue(m)) if m.starts_with("catifdata: ")),
+            matches!(response(bad.clone()), Err(Error::MalformedClaim { claim, .. }) if claim == "catifdata"),
             "{bad:?}"
         );
     }
@@ -402,8 +406,9 @@ fn catifdata_in_a_catif_template_matches_4_9_1_2() {
             )])],
         ),
     )]);
-    assert!(message(bad)
-        .contains("catifdata: in a catif token, items are text, integers or claim sets"));
+    assert!(message(bad).contains(
+        "Malformed catifdata claim: in a catif token, items are text, integers or claim sets"
+    ));
 }
 
 #[test]
@@ -477,7 +482,7 @@ fn a_catpor_expiration_is_a_numeric_date() {
         assert!(
             matches!(
                 sign_validated(vec![(cat_keys::CATPOR, por(bad.clone()))]),
-                Err(Error::InvalidClaimValue(m)) if m.starts_with("catpor: the expiration must be a NumericDate")
+                Err(Error::MalformedClaim { claim, reason: m }) if claim == "catpor" && m.starts_with("the expiration must be a NumericDate")
             ),
             "{bad:?}"
         );

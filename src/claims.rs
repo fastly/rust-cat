@@ -1020,11 +1020,11 @@ impl Claims {
                     // context of a catif claim": a catif template, or the
                     // token a recipient issues in response to one.
                     if !in_catif_template && !catif_response {
-                        return Err(Error::InvalidClaimValue(
-                            "catifdata: CTA-5007-B 4.7.3 allows it only in the context of a \
-                             catif claim; set TokenBuilder::catif_response for a token issued \
-                             in response to one"
-                                .to_string(),
+                        return Err(Error::malformed(
+                            "catifdata",
+                            "CTA-5007-B 4.7.3 allows it only in the context of a catif claim; \
+                             set TokenBuilder::catif_response for a token issued in response to \
+                             one",
                         ));
                     }
                     catifdata::validate(value, in_catif_template)?
@@ -1086,8 +1086,9 @@ impl Claims {
             Some(CborValue::Integer(v)) if *v == i64::from(replay_values::PROHIBITED)
         ) && (self.registered.cti.is_none() || self.registered.exp.is_none())
         {
-            return Err(Error::InvalidClaimValue(
-                "catreplay 1 (single connection) requires both cti and exp claims".to_string(),
+            return Err(Error::malformed(
+                "catreplay",
+                "catreplay 1 (single connection) requires both cti and exp claims",
             ));
         }
         Ok(())
