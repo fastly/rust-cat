@@ -394,9 +394,14 @@ let options = VerificationOptions::new()
 
 | Token's `aud` | No expected audiences set | Set, and the `aud` lists one | Set, and it lists none |
 |---|---|---|---|
-| absent | accepted (`MissingClaim` with `require_aud`) | — | `MissingClaim` |
+| absent | accepted (`MissingClaim` with `require_aud`) | — | `MissingClaim` (accepted with `allow_missing_aud`) |
 | present | `UnverifiedClaim` | accepted | `InvalidAudience` |
 | `[]` | `UnverifiedClaim` | — | `InvalidAudience` |
+
+CTA-5007-B §4.6.2 constrains only a present `aud`, so a recipient may accept
+tokens without one: `allow_missing_aud(true)` checks the expected audiences
+against a present `aud` alone. It's off by default because a token without an
+`aud` names no recipient, so every recipient that shares the key accepts it.
 
 Matching is exact and case-sensitive. A recipient that has agreed with its
 issuers, out of band, not to enforce `aud` can opt out with

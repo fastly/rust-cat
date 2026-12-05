@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `VerificationOptions::allow_missing_aud`: accept a token without an `aud`
+  while still matching a present one against the expected audiences.
+  CTA-5007-B 4.6.2 constrains only a present `aud`, so this is conformant.
+  It's off by default, since a token without an `aud` names no recipient and
+  every recipient that shares the key accepts it. Setting it together with
+  `require_aud` fails with `Error::InvalidOptions`.
 - `Token::check_well_formed(&options)`: checks the claims `verify_claims`
   reads with the same options, without the request, the time or the
   recipient's identity. Each claim's error type covers both a malformed claim

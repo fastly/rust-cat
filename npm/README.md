@@ -85,6 +85,7 @@ Options:
 | `requireExp` | reject tokens without `exp` |
 | `issuer` | expected `iss`; tokens without one are rejected |
 | `audience` | the audience, or audiences (`string[]`), this recipient answers to; a token whose `aud` lists none of them, or that has no `aud`, is rejected |
+| `allowMissingAud` | accept a token without an `aud` even when `audience` is given; a present `aud` must still match (conformant: CTA-5007-B §4.6.2 constrains only a present `aud`) |
 | `skipAudienceCheck` | accept a token's `aud` without matching it — **not CTA-5007-B conformant**, for deployments that have agreed with their issuers not to enforce `aud` |
 | `skipCatvCheck` | accept a token whatever its `catv` holds — **not CTA-5007-B conformant**, for issuers known to emit a `catv` other than 1 |
 | `requireIss`, `requireAud` | reject tokens without `iss` / `aud`, even with no expected value |
@@ -106,7 +107,8 @@ Options:
 `aud` is different: CTA-5007-B requires every recipient to check it, so a
 token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
 `audience` (or opt out with `skipAudienceCheck`). A token without an `aud`
-is accepted unless `audience` or `requireAud` is set.
+is accepted unless `audience` or `requireAud` is set. Setting
+`allowMissingAud` accepts it even when `audience` is set.
 
 `catv` is always checked too, before any other claim. A token without one is
 version 1. A `catv` other than the unsigned integer 1 is rejected:

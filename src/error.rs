@@ -155,7 +155,8 @@ pub enum Error {
     UnsupportedVersion(u64),
 
     /// The verification options contradict each other, such as
-    /// `skip_audience_check` together with an expected audience. Reported
+    /// `skip_audience_check` together with an expected audience, or
+    /// `allow_missing_aud` together with `require_aud`. Reported
     /// before any claim is checked, so it doesn't depend on the token.
     #[error("Invalid verification options: {0}")]
     InvalidOptions(String),

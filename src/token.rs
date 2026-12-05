@@ -386,10 +386,13 @@ impl Token {
         // present one, so a present aud fails unless the verifier names its
         // audiences and one of them is listed. An empty array lists no
         // recipient and never matches. An absent aud is fine (it's optional
-        // for issuers) unless an audience is expected or required.
+        // for issuers) unless an audience is expected or required; 4.6.2
+        // constrains only a present one, so allow_missing_aud lets expected
+        // audiences apply to a present aud alone.
         match &self.claims.registered.aud {
             None => {
-                if !options.expected_audiences.is_empty() || options.require_aud {
+                let expected = !options.expected_audiences.is_empty() && !options.allow_missing_aud;
+                if expected || options.require_aud {
                     return Err(Error::MissingClaim("aud".to_string()));
                 }
             }
@@ -1574,13 +1577,17 @@ pub struct VerificationOptions {
     pub require_iss: bool,
     /// The audiences this recipient answers to. A token whose `aud` lists none
     /// of them fails with `Error::InvalidAudience`, and one without an `aud`
-    /// with `Error::MissingClaim`. While this is empty, a token that has an
+    /// with `Error::MissingClaim` (unless `allow_missing_aud` is set). While
+    /// this is empty, a token that has an
     /// `aud` fails with `Error::UnverifiedClaim` (CTA-5007-B 4.6.2), unless
     /// `skip_audience_check` is set.
     pub expected_audiences: Vec<String>,
     /// Require an `aud` claim. A present one must still match an expected
     /// audience (or `skip_audience_check` must be set).
     pub require_aud: bool,
+    /// Accept a token without an `aud` even when expected audiences are set:
+    /// see [`VerificationOptions::allow_missing_aud`].
+    pub allow_missing_aud: bool,
     /// Don't match the `aud` claim against this recipient. **Not CTA-5007-B
     /// conformant**: see [`VerificationOptions::skip_audience_check`].
     pub skip_audience_check: bool,
@@ -1720,6 +1727,11 @@ impl VerificationOptions {
                 "skip_audience_check and expected audiences can't both be set".to_string(),
             ));
         }
+        if self.allow_missing_aud && self.require_aud {
+            return Err(Error::InvalidOptions(
+                "allow_missing_aud and require_aud can't both be set".to_string(),
+            ));
+        }
         let restrictive = self.restrictive_claims();
         for key in &self.not_relevant {
             let Some(claim) = restrictive.iter().find(|c| c.key == *key) else {
@@ -1839,6 +1851,7 @@ impl VerificationOptions {
             require_iss: false,
             expected_audiences: Vec::new(),
             require_aud: false,
+            allow_missing_aud: false,
             skip_audience_check: false,
             skip_catv_check: false,
             not_relevant: Vec::new(),
@@ -1935,7 +1948,8 @@ impl VerificationOptions {
 
     /// Add an audience this recipient answers to. Tokens whose `aud` lists
     /// none of the expected audiences are rejected, as are tokens without an
-    /// `aud`. Call it again, or use [`VerificationOptions::expected_audiences`],
+    /// `aud` (unless [`VerificationOptions::allow_missing_aud`] is set). Call
+    /// it again, or use [`VerificationOptions::expected_audiences`],
     /// for a recipient with several names.
     pub fn expected_audience<S: Into<String>>(mut self, audience: S) -> Self {
         self.expected_audiences.push(audience.into());
@@ -1957,6 +1971,48 @@ impl VerificationOptions {
     /// Set whether to require an `aud` claim, even without an expected audience
     pub fn require_aud(mut self, require: bool) -> Self {
         self.require_aud = require;
+        self
+    }
+
+    /// Accept a token without an `aud` claim, even when expected audiences
+    /// are set. A present `aud` must still list one of them.
+    ///
+    /// CTA-5007-B 4.6.2 constrains only a present `aud` ("The recipient MUST
+    /// identify with one of the entities listed as a potential recipient of
+    /// the claim set"), so this is conformant. It's off by default because a
+    /// token without an `aud` names no recipient: where several recipients
+    /// share a key, each of them accepts it. Set it only where the issuer
+    /// either always sets `aud` or means such tokens for every recipient.
+    ///
+    /// It changes nothing when no audience is expected, since a token without
+    /// an `aud` is then accepted anyway. Setting it together with
+    /// [`VerificationOptions::require_aud`] is rejected as contradictory,
+    /// with `Error::InvalidOptions`.
+    ///
+    /// ```
+    /// use common_access_token::{Algorithm, RegisteredClaims, TokenBuilder, VerificationOptions};
+    ///
+    /// let key = b"an-hmac-key";
+    /// let sign = |claims| {
+    ///     TokenBuilder::new()
+    ///         .algorithm(Algorithm::HmacSha256)
+    ///         .registered_claims(claims)
+    ///         .sign(key)
+    ///         .unwrap()
+    /// };
+    /// let options = VerificationOptions::new()
+    ///     .expected_audience("cdn.example.com")
+    ///     .allow_missing_aud(true);
+    ///
+    /// // No aud: accepted.
+    /// sign(RegisteredClaims::new()).verify_claims(&options).unwrap();
+    /// // A present aud must still name this recipient.
+    /// assert!(sign(RegisteredClaims::new().with_audience("other.example.com"))
+    ///     .verify_claims(&options)
+    ///     .is_err());
+    /// ```
+    pub fn allow_missing_aud(mut self, allow: bool) -> Self {
+        self.allow_missing_aud = allow;
         self
     }
 

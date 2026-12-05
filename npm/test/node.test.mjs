@@ -270,6 +270,20 @@ test("checkWellFormed separates a malformed claim from a request it excludes", (
   full.checkWellFormed({ notRelevant: [ClaimKey.Catnip] });
 });
 
+test("allowMissingAud checks only a present aud", () => {
+  const opts = { audience: "me", allowMissingAud: true };
+  verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, opts);
+  verifyToken(signToken({ alg: "HS256", aud: "me" }, HMAC_KEY), "HS256", HMAC_KEY, opts);
+  throwsCat(
+    () => verifyToken(signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY), "HS256", HMAC_KEY, opts),
+    "InvalidAudience",
+  );
+  assert.throws(
+    () => verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, { ...opts, requireAud: true }),
+    (e) => e instanceof TypeError && /allowMissingAud and requireAud/.test(e.message),
+  );
+});
+
 test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
   const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
   verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });

@@ -293,7 +293,8 @@ export interface VerifyOptions {
   requireIss?: boolean;
   /**
    * The audience, or audiences, this recipient answers to. A token whose `aud`
-   * lists none of them is rejected, as is one without an `aud`. CTA-5007-B
+   * lists none of them is rejected, as is one without an `aud` (unless
+   * `allowMissingAud` is set). CTA-5007-B
    * 4.6.2 requires recipients to check `aud`, so a token that has an `aud` is
    * rejected (`UnverifiedClaim`) unless this is given or `skipAudienceCheck`
    * is set. Matching is exact and case-sensitive.
@@ -304,6 +305,14 @@ export interface VerifyOptions {
    * `audience`.
    */
   requireAud?: boolean;
+  /**
+   * Accept a token without an `aud` even when `audience` is given; a present
+   * `aud` must still match. CTA-5007-B 4.6.2 constrains only a present `aud`,
+   * so this is conformant, but a token without one names no recipient: every
+   * recipient sharing the key accepts it. Can't be combined with `requireAud`
+   * (that throws a `TypeError`).
+   */
+  allowMissingAud?: boolean;
   /**
    * Accept a token's `aud` without matching it. **Not CTA-5007-B conformant**:
    * it accepts tokens issued for other recipients. Only for deployments that
@@ -1096,6 +1105,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "requireIss",
             "audience",
             "requireAud",
+            "allowMissingAud",
             "skipAudienceCheck",
             "skipCatvCheck",
             "uri",
@@ -1148,6 +1158,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if let Some(v) = fields.boolean("requireAud")? {
         options.require_aud = v;
     }
+    if let Some(v) = fields.boolean("allowMissingAud")? {
+        options.allow_missing_aud = v;
+    }
     if let Some(v) = fields.boolean("skipAudienceCheck")? {
         options.skip_audience_check = v;
     }
@@ -1156,6 +1169,11 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if options.skip_audience_check && !options.expected_audiences.is_empty() {
         return Err(type_error(
             "options: skipAudienceCheck and audience can't both be set",
+        ));
+    }
+    if options.allow_missing_aud && options.require_aud {
+        return Err(type_error(
+            "options: allowMissingAud and requireAud can't both be set",
         ));
     }
     if let Some(v) = fields.boolean("skipCatvCheck")? {
