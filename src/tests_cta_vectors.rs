@@ -565,14 +565,17 @@ fn s4_9_1_2_malformed_catu_is_rejected() {
             .verify_catu(true)
             .uri("https://auth.example.net/"),
     ) {
-        Err(Error::InvalidUriClaim(msg)) => assert!(msg.contains("not a map"), "{msg}"),
-        other => panic!("expected InvalidUriClaim, got {other:?}"),
+        Err(Error::MalformedClaim { claim, reason: msg }) if claim == "catu" => {
+            assert!(msg.contains("not a map"), "{msg}")
+        }
+        other => panic!("expected a malformed catu, got {other:?}"),
     }
-    // Without a URI the catu claim can't be judged, so the token fails
-    // closed (it has no exp, so nothing else would reject it).
+    // Without a URI the token fails closed (it has no exp, so nothing else
+    // would reject it), and the claim is still reported as malformed rather
+    // than unverified.
     assert!(matches!(
         token.verify_claims(&at(1_700_000_010)),
-        Err(Error::UnverifiedClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catu"
     ));
 }
 
@@ -648,7 +651,7 @@ fn annex_a_catu_claims_are_typed_and_re_encode_byte_identically() {
     let token = es256_token(&b64url(S4_9_1_2));
     assert!(matches!(
         token.catu_claim(),
-        Err(Error::InvalidUriClaim(msg)) if msg == "Match conditions for host is not a map"
+        Err(Error::MalformedClaim { claim, reason: msg }) if claim == "catu" && msg == "Match conditions for host is not a map"
     ));
 }
 

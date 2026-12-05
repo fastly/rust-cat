@@ -18,6 +18,7 @@ fn signed(label: i32, claim: CborValue) -> Token {
         .unwrap()
 }
 
+#[track_caller]
 fn alpn_message(result: Result<(), Error>) -> String {
     match result {
         Err(Error::InvalidAlpnClaim(m)) => m,
@@ -25,6 +26,7 @@ fn alpn_message(result: Result<(), Error>) -> String {
     }
 }
 
+#[track_caller]
 fn geo_message(result: Result<(), Error>) -> String {
     match result {
         Err(Error::InvalidGeoClaim(m)) => m,
@@ -73,7 +75,10 @@ fn a_malformed_catalpn_is_invalid_once_checked() {
     ] {
         let token = signed(cat_keys::CATALPN, bad.clone());
         token.verify_claims(&VerificationOptions::new()).unwrap();
-        alpn_message(token.verify_claims(&VerificationOptions::new().tls_alpn("h2")));
+        Error::malformed_reason(
+            token.verify_claims(&VerificationOptions::new().tls_alpn("h2")),
+            "catalpn",
+        );
     }
     // 50 entries must be processed.
     let fifty = signed(
@@ -127,7 +132,10 @@ fn an_invalid_catgeoiso3166_code_makes_the_token_invalid() {
     ] {
         let token = signed(cat_keys::CATGEOISO3166, bad.clone());
         token.verify_claims(&VerificationOptions::new()).unwrap();
-        geo_message(token.verify_claims(&VerificationOptions::new().client_country("US")));
+        Error::malformed_reason(
+            token.verify_claims(&VerificationOptions::new().client_country("US")),
+            "catgeoiso3166",
+        );
     }
     // Contradictory or invalid context is a caller error.
     for options in [
@@ -176,11 +184,14 @@ fn geohash_matches_by_prefix() {
 #[test]
 fn a_geohash_claim_is_invalid_if_precise_empty_or_not_wgs84() {
     let check = |claim: CborValue| {
-        signed(cat_keys::GEOHASH, claim)
-            .verify_claims(&VerificationOptions::new().client_geohash("9q8yyk8yt"))
+        Error::malformed_reason(
+            signed(cat_keys::GEOHASH, claim)
+                .verify_claims(&VerificationOptions::new().client_geohash("9q8yyk8yt")),
+            "geohash",
+        )
     };
     // Longer than 4 characters in an unencrypted token (4.6.16)
-    assert!(geo_message(check(text("9q8yy"))).contains("longer than 4 characters"));
+    assert!(check(text("9q8yy")).contains("longer than 4 characters"));
     // ...unless the recipient opts in, which isn't conformant
     signed(cat_keys::GEOHASH, text("9q8yy"))
         .verify_claims(
@@ -190,12 +201,12 @@ fn a_geohash_claim_is_invalid_if_precise_empty_or_not_wgs84() {
         )
         .unwrap();
     // An empty array matches nothing.
-    assert!(geo_message(check(CborValue::Array(vec![]))).contains("matches no client"));
+    assert!(check(CborValue::Array(vec![])).contains("matches no client"));
     // Not the geohash alphabet
     for bad in ["9qa8", "", "9q8i", "9q-8"] {
-        geo_message(check(text(bad)));
+        check(text(bad));
     }
-    geo_message(check(CborValue::Integer(1)));
+    check(CborValue::Integer(1));
     // A CRS wrapper names another coordinate system, unsupported here, at
     // either level.
     let crs = |inner: CborValue| {
@@ -204,8 +215,8 @@ fn a_geohash_claim_is_invalid_if_precise_empty_or_not_wgs84() {
             Box::new(CborValue::Array(vec![CborValue::Integer(4326), inner])),
         )
     };
-    assert!(geo_message(check(crs(text("9q8y")))).contains("CRS wrapper"));
-    assert!(geo_message(check(CborValue::Array(vec![crs(text("9q8y"))]))).contains("CRS wrapper"));
+    assert!(check(crs(text("9q8y"))).contains("CRS wrapper"));
+    assert!(check(CborValue::Array(vec![crs(text("9q8y"))])).contains("CRS wrapper"));
     // An invalid client geohash is a caller error.
     assert!(matches!(
         signed(cat_keys::GEOHASH, text("9q8y"))
@@ -235,8 +246,10 @@ fn the_geohash_builder_refuses_precise_hashes_without_the_opt_in() {
         ),
     ] {
         match result {
-            Err(Error::InvalidClaimValue(m)) => assert_eq!(m, expected),
-            other => panic!("expected InvalidClaimValue, got {other:?}"),
+            Err(Error::MalformedClaim { claim, reason }) => {
+                assert_eq!(format!("{claim}: {reason}"), expected)
+            }
+            other => panic!("expected MalformedClaim, got {other:?}"),
         }
     }
     let precise = geohash::create_allowing_precise(["9q8yyk8yt"]).unwrap();
@@ -249,7 +262,7 @@ fn the_geohash_builder_refuses_precise_hashes_without_the_opt_in() {
     };
     assert!(matches!(
         builder().sign(KEY),
-        Err(Error::InvalidClaimValue(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "geohash"
     ));
     builder()
         .allow_unencrypted_precise_geohash(true)
@@ -281,7 +294,7 @@ fn validate_claims_checks_catgeoiso3166() {
             .custom_cbor(cat_keys::CATGEOISO3166, CborValue::Array(vec![text("ZZ")]))
             .validate_claims()
             .sign(KEY),
-        Err(Error::InvalidClaimValue(m)) if m.starts_with("catgeoiso3166: ")
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catgeoiso3166"
     ));
 }
 
@@ -297,7 +310,7 @@ fn catgeocoord_in_a_catif_template_doesn_t_suggest_the_opt_out() {
             vec![catif::Part::token([(cat_keys::CATGEOCOORD, geo.clone())])],
         ),
     )]) {
-        Err(Error::InvalidClaimValue(m)) => m,
+        Err(Error::MalformedClaim { claim, reason }) if claim == "catif" => reason,
         other => panic!("{other:?}"),
     };
     assert!(msg.contains("encrypted claim"), "{msg}");
@@ -309,7 +322,9 @@ fn catgeocoord_in_a_catif_template_doesn_t_suggest_the_opt_out() {
         .validate_claims()
         .sign(KEY)
     {
-        Err(Error::InvalidClaimValue(m)) => assert!(m.contains("allow_unencrypted_catgeocoord")),
+        Err(Error::MalformedClaim { claim, reason }) if claim == "catgeocoord" => {
+            assert!(reason.contains("allow_unencrypted_catgeocoord"))
+        }
         other => panic!("{other:?}"),
     }
 }

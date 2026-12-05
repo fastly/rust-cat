@@ -99,25 +99,23 @@ export interface TokenSpec {
    * go in the fields above instead.
    *
    * CAT claims are checked the way verifiers check them, and a token they'd
-   * reject isn't signed (a `CatError`): catreplay must be 0, 1 or 2
-   * (`InvalidClaimValue`); catm one to 64 text methods (`InvalidMethodClaim`);
-   * catr a renewal map CTA-5007-B 4.9.2 allows (`InvalidRenewalClaim`);
-   * catif well-formed actions with a status from 100 to 599, valid header
-   * names and values, and fewer than 50 array elements in each action's
-   * headers (`InvalidClaimValue`); catpor a probability from 0 to 1 and an id
-   * that's bytes or names a byte-string claim; catalpn 1 to 50 distinct
-   * byte strings; catgeoalt an altitude and a non-negative deviation; cattpk
-   * a DER SubjectPublicKeyInfo; catifdata text or an array of text, and only
-   * with `catifResponse`; and
+   * reject isn't signed: it throws a `CatError` with code `MalformedClaim`
+   * and `claim` naming the claim (`UnsupportedVersion` for a catv naming
+   * another version). catreplay must be 0, 1 or 2; catm one to 64 text
+   * methods; catr a renewal map CTA-5007-B 4.9.2 allows; catif well-formed
+   * actions with a status from 100 to 599, valid header names and values,
+   * and fewer than 50 array elements in each action's headers; catpor a
+   * probability from 0 to 1 and an id that's bytes or names a byte-string
+   * claim; catalpn 1 to 50 distinct byte strings; catgeoalt an altitude and
+   * a non-negative deviation; cattpk a DER SubjectPublicKeyInfo; catifdata
+   * text or an array of text, and only with `catifResponse`; and
    * catgeocoord is refused, as it must be encrypted, unless
-   * `allowUnencryptedCatgeocoord` is set (all `InvalidClaimValue`);
-   * catdpop must list no critical setting and have unsigned `window` and `jti`
-   * (`InvalidClaimValue`); catnip must list IPv4 prefixes up to /24, IPv6
-   * prefixes up to /56 or positive ASNs, not full addresses
-   * (`InvalidNetworkClaim`), unless `allowUnencryptedPreciseCatnip` is set.
-   * With a `moqt` claim, under its default label or `moqtLabels.moqt`,
-   * catreplay 1 also needs `cti` and `exp` (`InvalidClaimValue`). Other
-   * claims are signed as given.
+   * `allowUnencryptedCatgeocoord` is set; catdpop must list no critical
+   * setting and have unsigned `window` and `jti`; catnip must list IPv4
+   * prefixes up to /24, IPv6 prefixes up to /56 or positive ASNs, not full
+   * addresses, unless `allowUnencryptedPreciseCatnip` is set. With a `moqt`
+   * claim, under its default label or `moqtLabels.moqt`, catreplay 1 also
+   * needs `cti` and `exp`. Other claims are signed as given.
    */
   claims?: CborMap;
   /**
@@ -326,7 +324,7 @@ export interface VerifyOptions {
    * number". By default, `catv` is checked before any other claim: a token
    * without one is version 1, another version is rejected with
    * `UnsupportedVersion`, and a value that isn't an unsigned integer with
-   * `InvalidClaimValue`. Only for issuers known to emit another `catv` for
+   * `MalformedClaim`. Only for issuers known to emit another `catv` for
    * tokens that otherwise follow version 1.
    */
   skipCatvCheck?: boolean;
@@ -367,14 +365,16 @@ export interface VerifyOptions {
    * the ALPN isn't known, or `false` if it isn't over TLS. Without it,
    * catalpn is ignored, as recipients MAY support it; with it, a token whose
    * catalpn doesn't list the ALPN is rejected (`InvalidAlpnClaim`), as is
-   * any catalpn token when the ALPN is unknown or there's no TLS.
+   * any catalpn token when the ALPN is unknown or there's no TLS. A malformed
+   * catalpn throws `MalformedClaim`.
    */
   alpn?: string | Uint8Array | null | false;
   /**
    * The client's ISO 3166-1 alpha-2 country (`"US"`), to check the
    * catgeoiso3166 claim against; ignored without it. A code in the claim
    * matches any region of its country; one with a region (`"US-CA"`) needs
-   * `clientRegion`. Mismatches throw `InvalidGeoClaim`.
+   * `clientRegion`. Mismatches throw `InvalidGeoClaim`, and a malformed
+   * claim `MalformedClaim`.
    */
   clientCountry?: string;
   /** The client's ISO 3166-2 region within `clientCountry`, without the country (`"CA"`). */
@@ -384,7 +384,7 @@ export interface VerifyOptions {
    * without it. The client matches a geohash in the claim that its own
    * starts with. A claim geohash longer than 4 characters, or in a
    * coordinate system other than WGS84, makes the token invalid
-   * (`InvalidGeoClaim`).
+   * (`MalformedClaim`); a client outside the claim throws `InvalidGeoClaim`.
    */
   clientGeohash?: string;
   /**
@@ -453,15 +453,14 @@ export type CatErrorCode =
   | "InvalidAudience"
   | "InvalidClaimValue"
   | "InvalidRegisteredClaim"
+  | "MalformedClaim"
   | "InvalidUriClaim"
   | "InvalidHeaderClaim"
   | "InvalidAlpnClaim"
   | "InvalidGeoClaim"
   | "InvalidMethodClaim"
-  | "InvalidRenewalClaim"
   | "ReplayViolation"
   | "InvalidNetworkFingerprintClaim"
-  | "InvalidMoqtClaim"
   | "MoqtNotAuthorized"
   | "MoqtRevalidationUnsupported"
   | "MoqtDpopRequired"
@@ -477,6 +476,12 @@ export type CatErrorCode =
 export interface CatError extends Error {
   name: "CatError";
   code: CatErrorCode;
+  /**
+   * For `MalformedClaim`, the malformed claim's name, as `claimName` gives
+   * it (`"catu"`, `"cath"`, `"catnip"`, `"moqt"`, `"cnf"` ...); `undefined`
+   * for every other code.
+   */
+  claim?: string;
 }
 "#;
 
@@ -956,10 +961,13 @@ impl Token {
     }
 
     /// Checks that the claims `verifyClaims` reads with these options are
-    /// well-formed, without comparing them with the request. A `CatError`
-    /// here means the token itself is malformed, whatever the request; once
-    /// this passes, a `verifyClaims` error with the same options means the
-    /// request (or the time, or the audience) doesn't fit the token.
+    /// well-formed, without comparing them with the request. `verifyClaims`
+    /// already reports a malformed claim as `MalformedClaim`; this checks
+    /// without a request. A `CatError` here (`MalformedClaim`, or
+    /// `UnsupportedVersion`) means the token itself is malformed, whatever
+    /// the request; once this passes, a `verifyClaims` error with the same
+    /// options means the request (or the time, or the audience) doesn't fit
+    /// the token.
     #[wasm_bindgen(js_name = checkWellFormed)]
     pub fn check_well_formed(
         &self,
@@ -970,7 +978,7 @@ impl Token {
     }
 
     /// The `catu` (URI) claim, keyed by component name, or `undefined`
-    /// without one. Throws a `CatError` (`InvalidUriClaim`) if it's malformed.
+    /// without one. Throws a `CatError` (`MalformedClaim`) if it's malformed.
     #[wasm_bindgen(js_name = catuClaim, unchecked_return_type = "CatuClaim | undefined")]
     pub fn catu_claim(&self) -> Result<JsValue> {
         match self.inner.catu_claim().map_err(cat_error)? {

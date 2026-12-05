@@ -24,6 +24,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifiers would reject for any of these is no longer signed. Code that signs
   such tokens on purpose, for negative tests, can leave `validate_claims` off
   in Rust; JavaScript tests need to encode those tokens by hand.
+- **Breaking (errors):** a malformed claim now has its own error,
+  `Error::MalformedClaim { claim, reason }`, so a recipient can tell a token
+  its issuer shouldn't have minted from a request the token doesn't allow
+  (to answer "malformed token" rather than "unauthorized", or to count issuer
+  errors). `claim` is the claim's name as `claim_name` gives it (`"catu"`,
+  `"cath"`, `"catnip"`, `"moqt"`, `"moqt-reval"`, `"cnf"`, `"catv"` ...). It's
+  raised wherever a claim is read or built: `verify_claims`,
+  `check_well_formed`, `TokenBuilder::sign` with `validate_claims`, the claim
+  builders (`catm::create`, `cath::create`, `catnip::create`, `catr::create`,
+  `catif::create` and the others), and the accessors and parsers
+  (`Token::catu_claim`, `CatuClaim::from_cbor`, `UriComponent::from_str`,
+  `CatuClaim::with`, `Token::moqt_claim(_at)`, `Token::moqt_reval_at`,
+  `parse_moqt_reval`, `Token::dpop_settings`, `catnip::parse_strict`,
+  `catnip::parse_allowing_precise`, `catnip::parse` and
+  `NetworkIdentifier`'s parsers). Its reasons no longer start with the
+  claim's name (`"catr: "`, `"catif: "` ...), which the message now gives.
+  - `InvalidUriClaim`, `InvalidHeaderClaim`, `InvalidMethodClaim`,
+    `InvalidNetworkClaim`, `InvalidNetworkFingerprintClaim`,
+    `InvalidAlpnClaim` and `InvalidGeoClaim` now mean only that the request
+    doesn't satisfy a well-formed claim. Each used to cover a malformed claim
+    too.
+  - `InvalidClaimValue` was the error for most other malformed claims
+    (`catv`, `cnf`, `catreplay`, `catdpop`, `catif`, `catifdata`, the MAY
+    claims, catnip entries, MoQ single-connection use without `cti` and
+    `exp`). Those are `MalformedClaim` now. A check enabled without the
+    request detail it needs (`verify_catu` without `uri`, `verify_catm`
+    without `http_method`, `verify_catnip` without `client_ip` or
+    `client_asn`, `verify_catnetprint` without the fingerprint, `verify_moqt`
+    without `moqt_request`) was `InvalidClaimValue` too, and is now
+    `UnverifiedClaim`, the error for a restrictive claim given no context.
+    `InvalidClaimValue` remains only for a `uri` that doesn't parse.
+  - `verify_claims` checks each claim's shape before it asks for missing
+    context, so a malformed claim is `MalformedClaim` rather than
+    `UnverifiedClaim`, including a restrictive claim that fails closed.
+  - `check_well_formed` now fails only with `MalformedClaim`,
+    `UnsupportedVersion` or `InvalidOptions`.
+  - The JavaScript `CatError` has the code `"MalformedClaim"` and a `claim`
+    property naming the claim (`undefined` for other codes).
+
+  **Migration:** match on `Error::MalformedClaim { claim, .. }` where you
+  matched a claim's variant, or `InvalidClaimValue`, for a malformed claim;
+  match the claim's own variant for a request it excludes; and match
+  `UnverifiedClaim` for missing context. `check_well_formed` is still there
+  to check a token without a request.
 
 ### Removed
 
@@ -36,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `VerificationOptions::moqt_dpop_verified`, the field and the
   builder method, deprecated since 0.6.0. Use `dpop_verified`, which applies
   to every token with a `cnf` claim, MoQ or not.
+- **Breaking:** `Error::InvalidMoqtClaim` and `Error::InvalidRenewalClaim`,
+  and their JavaScript codes. A malformed `moqt`, `moqt-reval` or `catr`
+  claim is `Error::MalformedClaim`, and neither error had another use: a
+  request the `moqt` claim doesn't allow is `MoqtNotAuthorized`, and `catr`
+  is only built and parsed, never checked against a request.
 
 ## [0.7.1] - 2026-12-05
 

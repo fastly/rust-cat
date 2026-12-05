@@ -11,14 +11,14 @@ use crate::{catdpop, catm, catr, catreplay, CborValue, Error};
 fn catm_needs_at_least_one_method_and_no_more_than_the_limit() {
     assert!(matches!(
         catm::create(vec![]),
-        Err(Error::InvalidMethodClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catm"
     ));
     let many: Vec<String> = (0..=crate::token::MAX_CATM_METHODS)
         .map(|i| format!("M{i}"))
         .collect();
     assert!(matches!(
         catm::create(many.iter().map(String::as_str).collect()),
-        Err(Error::InvalidMethodClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catm"
     ));
     assert_eq!(
         catm::create(vec!["GET"]).unwrap(),
@@ -33,7 +33,7 @@ fn catreplay_accepts_only_the_defined_values() {
     }
     for v in [-1, 3, 99] {
         assert!(
-            matches!(catreplay::create(v), Err(Error::InvalidClaimValue(_))),
+            matches!(catreplay::create(v), Err(Error::MalformedClaim { claim, .. }) if claim == "catreplay"),
             "{v}"
         );
     }
@@ -74,7 +74,7 @@ fn catdpop_is_checked_like_the_verifier_checks_it() {
         assert!(
             matches!(
                 catdpop::create(settings(&entries)),
-                Err(Error::InvalidClaimValue(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catdpop"
             ),
             "{what}"
         );
@@ -167,8 +167,10 @@ fn automatic_renewal_takes_names_and_a_status_code() {
         ),
     ] {
         match catr::create(params) {
-            Err(Error::InvalidRenewalClaim(m)) => assert!(m.contains(why), "{m}"),
-            other => panic!("expected InvalidRenewalClaim, got {other:?}"),
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catr" => {
+                assert!(reason.contains(why), "{reason}")
+            }
+            other => panic!("expected a malformed catr, got {other:?}"),
         }
     }
 }
@@ -300,8 +302,10 @@ fn catr_rejects_what_a_recipient_must_not_renew() {
     ];
     for (params, why) in cases {
         match catr::create(params.clone()) {
-            Err(Error::InvalidRenewalClaim(m)) => assert!(m.contains(why), "{params:?}: {m}"),
-            other => panic!("{params:?}: expected InvalidRenewalClaim ({why}), got {other:?}"),
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catr" => {
+                assert!(reason.contains(why), "{params:?}: {reason}")
+            }
+            other => panic!("{params:?}: expected a malformed catr ({why}), got {other:?}"),
         }
     }
 }
@@ -323,19 +327,19 @@ fn catr_leaves_unknown_types_and_private_labels_alone() {
 fn list_claims_need_at_least_one_entry() {
     // CTA-5007-B 4.6.9 and 4.6.14: [ + ... ]
     assert!(
-        matches!(catnip::create(vec![]), Err(Error::InvalidNetworkClaim(m)) if m.contains("no networks"))
+        matches!(catnip::create(vec![]), Err(Error::MalformedClaim { claim, reason: m }) if claim == "catnip" && m.contains("no networks"))
     );
     assert!(matches!(
         catnip::from_identifiers(&[]),
-        Err(Error::InvalidNetworkClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
     ));
     assert!(matches!(
         catnip::create_allowing_precise(vec![]),
-        Err(Error::InvalidNetworkClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
     ));
     assert!(matches!(
         catgeoiso3166::create(vec![]),
-        Err(Error::InvalidClaimValue(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catgeoiso3166"
     ));
     assert_eq!(catgeoiso3166::create(vec!["US"]).unwrap().len(), 1);
 }
@@ -355,7 +359,7 @@ fn catgeoiso3166_codes_are_checked() {
         assert!(
             matches!(
                 catgeoiso3166::create(vec![code]),
-                Err(Error::InvalidClaimValue(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catgeoiso3166"
             ),
             "{code:?}"
         );
@@ -403,25 +407,31 @@ fn invalid_claims() -> Vec<InvalidClaim> {
             "catreplay 7",
             cat_keys::CATREPLAY,
             CborValue::Integer(7),
-            |e| matches!(e, Error::InvalidClaimValue(m) if m.contains("catreplay 7")),
+            |e| matches!(e, Error::MalformedClaim { claim, reason: m } if claim == "catreplay" && m.contains("catreplay 7")),
         ),
-        ("catreplay as text", cat_keys::CATREPLAY, text("1"), |e| {
-            matches!(e, Error::InvalidClaimValue(_))
-        }),
+        (
+            "catreplay as text",
+            cat_keys::CATREPLAY,
+            text("1"),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catreplay"),
+        ),
         (
             "catm empty",
             cat_keys::CATM,
             CborValue::Array(vec![]),
-            |e| matches!(e, Error::InvalidMethodClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catm"),
         ),
-        ("catm not an array", cat_keys::CATM, text("GET"), |e| {
-            matches!(e, Error::InvalidMethodClaim(_))
-        }),
+        (
+            "catm not an array",
+            cat_keys::CATM,
+            text("GET"),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catm"),
+        ),
         (
             "catm member not text",
             cat_keys::CATM,
             CborValue::Array(vec![text("GET"), CborValue::Integer(1)]),
-            |e| matches!(e, Error::InvalidMethodClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catm"),
         ),
         (
             "catm over the limit",
@@ -431,7 +441,7 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                     .map(|i| text(&format!("M{i}")))
                     .collect(),
             ),
-            |e| matches!(e, Error::InvalidMethodClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catm"),
         ),
         (
             "catr without an expiration extension",
@@ -440,13 +450,13 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                 renewal_params::TYPE,
                 CborValue::Integer(renewal_types::AUTOMATIC as i64),
             )])),
-            |e| matches!(e, Error::InvalidRenewalClaim(_)),
+            |e| e.malformed_claim() == Some("catr"),
         ),
         (
             "catr not a map",
             cat_keys::CATR,
             CborValue::Integer(0),
-            |e| matches!(e, Error::InvalidRenewalClaim(_)),
+            |e| e.malformed_claim() == Some("catr"),
         ),
         (
             "catdpop crit 7",
@@ -455,35 +465,41 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                 catdpop::CRIT,
                 CborValue::Array(vec![CborValue::Integer(7)]),
             )])),
-            |e| matches!(e, Error::InvalidClaimValue(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catdpop"),
         ),
         (
             "catnip full address",
             cat_keys::CATNIP,
             CborValue::Array(catnip::create_allowing_precise(vec!["192.0.2.1"]).unwrap()),
-            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catnip"),
         ),
         (
             "catnip /32 prefix",
             cat_keys::CATNIP,
             CborValue::Array(catnip::create_allowing_precise(vec!["192.0.2.0/32"]).unwrap()),
-            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catnip"),
         ),
         (
             "catnip empty",
             cat_keys::CATNIP,
             CborValue::Array(vec![]),
-            |e| matches!(e, Error::InvalidNetworkClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catnip"),
         ),
         ("catv 2", cat_keys::CATV, CborValue::Integer(2), |e| {
             matches!(e, Error::UnsupportedVersion(2))
         }),
-        ("catv as text", cat_keys::CATV, text("1"), |e| {
-            matches!(e, Error::InvalidClaimValue(_))
-        }),
-        ("catu not a map", cat_keys::CATU, text("/a"), |e| {
-            matches!(e, Error::InvalidUriClaim(_))
-        }),
+        (
+            "catv as text",
+            cat_keys::CATV,
+            text("1"),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catv"),
+        ),
+        (
+            "catu not a map",
+            cat_keys::CATU,
+            text("/a"),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catu"),
+        ),
         (
             "catu regex outside POSIX ERE",
             cat_keys::CATU,
@@ -491,7 +507,7 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                 crate::constants::uri_components::PATH,
                 crate::cat_claims::catu::regex_match(r"\d+", vec![]),
             )])),
-            |e| matches!(e, Error::InvalidUriClaim(m) if m.contains("regex syntax")),
+            |e| matches!(e, Error::MalformedClaim { claim, reason: m } if claim == "catu" && m.contains("regex syntax")),
         ),
         (
             "catu short hash",
@@ -500,7 +516,7 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                 crate::constants::uri_components::PATH,
                 crate::cat_claims::catu::sha256_match(vec![0; 31]),
             )])),
-            |e| matches!(e, Error::InvalidUriClaim(m) if m.contains("must be 32 bytes")),
+            |e| matches!(e, Error::MalformedClaim { claim, reason: m } if claim == "catu" && m.contains("must be 32 bytes")),
         ),
         (
             "catnetprint value not text",
@@ -515,19 +531,19 @@ fn invalid_claims() -> Vec<InvalidClaim> {
                     CborValue::Integer(7),
                 ),
             ])),
-            |e| matches!(e, Error::InvalidNetworkFingerprintClaim(_)),
+            |e| matches!(e, Error::MalformedClaim { claim, .. } if claim == "catnetprint"),
         ),
         (
             "cnf not a map",
             crate::constants::cwt_keys::CNF,
             CborValue::Integer(1),
-            |e| matches!(e, Error::InvalidClaimValue(m) if m.starts_with("cnf")),
+            |e| matches!(e, Error::MalformedClaim { claim, reason: m } if claim == "cnf" && m.contains("confirmation methods")),
         ),
         (
             "moqt not an array",
             crate::constants::moqt_keys::MOQT,
             text("x"),
-            |e| matches!(e, Error::InvalidMoqtClaim(_)),
+            |e| e.malformed_claim() == Some("moqt"),
         ),
     ]
 }
@@ -553,7 +569,7 @@ fn validate_claims_checks_moqt_reval_in_a_moq_token() {
     bad_reval().sign(SIGNING_KEY).unwrap();
     assert!(matches!(
         bad_reval().validate_claims().sign(SIGNING_KEY),
-        Err(Error::InvalidMoqtClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "moqt-reval"
     ));
     // Without a moqt claim the token isn't for MoQ, and the label isn't read.
     builder()
@@ -571,7 +587,7 @@ fn validate_claims_checks_moqt_reval_in_a_moq_token() {
     };
     assert!(matches!(
         custom().custom_cbor(-70001, text("soon")).sign(SIGNING_KEY),
-        Err(Error::InvalidMoqtClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "moqt-reval"
     ));
     custom()
         .custom_cbor(-70001, CborValue::Integer(60))
@@ -666,11 +682,11 @@ fn validate_claims_applies_the_moqt_single_connection_rule() {
     use crate::{MoqtAction, MoqtClaim, MoqtScope};
     let claim = || MoqtClaim::new(vec![MoqtScope::new([MoqtAction::Setup])]);
     let rejected = |result: Result<crate::Token, Error>, what: &str| match result {
-        Err(Error::InvalidClaimValue(m)) => assert_eq!(
+        Err(Error::MalformedClaim { claim, reason: m }) if claim == "catreplay" => assert_eq!(
             m, "catreplay 1 (single connection) requires both cti and exp claims",
             "{what}"
         ),
-        other => panic!("{what}: expected InvalidClaimValue, got {other:?}"),
+        other => panic!("{what}: expected a malformed catreplay, got {other:?}"),
     };
     let single = || builder().custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited());
 
@@ -744,7 +760,7 @@ fn validate_claims_applies_moqt_rules_under_a_label_given_to_moqt_label() {
     single().validate_claims().sign(SIGNING_KEY).unwrap();
     assert!(matches!(
         single().moqt_label(-70000).validate_claims().sign(SIGNING_KEY),
-        Err(Error::InvalidClaimValue(m)) if m.contains("requires both cti and exp")
+        Err(Error::MalformedClaim { claim, reason: m }) if claim == "catreplay" && m.contains("requires both cti and exp")
     ));
     single()
         .moqt_label(-70000)
@@ -779,7 +795,7 @@ fn precise_catnip_signs_only_when_allowed() {
             assert!(
                 matches!(
                     sign(precise(entry), allow),
-                    Err(Error::InvalidNetworkClaim(_))
+                    Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
                 ),
                 "{entry} {allow:?}"
             );
@@ -792,7 +808,7 @@ fn precise_catnip_signs_only_when_allowed() {
         let ip_matches = entry.starts_with("192");
         assert!(matches!(
             token.verify_claims(&options),
-            Err(Error::InvalidNetworkClaim(_))
+            Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
         ));
         assert_eq!(
             token
@@ -811,7 +827,7 @@ fn precise_catnip_signs_only_when_allowed() {
             assert!(
                 matches!(
                     sign(CborValue::Array(vec![id.to_cbor().unwrap()]), allow),
-                    Err(Error::InvalidNetworkClaim(_))
+                    Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
                 ),
                 "{id:?} {allow:?}"
             );

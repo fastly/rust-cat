@@ -667,7 +667,7 @@ fn test_catu_regex_engine_behavior() {
     // sees the pattern, so the claim is rejected rather than matched.
     assert!(matches!(
         catu_path_regex_accepts(r"\p{L}", "https://a.example/abc"),
-        Err(crate::Error::InvalidUriClaim(msg)) if msg.starts_with("Unsupported CATU regex syntax")
+        Err(crate::Error::MalformedClaim { claim, reason: msg }) if claim == "catu" && msg.starts_with("Unsupported CATU regex syntax")
     ));
     // Components are percent-encoded ASCII, so a pattern written against
     // decoded text matches the encoded form only.

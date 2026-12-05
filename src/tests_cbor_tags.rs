@@ -220,7 +220,7 @@ fn test_catnip_rejects_invalid_input() {
         "99999999999",
     ] {
         assert!(
-            matches!(catnip::single(input), Err(Error::InvalidClaimValue(_))),
+            matches!(catnip::single(input), Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"),
             "{input:?} should be rejected"
         );
     }
@@ -273,7 +273,7 @@ fn test_catnip_rejects_invalid_input() {
         assert!(
             matches!(
                 NetworkIdentifier::from_cbor(&value),
-                Err(Error::InvalidClaimValue(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
             ),
             "{name} should be rejected"
         );
@@ -293,7 +293,7 @@ fn test_catnip_encoding_rejects_entries_decoding_would_reject() {
     ];
     for id in &invalid {
         assert!(
-            matches!(id.to_cbor(), Err(Error::InvalidClaimValue(_))),
+            matches!(id.to_cbor(), Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"),
             "{id:?}"
         );
         assert!(catnip::from_identifiers(std::slice::from_ref(id)).is_err());
@@ -341,8 +341,7 @@ fn catnip_prefix_trailing_zero_bytes_are_accepted() {
 
 #[test]
 fn catnip_builders_refuse_what_verifiers_reject() {
-    let refused =
-        |r: Result<Vec<CborValue>, Error>| matches!(r, Err(Error::InvalidNetworkClaim(_)));
+    let refused = |r: Result<Vec<CborValue>, Error>| matches!(r, Err(Error::MalformedClaim { claim, .. }) if claim == "catnip");
     // Full addresses and over-long prefixes: refused by default...
     for input in [
         "192.168.1.100",

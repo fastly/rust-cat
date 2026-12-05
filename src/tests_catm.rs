@@ -58,7 +58,7 @@ fn malformed_claims_are_invalid() {
     ] {
         let token = with_catm(members);
         assert!(
-            matches!(verify(&token, "GET"), Err(Error::InvalidMethodClaim(_))),
+            matches!(verify(&token, "GET"), Err(Error::MalformedClaim { claim, .. }) if claim == "catm"),
             "{what}"
         );
     }
@@ -74,6 +74,6 @@ fn members_beyond_the_limit_make_the_token_invalid() {
     over.push(text("GET"));
     assert!(matches!(
         verify(&with_catm(over), "GET"),
-        Err(Error::InvalidMethodClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catm"
     ));
 }

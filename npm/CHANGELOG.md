@@ -15,6 +15,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catu` (including a regex verifiers refuse, text group values, or a hash of
   the wrong length), a malformed `catnetprint` or `cnf`, and a malformed
   `moqt` or `moqt-reval` claim in a MoQ token: tokens verifiers would reject.
+- **Breaking:** a malformed claim now throws a `CatError` with the new code
+  `"MalformedClaim"` and a new `claim` property naming the claim (`"catu"`,
+  `"catnip"`, `"moqt"` ...; `undefined` for every other code), wherever it's
+  read: `signToken`, `verifyToken`, `verifyClaims`, `checkWellFormed`,
+  `catuClaim`, `moqtClaim`, `moqtReval` and `dpopSettings`. The codes
+  `InvalidUriClaim`, `InvalidHeaderClaim`, `InvalidMethodClaim`,
+  `InvalidNetworkClaim`, `InvalidNetworkFingerprintClaim`, `InvalidAlpnClaim`
+  and `InvalidGeoClaim` now mean only that the request doesn't satisfy a
+  well-formed claim, and `InvalidClaimValue` is no longer thrown for a
+  malformed claim (it's left for a `uri` that doesn't parse). A restrictive
+  claim checked without its request detail (`uri`, `method`, `clientIp` or
+  `clientAsn`, `fingerprint`, `moqt`) throws `UnverifiedClaim`.
+  `checkWellFormed` throws only `MalformedClaim` or `UnsupportedVersion`.
+  Migration: check `e.code === "MalformedClaim"` (and `e.claim`) for a
+  malformed token.
+
+### Removed
+
+- **Breaking:** the `CatErrorCode` values `"InvalidMoqtClaim"` and
+  `"InvalidRenewalClaim"`. A malformed `moqt`, `moqt-reval` or `catr` claim
+  throws `"MalformedClaim"`.
 
 ## [0.7.1] - 2026-12-05
 

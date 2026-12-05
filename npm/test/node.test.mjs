@@ -93,10 +93,13 @@ function cbor(value) {
 // An HS256 token whose claims are encoded by hand, bypassing signToken's checks
 const macClaims = (claims) => macToken(cbor(claims).toString("hex"));
 
-function throwsCat(fn, code) {
+// Asserts `fn` throws a CatError with `code`; for "MalformedClaim", `claim`
+// is the claim it names, and every other code has no `claim`.
+function throwsCat(fn, code, claim) {
   assert.throws(fn, (e) => {
     assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
     assert.equal(e.code, code, e.message);
+    assert.equal(e.claim, code === "MalformedClaim" ? claim : undefined, e.message);
     assert.ok(e instanceof Error);
     return true;
   });
@@ -293,8 +296,8 @@ test("checkWellFormed separates a malformed claim from a request it excludes", (
   // signToken refuses it, so the token is encoded by hand:
   // {311: [52(h'cb007132')]}, 203.0.113.50.
   const full = decodeToken(macToken("a119013781d83444cb007132"));
-  throwsCat(() => full.checkWellFormed(opts), "InvalidNetworkClaim");
-  throwsCat(() => full.verifyClaims(opts), "InvalidNetworkClaim");
+  throwsCat(() => full.checkWellFormed(opts), "MalformedClaim", "catnip");
+  throwsCat(() => full.verifyClaims(opts), "MalformedClaim", "catnip");
   full.checkWellFormed({ ...opts, allowUnencryptedPreciseCatnip: true });
   // Not checked when declared not relevant, as verifyClaims skips it.
   full.checkWellFormed({ notRelevant: [ClaimKey.Catnip] });
@@ -341,7 +344,7 @@ test("catv must be 1 unless skipCatvCheck is set", () => {
   verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
   verifyToken(withCatv(1), "HS256", HMAC_KEY);
   throwsCat(() => verifyToken(withCatv(2), "HS256", HMAC_KEY), "UnsupportedVersion");
-  throwsCat(() => verifyToken(withCatv("1"), "HS256", HMAC_KEY), "InvalidClaimValue");
+  throwsCat(() => verifyToken(withCatv("1"), "HS256", HMAC_KEY), "MalformedClaim", "catv");
   // The version is checked before exp.
   const expired = macClaims(new Map([[4, 1000], [ClaimKey.Catv, 2]]));
   throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY), "UnsupportedVersion");
@@ -496,14 +499,14 @@ test("a typed catu claim is checked against the uri", () => {
   // Text group values are representable, but signToken refuses them and
   // verifiers reject them, so this token is encoded by hand.
   const spec = { alg: "HS256", catu: { path: { regex: "^/(a)", groups: ["a"] } } };
-  throwsCat(() => signToken(spec, HMAC_KEY), "InvalidUriClaim");
+  throwsCat(() => signToken(spec, HMAC_KEY), "MalformedClaim", "catu");
   const grouped = macClaims(
     new Map([[ClaimKey.Catu, new Map([[UriComponent.Path, new Map([[MatchType.Regex, ["^/(a)", "a"]]])]])]]),
   );
   assert.deepEqual(decodeToken(grouped).catuClaim(), { path: [{ regex: "^/(a)", groups: ["a"] }] });
   assert.throws(
     () => verifyToken(grouped, "HS256", HMAC_KEY, { uri: "https://x.example/a" }),
-    (e) => e.code === "InvalidUriClaim" && /group constraint/.test(e.message),
+    (e) => e.code === "MalformedClaim" && e.claim === "catu" && /group constraint/.test(e.message),
   );
 });
 
@@ -515,9 +518,9 @@ test("catuClaim throws a CatError for a malformed claim", () => {
     { [UriComponent.Host]: { [MatchType.Exact]: new Uint8Array(1) } },
   ]) {
     const claims = new Map([[ClaimKey.Catu, raw]]);
-    throwsCat(() => signToken({ alg: "HS256", claims }, HMAC_KEY), "InvalidUriClaim");
+    throwsCat(() => signToken({ alg: "HS256", claims }, HMAC_KEY), "MalformedClaim", "catu");
     const token = decodeToken(macClaims(claims));
-    throwsCat(() => token.catuClaim(), "InvalidUriClaim");
+    throwsCat(() => token.catuClaim(), "MalformedClaim", "catu");
   }
 });
 
@@ -637,8 +640,8 @@ test("misspelled or mistyped options are rejected", () => {
 test("CAT claims are validated as verifiers check them before signing", () => {
   const sign = (spec) => signToken({ alg: "HS256", ...spec }, HMAC_KEY);
   // catreplay must be 0, 1 or 2.
-  throwsCat(() => sign({ claims: { [ClaimKey.Catreplay]: 7 } }), "InvalidClaimValue");
-  throwsCat(() => sign({ claims: { 308: "1" } }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catreplay]: 7 } }), "MalformedClaim", "catreplay");
+  throwsCat(() => sign({ claims: { 308: "1" } }), "MalformedClaim", "catreplay");
   // Under MoQ, catreplay 1 (single connection) needs cti and exp, whatever
   // label the moqt claim is written under.
   const moqt = [{ actions: [1] }];
@@ -646,22 +649,23 @@ test("CAT claims are validated as verifiers check them before signing", () => {
   for (const extra of [{}, { moqtLabels: { moqt: -70000 } }, { cti: Uint8Array.of(1) }, { expiresIn: 60 }]) {
     assert.throws(
       () => sign({ moqt, claims: single, ...extra }),
-      (e) => e.code === "InvalidClaimValue" && /requires both cti and exp/.test(e.message),
+      (e) => e.code === "MalformedClaim" && e.claim === "catreplay" && /requires both cti and exp/.test(e.message),
       JSON.stringify(Object.keys(extra)),
     );
   }
-  throwsCat(() => sign({ claims: { ...single, [ClaimKey.Moqt]: { 0: [[[1]]] } } }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: { ...single, [ClaimKey.Moqt]: { 0: [[[1]]] } } }), "MalformedClaim", "catreplay");
   // Malformed catm, catr, catdpop and catnip.
-  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: [] } }), "InvalidMethodClaim");
-  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: "GET" } }), "InvalidMethodClaim");
-  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: ["GET", 1] } }), "InvalidMethodClaim");
-  throwsCat(() => sign({ claims: { [ClaimKey.Catr]: { 0: 0 } } }), "InvalidRenewalClaim");
-  throwsCat(() => sign({ claims: { [ClaimKey.Catdpop]: { [-1]: [7] } } }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: [] } }), "MalformedClaim", "catm");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: "GET" } }), "MalformedClaim", "catm");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catm]: ["GET", 1] } }), "MalformedClaim", "catm");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catr]: { 0: 0 } } }), "MalformedClaim", "catr");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catdpop]: { [-1]: [7] } } }), "MalformedClaim", "catdpop");
   throwsCat(
     () => sign({ claims: { [ClaimKey.Catnip]: [{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }] } }),
-    "InvalidNetworkClaim",
+    "MalformedClaim",
+    "catnip",
   );
-  throwsCat(() => sign({ claims: { [ClaimKey.Catnip]: [0] } }), "InvalidNetworkClaim");
+  throwsCat(() => sign({ claims: { [ClaimKey.Catnip]: [0] } }), "MalformedClaim", "catnip");
   // Malformed catif: a bad status, an injected header line, too many parts.
   for (const catif of [
     { 4: [99] },
@@ -673,7 +677,7 @@ test("CAT claims are validated as verifiers check them before signing", () => {
   ]) {
     assert.throws(
       () => sign({ claims: { [ClaimKey.Catif]: catif } }),
-      (e) => e.code === "InvalidClaimValue" && e.message.includes("catif: "),
+      (e) => e.code === "MalformedClaim" && e.claim === "catif" && e.message.includes("Malformed catif claim: "),
       String(catif),
     );
   }
@@ -690,15 +694,16 @@ test("CAT claims are validated as verifiers check them before signing", () => {
     [ClaimKey.Cattpk, Uint8Array.of(1, 2, 3)],
     [ClaimKey.Catifdata, [1]],
   ]) {
-    throwsCat(() => sign({ claims: new Map([[label, value]]) }), "InvalidClaimValue");
+    throwsCat(() => sign({ claims: new Map([[label, value]]) }), "MalformedClaim", claimName(label));
   }
   // catgeocoord signs only with the non-conformant opt-in.
   const geo = new Map([[ClaimKey.Catgeocoord, [[39.95, -75.16, 5000]]]]);
   sign({ claims: geo, allowUnencryptedCatgeocoord: true });
-  throwsCat(() => sign({ claims: geo, allowUnencryptedCatgeocoord: false }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: geo, allowUnencryptedCatgeocoord: false }), "MalformedClaim", "catgeocoord");
   throwsCat(
     () => sign({ claims: new Map([[ClaimKey.Catgeocoord, [[91, 0, 1]]]]), allowUnencryptedCatgeocoord: true }),
-    "InvalidClaimValue",
+    "MalformedClaim",
+    "catgeocoord",
   );
   assert.throws(() => sign({ claims: geo, allowUnencryptedCatgeocoord: "yes" }), TypeError);
   decodeToken(
@@ -714,9 +719,9 @@ test("CAT claims are validated as verifiers check them before signing", () => {
 
   // catifdata only in a token issued in response to a catif claim
   const ifdata = new Map([[ClaimKey.Catifdata, ["https://content.example.net/some/content"]]]);
-  throwsCat(() => sign({ claims: ifdata }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: ifdata }), "MalformedClaim", "catifdata");
   sign({ claims: ifdata, catifResponse: true });
-  throwsCat(() => sign({ claims: new Map([[ClaimKey.Catifdata, [1]]]), catifResponse: true }), "InvalidClaimValue");
+  throwsCat(() => sign({ claims: new Map([[ClaimKey.Catifdata, [1]]]), catifResponse: true }), "MalformedClaim", "catifdata");
   assert.throws(() => sign({ claims: ifdata, catifResponse: 1 }), TypeError);
 
   // Valid claims still sign.
@@ -1021,9 +1026,9 @@ test("a cnf-bound token needs a verified proof of possession", () => {
   verifyToken(token, "HS256", HMAC_KEY, { dpopVerified: true });
   // A jkt that isn't a 32-byte thumbprint is malformed either way:
   // signToken refuses it, and verifiers reject a token encoded by hand.
-  throwsCat(() => bound(new Uint8Array(31)), "InvalidClaimValue");
+  throwsCat(() => bound(new Uint8Array(31)), "MalformedClaim", "cnf");
   const short = macClaims(new Map([[ClaimKey.Cnf, new Map([[323, new Uint8Array(31)]])]]));
-  throwsCat(() => verifyToken(short, "HS256", HMAC_KEY, { dpopVerified: true }), "InvalidClaimValue");
+  throwsCat(() => verifyToken(short, "HS256", HMAC_KEY, { dpopVerified: true }), "MalformedClaim", "cnf");
 });
 
 test("catdpop settings are exposed for the proof verifier", () => {
@@ -1036,10 +1041,11 @@ test("catdpop settings are exposed for the proof verifier", () => {
   // the token is encoded by hand: {321: {-1: [7]}}.
   throwsCat(
     () => signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catdpop, { [-1]: [7] }]]) }, HMAC_KEY),
-    "InvalidClaimValue",
+    "MalformedClaim",
+    "catdpop",
   );
   const critical = decodeToken(macToken("a1190141a1208107"));
-  throwsCat(() => critical.dpopSettings(), "InvalidClaimValue");
+  throwsCat(() => critical.dpopSettings(), "MalformedClaim", "catdpop");
 });
 
 test("catnip is checked against the client's IP and ASN", () => {
@@ -1059,12 +1065,12 @@ test("catnip is checked against the client's IP and ASN", () => {
   // A full address is invalid in an unencrypted token, unless opted in.
   // signToken refuses it, so the token is encoded by hand:
   // {311: [52(h'cb007132')]}, 203.0.113.50.
-  throwsCat(() => nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]), "InvalidNetworkClaim");
+  throwsCat(() => nip([{ tag: 52, value: new Uint8Array([203, 0, 113, 50]) }]), "MalformedClaim", "catnip");
   const full = macToken("a119013781d83444cb007132");
   assert.deepEqual(decodeToken(full).payload().get(ClaimKey.Catnip), [
     { tag: 52, value: new Uint8Array([203, 0, 113, 50]) },
   ]);
-  throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
+  throwsCat(() => verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "MalformedClaim", "catnip");
   verifyToken(full, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
   assert.throws(() => verifyToken(token, "HS256", HMAC_KEY, { clientIp: "not-an-ip" }), TypeError);
 
@@ -1078,15 +1084,15 @@ test("catnip is checked against the client's IP and ASN", () => {
   const address = { tag: 52, value: new Uint8Array([203, 0, 113, 50]) };
   const prefix25 = { tag: 52, value: [25, new Uint8Array([203, 0, 113, 0])] };
   for (const entry of [address, prefix25]) {
-    throwsCat(() => precise([entry], false), "InvalidNetworkClaim");
+    throwsCat(() => precise([entry], false), "MalformedClaim", "catnip");
     const signed = precise([entry], true);
-    throwsCat(() => verifyToken(signed, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "InvalidNetworkClaim");
+    throwsCat(() => verifyToken(signed, "HS256", HMAC_KEY, { clientIp: "203.0.113.50" }), "MalformedClaim", "catnip");
     verifyToken(signed, "HS256", HMAC_KEY, { clientIp: "203.0.113.50", allowUnencryptedPreciseCatnip: true });
   }
   assert.deepEqual(decodeToken(precise([address], true)).payload(), decodeToken(full).payload());
   // ASN 0 and ASN ranges are refused even then.
-  throwsCat(() => precise([0], true), "InvalidNetworkClaim");
-  throwsCat(() => precise([[64512, 64768]], true), "InvalidNetworkClaim");
+  throwsCat(() => precise([0], true), "MalformedClaim", "catnip");
+  throwsCat(() => precise([[64512, 64768]], true), "MalformedClaim", "catnip");
   assert.throws(() => precise([address], "yes"), TypeError);
 });
 
@@ -1175,7 +1181,7 @@ test("cath is checked against the request headers", () => {
     new Map([["X-A", { [MatchType.Exact]: "x" }], ["x-a", { [MatchType.Exact]: "y" }]]),
     { "X-A": { [MatchType.Regex]: ["^\\d+$"] } },
   ]) {
-    throwsCat(() => signToken({ alg: "HS256", claims: { [ClaimKey.Cath]: cath } }, HMAC_KEY), "InvalidHeaderClaim");
+    throwsCat(() => signToken({ alg: "HS256", claims: { [ClaimKey.Cath]: cath } }, HMAC_KEY), "MalformedClaim", "cath");
   }
 
   // Malformed headers are TypeErrors.
@@ -1231,9 +1237,9 @@ test("catalpn, catgeoiso3166 and geohash are checked only when their context is 
   verify(hash, { clientGeohash: "9q8yyk8yt" });
   throwsCat(() => verify(hash, { clientGeohash: "9q8z" }), "InvalidGeoClaim");
   assert.throws(() => verify(hash, { clientGeohash: "9qa" }), TypeError);
-  throwsCat(() => sign([[ClaimKey.Geohash, ["9q8yy"]]]), "InvalidClaimValue");
+  throwsCat(() => sign([[ClaimKey.Geohash, ["9q8yy"]]]), "MalformedClaim", "geohash");
   const precise = sign([[ClaimKey.Geohash, ["9q8yy"]]], { allowUnencryptedPreciseGeohash: true });
-  throwsCat(() => verify(precise, { clientGeohash: "9q8yyk" }), "InvalidGeoClaim");
+  throwsCat(() => verify(precise, { clientGeohash: "9q8yyk" }), "MalformedClaim", "geohash");
   verify(precise, { clientGeohash: "9q8yyk", allowUnencryptedPreciseGeohash: true });
 });
 

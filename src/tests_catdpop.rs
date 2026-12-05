@@ -123,8 +123,8 @@ fn malformed_or_uncomprehended_critical_settings_are_rejected() {
             token.dpop_settings().map(|_| ()),
         ] {
             match result {
-                Err(Error::InvalidClaimValue(m)) => {
-                    assert!(m.starts_with("catdpop") && m.contains(why), "{why}: {m}")
+                Err(Error::MalformedClaim { claim, reason: m }) if claim == "catdpop" => {
+                    assert!(m.contains(why), "{why}: {m}")
                 }
                 other => panic!("{why}: {other:?}"),
             }

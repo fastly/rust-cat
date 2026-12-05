@@ -125,7 +125,9 @@ fn forms_the_spec_forbids_make_the_token_invalid() {
         // Rejected even when the client would match.
         let token = networks(&[id, prefix("0.0.0.0", 0)]);
         match token.verify_claims(&check().client_ip(ip("203.0.113.7")).client_asn(64600)) {
-            Err(Error::InvalidNetworkClaim(m)) => assert!(m.contains(what), "{what}: {m}"),
+            Err(Error::MalformedClaim { claim, reason: m }) if claim == "catnip" => {
+                assert!(m.contains(what), "{what}: {m}")
+            }
             other => panic!("{what}: {other:?}"),
         }
     }
@@ -142,7 +144,7 @@ fn forms_the_spec_forbids_make_the_token_invalid() {
         assert!(
             matches!(
                 token.verify_claims(&check().client_ip(ip("10.0.0.1"))),
-                Err(Error::InvalidNetworkClaim(_))
+                Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
             ),
             "{malformed:?}"
         );
@@ -154,7 +156,7 @@ fn the_check_needs_client_context() {
     let token = networks(&[prefix("203.0.113.0", 24)]);
     assert!(matches!(
         token.verify_claims(&check()),
-        Err(Error::InvalidClaimValue(_))
+        Err(Error::UnverifiedClaim(m)) if m.contains("No client IP or ASN")
     ));
     // No client context: the claim can't be judged, so the token fails
     // closed unless the claim is declared not relevant.
@@ -189,7 +191,7 @@ fn the_c4m_vector_decodes_but_isnt_a_valid_cta_claim() {
     assert_eq!(catnip::parse(&claim).unwrap().len(), 4);
     assert!(matches!(
         catnip::parse_strict(&claim),
-        Err(Error::InvalidNetworkClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
     ));
 }
 
@@ -226,7 +228,9 @@ fn cta_5007_b_a5_prefix_with_a_trailing_zero_byte_is_accepted() {
         (vec![0x0a, 0, 0, 0, 0], "too long"),
     ] {
         match with_catnip(vec![v4(16, bytes)]).verify_claims(&check().client_ip(ip("10.0.1.2"))) {
-            Err(Error::InvalidNetworkClaim(m)) => assert!(m.contains(what), "{what}: {m}"),
+            Err(Error::MalformedClaim { claim, reason: m }) if claim == "catnip" => {
+                assert!(m.contains(what), "{what}: {m}")
+            }
             other => panic!("{what}: {other:?}"),
         }
     }
@@ -259,7 +263,7 @@ fn precise_entries_need_the_non_conformant_opt_in() {
     let allow = || check().allow_unencrypted_precise_catnip(true);
     assert!(matches!(
         precise.verify_claims(&check().client_ip(ip("203.0.113.50"))),
-        Err(Error::InvalidNetworkClaim(_))
+        Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
     ));
     for client in ["203.0.113.50", "2001:db8::1", "198.51.100.7"] {
         precise
@@ -275,7 +279,7 @@ fn precise_entries_need_the_non_conformant_opt_in() {
     for id in [NetworkIdentifier::AsnRange(1, 2), NetworkIdentifier::Asn(0)] {
         assert!(matches!(
             networks(&[id]).verify_claims(&allow().client_asn(1)),
-            Err(Error::InvalidNetworkClaim(_))
+            Err(Error::MalformedClaim { claim, .. }) if claim == "catnip"
         ));
     }
     assert!(!VerificationOptions::new().allow_unencrypted_precise_catnip);
