@@ -215,7 +215,7 @@ The library supports three algorithms, selected via `Algorithm` on the builder. 
 
 ES256 is ECDSA over the NIST P-256 curve with SHA-256; signatures are the fixed 64-byte COSE `r || s` form. PS256 is RSASSA-PSS with SHA-256 and MGF1-SHA-256. PSS uses a random salt, so each signature over the same input differs while all remain valid.
 
-> **Verify with a typed `VerifyingKey`.** `verify_with_key()` rejects any token whose header `alg` doesn't match the key's algorithm, which prevents algorithm-confusion forgery (an `HmacSha256` token MACed with your public key). The deprecated `verify(&[u8])` only accepts HMAC-SHA256 and must never be given a public key.
+> **Verify with a typed `VerifyingKey`.** `verify_with_key()` rejects any token whose header `alg` doesn't match the key's algorithm, which prevents algorithm-confusion forgery (an `HmacSha256` token MACed with your public key).
 
 ```rust
 use common_access_token::{Algorithm, KeyId, RegisteredClaims, TokenBuilder, VerifyingKey, current_timestamp};

@@ -55,18 +55,6 @@ fn a_bound_token_needs_a_verified_proof() {
 }
 
 #[test]
-#[allow(deprecated)]
-fn the_former_moqt_option_still_confirms_the_proof() {
-    let token = with_cnf(jkt(32));
-    token
-        .verify_claims(&VerificationOptions::new().moqt_dpop_verified(true))
-        .expect("alias of dpop_verified");
-    let mut options = VerificationOptions::new();
-    options.moqt_dpop_verified = true;
-    token.verify_claims(&options).expect("the field too");
-}
-
-#[test]
 fn a_malformed_cnf_is_rejected_even_with_a_proof() {
     for (cnf, what) in [
         (CborValue::Integer(1), "not a map"),
@@ -92,29 +80,20 @@ fn a_malformed_cnf_is_rejected_even_with_a_proof() {
 }
 
 #[test]
-#[allow(deprecated)]
-fn a_confirmation_can_be_revoked_whichever_way_it_was_given() {
+fn a_confirmation_can_be_revoked() {
     let token = with_cnf(jkt(32));
-    let rejected = |options: &VerificationOptions| {
-        matches!(token.verify_claims(options), Err(Error::UnverifiedClaim(_)))
-    };
-    // The deprecated builder, then its field.
-    let mut options = VerificationOptions::new().moqt_dpop_verified(true);
-    options.moqt_dpop_verified = false;
-    assert!(rejected(&options));
-    // The deprecated field, then the new builder.
-    let mut options = VerificationOptions::new();
-    options.moqt_dpop_verified = true;
-    assert!(rejected(&options.dpop_verified(false)));
-    // Each builder, then the other one set to false.
-    assert!(rejected(
-        &VerificationOptions::new()
-            .moqt_dpop_verified(true)
-            .dpop_verified(false)
+    assert!(matches!(
+        token.verify_claims(
+            &VerificationOptions::new()
+                .dpop_verified(true)
+                .dpop_verified(false)
+        ),
+        Err(Error::UnverifiedClaim(_))
     ));
-    assert!(rejected(
-        &VerificationOptions::new()
-            .dpop_verified(true)
-            .moqt_dpop_verified(false)
+    let mut options = VerificationOptions::new().dpop_verified(true);
+    options.dpop_verified = false;
+    assert!(matches!(
+        token.verify_claims(&options),
+        Err(Error::UnverifiedClaim(_))
     ));
 }
