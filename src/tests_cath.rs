@@ -526,3 +526,62 @@ fn validate_claims_checks_a_hand_built_cath() {
     )
     .unwrap();
 }
+
+#[test]
+fn cath_claim_reads_each_header_and_its_matches() {
+    use crate::UriMatch;
+    let token = cath(vec![
+        (
+            "User-Agent",
+            matches(vec![
+                (match_types::SUFFIX, text("Safari")),
+                (match_types::PREFIX, text("Mozilla")),
+            ]),
+        ),
+        ("X-Present", matches(vec![])),
+    ]);
+    assert_eq!(
+        token.cath_claim().unwrap(),
+        Some(vec![
+            (
+                "User-Agent".to_string(),
+                vec![
+                    UriMatch::Prefix("Mozilla".to_string()),
+                    UriMatch::Suffix("Safari".to_string()),
+                ],
+            ),
+            ("X-Present".to_string(), vec![]),
+        ])
+    );
+    let bare = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .sign(KEY)
+        .unwrap();
+    assert_eq!(bare.cath_claim().unwrap(), None);
+}
+
+#[test]
+fn cath_claim_rejects_what_the_verifier_rejects_without_quoting_patterns() {
+    for claim in [
+        text("A"),
+        CborValue::map([("A", text("v"))]),
+        CborValue::map([("A", matches(vec![])), ("a", matches(vec![]))]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(
+                match_types::REGEX,
+                CborValue::Array(vec![text("(t0ken")]),
+            )]),
+        )]),
+        CborValue::map([(
+            "Authorization",
+            matches(vec![(match_types::SHA256, CborValue::Bytes(vec![0; 3]))]),
+        )]),
+    ] {
+        let msg = match token(claim.clone()).cath_claim() {
+            Err(Error::InvalidHeaderClaim(msg)) => msg,
+            other => panic!("expected InvalidHeaderClaim, got {other:?}"),
+        };
+        assert!(!msg.contains("t0ken"), "{msg}");
+    }
+}

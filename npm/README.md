@@ -54,6 +54,8 @@ WebAssembly module before its exports are used.
 | `cti` | `Uint8Array` | |
 | `claims` | `Map` or object | other claims by label (usually an integer), such as the CAT claims; checked as verifiers check them (see below) |
 | `catu` | object | the URI restriction, by component name (see [URI restrictions](#uri-restrictions-catu)) |
+| `cath` | object | the request header restriction, by header name (see [Header restrictions](#header-restrictions-cath)) |
+| `catif` | `Map` or object | how a recipient responds when it rejects the token (see [Responses to rejection](#responses-to-rejection-catif)) |
 | `catifResponse` | `boolean` | this token is one issued in response to a `catif` claim, so it may carry `catifdata`, which is otherwise refused (CTA-5007-B §4.7.3) |
 | `allowUnencryptedCatgeocoord` | `boolean` | sign a `catgeocoord` claim — **not CTA-5007-B conformant**, as it must be encrypted (§4.6.15) |
 | `allowUnencryptedPreciseGeohash` | `boolean` | sign `geohash` claims with geohashes longer than 4 characters — **not CTA-5007-B conformant**, as they must be encrypted (§4.6.16) |
@@ -171,7 +173,7 @@ the secret. Verify ES256 or PS256 tokens there, and sign on a server.
 
 Claim labels and claim-value codes are exported as enums: `ClaimKey`,
 `UriComponent`, `MatchType`, `ReplayValue`, `RenewalType`, `RenewalParam`,
-`NetprintParam`, `FingerprintType` and `MoqtAction`.
+`NetprintParam`, `FingerprintType`, `CatifReplace` and `MoqtAction`.
 
 ```js
 import { ClaimKey, MatchType, ReplayValue, UriComponent, signToken } from "@fastly/common-access-token";
@@ -196,7 +198,8 @@ signToken(
 `signToken` checks the CAT claims the way verifiers do, and throws a
 `CatError` instead of signing a token they would reject: a `catreplay` other
 than 0, 1 or 2 (`InvalidClaimValue`), or a malformed `catm`
-(`InvalidMethodClaim`), `catr` (`InvalidRenewalClaim`), `catif` or `catdpop`
+(`InvalidMethodClaim`), `cath` (`InvalidHeaderClaim`), `catr`
+(`InvalidRenewalClaim`), `catif` or `catdpop`
 (`InvalidClaimValue`), or `catnip` (`InvalidNetworkClaim`; full addresses and
 prefixes longer than /24 or /56 included, unless
 `allowUnencryptedPreciseCatnip` is set). With a `moqt` claim, given as
@@ -269,6 +272,124 @@ Unknown component names and match kinds, more than one match of a kind on a
 component, and `catu` together with `claims[ClaimKey.Catu]` throw a
 `TypeError`. The raw form above, by `UriComponent` and `MatchType` codes,
 still works.
+
+### Header restrictions (cath)
+
+`cath` (CTA-5007-B §4.6.13) has a typed field too, keyed by header name. Each
+header takes the matches `catu` does: one, or an array of matches of
+different kinds, all of which must hold. An empty array requires only that
+the header be present and non-empty. Names compare case-insensitively when
+verifying (see [Verifying](#verifying)).
+
+```js
+const bytes = signToken(
+  {
+    alg: "HS256",
+    expiresIn: 300,
+    cath: {
+      "User-Agent": { contains: "Mozilla" },
+      "X-Tenant": [{ prefix: "t-" }, { regex: "^t-[0-9]+$" }],
+      "X-Session": [], // must be present and non-empty
+    },
+  },
+  key,
+);
+
+verifyToken(bytes, "HS256", key, { headers: request.headers });
+decodeToken(bytes).cathClaim();
+// { "User-Agent": [{ contains: "Mozilla" }],
+//   "X-Session": [],
+//   "X-Tenant": [{ prefix: "t-" }, { regex: "^t-[0-9]+$", groups: [] }] }
+```
+
+`cathClaim()` returns `undefined` without the claim, and throws a `CatError`
+(`InvalidHeaderClaim`) if it's malformed, as `checkWellFormed` would: a
+header listed twice (ignoring case), or a regex or hash verifiers refuse. It
+lists each header's matches in an array, under the name as the claim gives
+it, so its result can be passed back as `cath` and signs to the same bytes.
+
+`signToken` refuses what verifiers would reject or CTA-5007-B forbids
+issuing, with a `CatError` (`InvalidHeaderClaim`): no headers, a name that
+isn't an RFC 9110 token, two names equal ignoring case, a regex verifiers
+refuse (including any string `groups` value), and a hash that isn't 32 bytes.
+Unknown match kinds, more than one match of a kind on a header, a value
+that isn't a match or an array of them, and `cath` together with
+`claims[ClaimKey.Cath]` throw a `TypeError`. A header's value can be a
+credential (`Authorization`, `Cookie`), and so can a match built around one,
+so error messages name the header but never quote a match's value or
+pattern.
+
+### Responses to rejection (catif)
+
+`catif` (CTA-5007-B §4.9.1) tells a recipient how to respond when it rejects
+a request because of the token: for each claim key, or array of claim keys,
+whose failure caused the rejection, an HTTP status code, headers to add, and
+optionally the ID of the key it signs embedded tokens with. This library
+builds and reads the claim; acting on it is up to the recipient, and
+`verifyClaims` ignores it.
+
+It's a `Map`, or a plain object keyed as `claims` is, from keys to actions,
+`{ status, headers?, kid? }`. A header value is a string, or an array of
+parts the recipient processes and concatenates: a string, used as it is; an
+integer it replaces, `CatifReplace.Uri`, `UriWithoutToken` or
+`RejectedLabels` (or a negative integer for private use); or
+`{ token: claims }`, a claim set it signs into a token, filling in a `null`
+`iss` or `iat`.
+
+```js
+import { CatifReplace, ClaimKey, decodeToken, signToken } from "@fastly/common-access-token";
+
+const bytes = signToken(
+  {
+    alg: "HS256",
+    expiresIn: 300,
+    catif: new Map([
+      // CTA-5007-B §4.9.1.2: once exp has passed, redirect to an auth
+      // service with a fresh token, which the recipient signs with "abc123".
+      [
+        ClaimKey.Exp,
+        {
+          status: 307,
+          headers: {
+            Location: [
+              "https://auth.example.net/?CAT=",
+              { token: { [ClaimKey.Iss]: null, [ClaimKey.Iat]: null } },
+            ],
+          },
+          kid: "abc123",
+        },
+      ],
+      // An array of claim keys needs a Map.
+      [[ClaimKey.Catnip, ClaimKey.Catgeoiso3166], { status: 451 }],
+      [ClaimKey.Catu, { status: 403, headers: { "X-Request": [CatifReplace.UriWithoutToken] } }],
+    ]),
+  },
+  key,
+);
+
+const actions = decodeToken(bytes).catifClaim(); // a Map, keyed as above
+actions.get(ClaimKey.Exp).status; // 307
+```
+
+`catifClaim()` returns `undefined` without the claim, and throws a `CatError`
+(`InvalidClaimValue`) for a claim `signToken` would refuse. Its result is a
+`Map` keyed as `token.claims()` is (array keys are frozen arrays, so look one
+up by iterating), and token parts' claim sets are `Map`s. An action has
+`headers` and `kid` exactly when the claim lists them (`headers: {}` is an
+empty header map, which a `kid` needs before it), so the result can be passed
+back as `catif` and signs to the same bytes.
+
+`signToken` refuses, with a `CatError` (`InvalidClaimValue`), a status
+outside 100–599, a header name that isn't an RFC 9110 token or that repeats
+ignoring case, a control character other than tab in a header value, an
+empty array of parts, more than 49 array elements in one action's headers
+(counting arrays inside token claim sets), a `null` in a token's claims other
+than `iss` or `iat`, a token claim set whose claims would be refused if
+signed, a `kid` with a control character, and an empty array key.
+`RejectedLabels` tells the client which claims failed; CTA-5007-B §4.9.1
+warns that this can disclose information. Unknown fields, a value of the
+wrong type, two keys that name the same claim key (`4` and `4n`), and
+`catif` together with `claims[ClaimKey.Catif]` throw a `TypeError`.
 
 ### Media over QUIC
 

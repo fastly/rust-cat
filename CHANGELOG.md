@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Token::cath_claim()`: parses the `cath` claim as the verifier does,
+  returning each header name with its matches (`cath::Headers`), so a caller
+  can read a token's header restriction without re-parsing the CBOR. It
+  fails with `Error::InvalidHeaderClaim`, whose messages quote no value or
+  pattern. The JavaScript binding has `Token.cathClaim()`.
+- `catif::validate` is public: it checks a `catif` claim, such as one read
+  from a token, as `catif::create` does. The JavaScript binding's
+  `Token.catifClaim()` uses it.
+
 ## [0.7.1] - 2026-12-05
 
 0.7.1 adds two things for recipients, and changes no default. A recipient can

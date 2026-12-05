@@ -1509,6 +1509,29 @@ impl Token {
             .transpose()
     }
 
+    /// Parse the CATH (request header) claim, if present: each header name,
+    /// as the claim gives it, with its matches in match type code order
+    ///
+    /// An empty list of matches requires only that the header be present
+    /// and non-empty. Fails with [`Error::InvalidHeaderClaim`] if the claim
+    /// is malformed, as [`Token::check_well_formed`] does: a claim that isn't
+    /// a map of text keys to match conditions, that lists a header twice
+    /// (compared case-insensitively), or whose regexes or hashes the
+    /// verifier refuses. Like the verifier's, its messages name the header
+    /// but never quote the claim's values or patterns.
+    pub fn cath_claim(&self) -> Result<Option<crate::cat_claims::cath::Headers>, Error> {
+        self.get_custom_claim(crate::constants::cat_keys::CATH)
+            .map(|claim| {
+                crate::cat_claims::cath::parse(claim).map(|members| {
+                    members
+                        .into_iter()
+                        .map(|member| (member.name.to_string(), member.matches))
+                        .collect()
+                })
+            })
+            .transpose()
+    }
+
     /// Parse the MoQ Transport scope (moqt) claim, if present
     ///
     /// Relays that check many actions against a session-held token can parse
