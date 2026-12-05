@@ -118,6 +118,36 @@ fn catu_regexes_and_hashes_are_checked_before_any_match() {
 }
 
 #[test]
+fn cath_hash_lengths_are_checked_before_any_header_is_matched() {
+    // Encoded by hand: cath::create refuses a short hash. X-A comes first and
+    // fails its exact match; X-B is missing from the request.
+    let member = |label: i32, value: CborValue| {
+        CborValue::Map(BTreeMap::from([(MapKey::from(label), value)]))
+    };
+    let claim = CborValue::Map(BTreeMap::from([
+        (
+            MapKey::from("X-A"),
+            member(match_types::EXACT, CborValue::Text("yes".into())),
+        ),
+        (
+            MapKey::from("X-B"),
+            member(match_types::SHA256, CborValue::Bytes(vec![0; 31])),
+        ),
+    ]));
+    let short_hash = token(&[(cat_keys::CATH, claim)]);
+    let options = VerificationOptions::new().request_header("X-A", "no");
+    let err = malformed(&short_hash, &options);
+    assert!(
+        matches!(&err, Error::InvalidHeaderClaim(m) if m.contains("must be 32 bytes, got 31")),
+        "{err}"
+    );
+    assert!(matches!(
+        short_hash.verify_claims(&options),
+        Err(Error::InvalidHeaderClaim(m)) if m.contains("must be 32 bytes, got 31")
+    ));
+}
+
+#[test]
 fn catnetprint_shape_is_checked_before_the_fingerprint() {
     let options = VerificationOptions::new()
         .fingerprint_type(FingerprintType::JA4)

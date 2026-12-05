@@ -2181,19 +2181,8 @@ pub mod cath {
                     member.name
                 ));
             }
-            for m in &member.matches {
-                if let UriMatch::Sha256(hash) | UriMatch::Sha512_256(hash) = m {
-                    if hash.len() != 32 {
-                        return invalid(format!(
-                            "a {} match for {} must be 32 bytes, got {}",
-                            m.type_name(),
-                            member.label,
-                            hash.len()
-                        ));
-                    }
-                }
-            }
         }
+        // parse checked each hash's length, as verifiers do.
         Ok(())
     }
 }
