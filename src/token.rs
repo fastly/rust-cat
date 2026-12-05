@@ -410,6 +410,7 @@ impl Token {
         // CTA-5007-B 4.8.2: recipients must support catdpop, and reject it
         // when it lists a critical setting they don't understand.
         self.dpop_settings()?;
+        self.check_supported_claims(options)?;
 
         // Restrictive CAT claims. CTA-5007-B 4.3.1.2 makes a claim acceptable
         // only if what it asserts is "true or not relevant to the recipient",
@@ -584,6 +585,7 @@ impl Token {
             check_cnf_shape(cnf)?;
         }
         self.dpop_settings()?;
+        self.check_supported_claims(options)?;
 
         for restrictive in options.restrictive_claims() {
             let read = restrictive.checked
@@ -620,6 +622,34 @@ impl Token {
     /// component, lined up with its matches), or `None` without the claim.
     /// Every regex is checked, and every hash's length, before any match is
     /// tried, so a malformed claim is reported whatever the request holds.
+    /// Check the claims listed in `options.supported_claims`, without the
+    /// issuer-only rules (see [`VerificationOptions::supported_claims`])
+    fn check_supported_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::constants::cat_keys;
+        let recipient = crate::claims::ValidateOptions {
+            allow_precise_catnip: options.allow_unencrypted_precise_catnip,
+            allow_unencrypted_catgeocoord: true,
+            allow_precise_geohash: options.allow_unencrypted_precise_geohash,
+            catif_response: true,
+            ..Default::default()
+        };
+        for &key in &options.supported_claims {
+            let Some(value) = self.claims.custom.get(&MapKey::from(key)) else {
+                continue;
+            };
+            if key == cat_keys::GEOHASH {
+                // As verifiers check it: a CRS wrapper is refused.
+                crate::cat_claims::geohash::check(
+                    value,
+                    options.allow_unencrypted_precise_geohash,
+                )?;
+            } else {
+                self.claims.validate_claim(key, value, &recipient)?;
+            }
+        }
+        Ok(())
+    }
+
     fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
         self.get_custom_claim(crate::constants::cat_keys::CATU)
             .map(check_catu)
@@ -1627,6 +1657,10 @@ pub struct VerificationOptions {
     /// Restrictive claims that can't apply to this recipient: see
     /// [`VerificationOptions::not_relevant`]
     pub not_relevant: Vec<i32>,
+    /// Claims this recipient supports beyond those `verify_claims` acts on,
+    /// whose format is then checked: see
+    /// [`VerificationOptions::supported_claims`]
+    pub supported_claims: Vec<i32>,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// Verify the CATNIP claim against `client_ip` and `client_asn`
@@ -1733,6 +1767,22 @@ impl Default for VerificationOptions {
 impl VerificationOptions {
     /// Reject options that contradict each other
     fn validate(&self) -> Result<(), Error> {
+        for &key in &self.supported_claims {
+            if !SUPPORTABLE_CLAIMS.contains(&key) {
+                return Err(Error::InvalidOptions(format!(
+                    "supported_claims: {} can't be listed; list only claims verify_claims \
+                     doesn't otherwise check ({})",
+                    crate::constants::claim_name(key)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("claim {key}")),
+                    SUPPORTABLE_CLAIMS
+                        .iter()
+                        .filter_map(|&k| crate::constants::claim_name(k))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
         if self.require_exp && !self.verify_exp {
             return Err(Error::InvalidOptions(
                 "require_exp needs verify_exp, which checks exp".to_string(),
@@ -1878,6 +1928,7 @@ impl VerificationOptions {
             skip_audience_check: false,
             skip_catv_check: false,
             not_relevant: Vec::new(),
+            supported_claims: Vec::new(),
             verify_catu: false,
             verify_catnip: false,
             client_ip: None,
@@ -2103,6 +2154,57 @@ impl VerificationOptions {
     /// given: either is rejected with `Error::InvalidOptions`.
     pub fn not_relevant(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
         self.not_relevant.extend(claim_keys);
+        self
+    }
+
+    /// Declare claims this recipient supports, beyond those `verify_claims`
+    /// acts on, so a malformed one rejects the token
+    ///
+    /// CTA-5007-B 4.5 has a recipient ignore a claim it doesn't support "as
+    /// though the claim were not present", so by default `verify_claims` and
+    /// [`Token::check_well_formed`] don't look at claims they don't act on.
+    /// A recipient that does support one, handling it itself (renewing a
+    /// token from `catr`, building the response `catif` asks for, applying
+    /// `catpor`), lists it here; a token whose copy is malformed then fails
+    /// with `Error::MalformedClaim`, as 4.3.1.2 requires of a claim whose
+    /// syntactic requirements aren't met.
+    ///
+    /// The claims that can be listed, by key ([`cat_keys`](crate::cat_keys)):
+    /// `catr`, `catif`, `catifdata`, `catpor`, `cattpk`, `catgeocoord`,
+    /// `catgeoalt`, and `catalpn`, `catgeoiso3166`, `geohash` and
+    /// `catreplay`, which are otherwise read only with their context. Each is
+    /// checked as its builder checks it, without the issuer-only rules:
+    /// `catgeocoord` needn't be encrypted, and `catifdata` may be outside a
+    /// `catif` claim (it's in the token the recipient issues in response to
+    /// one). `geohash` is checked as verifiers check it, with
+    /// [`VerificationOptions::allow_unencrypted_precise_geohash`].
+    ///
+    /// Any other claim is rejected with `Error::InvalidOptions`: the others
+    /// are checked whenever `verify_claims` reads them, or aren't CAT claims.
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     cat_keys, Algorithm, CborValue, Error, TokenBuilder, VerificationOptions,
+    /// };
+    ///
+    /// // A catr claim that isn't a renewal map
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATR, CborValue::Integer(0))
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// // Ignored by default, as an unsupported claim
+    /// token.verify_claims(&VerificationOptions::new()).unwrap();
+    /// // Rejected by a recipient that supports catr
+    /// let renewing = VerificationOptions::new().supported_claims([cat_keys::CATR]);
+    /// assert!(matches!(
+    ///     token.verify_claims(&renewing),
+    ///     Err(Error::MalformedClaim { claim, .. }) if claim == "catr"
+    /// ));
+    /// ```
+    pub fn supported_claims(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
+        self.supported_claims.extend(claim_keys);
         self
     }
 
@@ -2436,6 +2538,25 @@ struct RestrictiveClaim {
     /// It doesn't apply in this verification (catm under MoQ)
     exempt: bool,
 }
+
+/// The claims [`VerificationOptions::supported_claims`] can list: those
+/// `verify_claims` doesn't otherwise check, or checks only with their context
+const SUPPORTABLE_CLAIMS: [i32; 11] = {
+    use crate::constants::cat_keys;
+    [
+        cat_keys::CATR,
+        cat_keys::CATIF,
+        cat_keys::CATIFDATA,
+        cat_keys::CATPOR,
+        cat_keys::CATTPK,
+        cat_keys::CATGEOCOORD,
+        cat_keys::CATGEOALT,
+        cat_keys::CATALPN,
+        cat_keys::CATGEOISO3166,
+        cat_keys::GEOHASH,
+        cat_keys::CATREPLAY,
+    ]
+};
 
 /// Builder for creating tokens
 #[derive(Debug, Clone, Default)]

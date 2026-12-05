@@ -1707,3 +1707,22 @@ test("header parameter and catreplay value names", () => {
   assert.equal(replayValueFromName("reuse-detection"), undefined);
   assert.equal(replayValueFromName("Prohibited"), undefined);
 });
+
+test("supportedClaims checks the format of claims verifyClaims doesn't act on", () => {
+  // signToken refuses a malformed catr, so this token is encoded by hand.
+  const badCatr = decodeToken(macClaims(new Map([[ClaimKey.Catr, 0]])));
+  // Ignored by default, as an unsupported claim (CTA-5007-B 4.5).
+  badCatr.verifyClaims();
+  badCatr.checkWellFormed();
+  const supporting = { supportedClaims: [ClaimKey.Catr] };
+  throwsCat(() => badCatr.verifyClaims(supporting), "MalformedClaim", "catr");
+  throwsCat(() => badCatr.checkWellFormed(supporting), "MalformedClaim", "catr");
+  // Only claims verifyClaims doesn't otherwise check can be listed.
+  for (const supportedClaims of [[ClaimKey.Catu], [-70000], "catr", [1.5]]) {
+    assert.throws(() => badCatr.verifyClaims({ supportedClaims }), TypeError);
+  }
+  assert.throws(
+    () => badCatr.verifyClaims({ supportedClaims: [ClaimKey.Catu] }),
+    (e) => e instanceof TypeError && /supportedClaims/.test(e.message),
+  );
+});

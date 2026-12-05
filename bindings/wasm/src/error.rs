@@ -73,7 +73,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 15] = [
+    const NAMES: [(&str, &str); 16] = [
         // Longest first, so the combined forms win.
         ("fingerprint_type and fingerprint_value", "fingerprint"),
         ("client_ip or client_asn", "clientIp or clientAsn"),
@@ -88,6 +88,7 @@ fn js_names(message: &str) -> String {
         ("verify_catreplay", "tokenSeenBefore"),
         ("token_seen_before", "tokenSeenBefore"),
         ("not_relevant", "notRelevant"),
+        ("supported_claims", "supportedClaims"),
         ("dpop_verified", "dpopVerified"),
         ("http_method", "method"),
         ("request_headers", "headers"),

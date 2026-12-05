@@ -582,6 +582,17 @@ declared `not_relevant` (see [Restrictive claims](#restrictive-claims)).
 "Opt-in" claims are checked when their context is passed and ignored
 otherwise.
 
+Claims marked "ignored" or "not acted on", and the opt-in claims without
+their context, are ignored as CTA-5007-B §4.5 has recipients ignore claims
+they don't support. A recipient that supports one, handling it itself, lists
+it with `supported_claims`, and a malformed copy then fails `verify_claims`
+and `check_well_formed` with `Error::MalformedClaim`:
+
+```rust
+let options = VerificationOptions::new()
+    .supported_claims([cat_keys::CATR, cat_keys::CATIF]);
+```
+
 The `cat_claims` module has the builders, among them:
 
 - CATU (Common Access Token URI) - limits the URI to which the token can provide access

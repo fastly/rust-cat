@@ -230,4 +230,6 @@ mod tests_names;
 #[cfg(test)]
 mod tests_restrictive;
 #[cfg(test)]
+mod tests_supported_claims;
+#[cfg(test)]
 mod tests_well_formed;

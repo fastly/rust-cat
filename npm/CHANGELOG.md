@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For both, unknown fields, values of the wrong type, and the typed field
   together with the same claim in `claims` throw a `TypeError`, as for
   `catu`.
+- The `supportedClaims` verification option: claims you support beyond
+  those `verifyClaims` acts on; a malformed copy of one then throws
+  `MalformedClaim`, and unlisted ones are ignored. Any other claim throws a
+  `TypeError`.
 
 ### Changed
 

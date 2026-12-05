@@ -31,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
   for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes
   `moqtLabels.reval`.
+- `VerificationOptions::supported_claims`: a recipient lists claims it
+  supports beyond those `verify_claims` acts on (`catr`, `catif`,
+  `catifdata`, `catpor`, `cattpk`, `catgeocoord`, `catgeoalt`, and `catalpn`,
+  `catgeoiso3166`, `geohash` and `catreplay` without their context), and a
+  malformed copy then fails `verify_claims` and `check_well_formed` with
+  `Error::MalformedClaim`. Unlisted claims are still ignored, as CTA-5007-B
+  4.5 has recipients ignore claims they don't support. Issuer-only rules
+  don't apply: `catgeocoord` needn't be encrypted, and `catifdata` may be
+  outside a `catif` claim. Listing any other claim fails with
+  `Error::InvalidOptions`. The JavaScript binding has `supportedClaims`.
 
 ### Changed
 

@@ -974,81 +974,15 @@ impl Claims {
         let ValidateOptions {
             moqt_labels,
             moqt_reval_labels,
-            allow_precise_catnip,
-            allow_unencrypted_catgeocoord,
-            allow_precise_geohash,
-            in_catif_template,
-            catif_response,
+            ..
         } = *options;
-        use crate::cat_claims::{
-            catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
-            catnetprint, catnip, catpor, catr, catreplay, cattpk, geohash,
-        };
-        use crate::constants::cat_keys;
         for (key, value) in &self.custom {
             // The CAT claims have integer labels; a text or array label is
             // never one of them.
             let Some(label) = key.as_int().and_then(|l| i32::try_from(l).ok()) else {
                 continue;
             };
-            match label {
-                cat_keys::CATV => crate::token::check_catv(Some(value))?,
-                // Not in a catif template: the §4.9.1.2 example's template
-                // writes catu components as arrays, not §4.6.10's match maps.
-                cat_keys::CATU if !in_catif_template => {
-                    crate::token::check_catu(value).map(drop)?
-                }
-                cat_keys::CATNETPRINT => catnetprint::check(value)?,
-                cwt_keys::CNF => crate::token::check_cnf_shape(value)?,
-                cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
-                cat_keys::CATM => catm::validate(value).map(drop)?,
-                cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
-                cat_keys::CATDPOP => catdpop::validate(value)?,
-                cat_keys::CATR => catr::validate(value)?,
-                cat_keys::CATH => cath::validate(value)?,
-                cat_keys::CATIF => catif::validate(value)?,
-                cat_keys::CATALPN => catalpn::validate(value)?,
-                cat_keys::CATGEOCOORD => {
-                    catgeocoord::validate(value, allow_unencrypted_catgeocoord, in_catif_template)?
-                }
-                cat_keys::CATGEOISO3166 => catgeoiso3166::validate(value)?,
-                cat_keys::GEOHASH => geohash::validate(value, allow_precise_geohash)?,
-                cat_keys::CATGEOALT => catgeoalt::validate(value)?,
-                cat_keys::CATTPK => cattpk::validate(value)?,
-                cat_keys::CATIFDATA => {
-                    // 4.7.3: issuers "MUST NOT" use catifdata "except in the
-                    // context of a catif claim": a catif template, or the
-                    // token a recipient issues in response to one.
-                    if !in_catif_template && !catif_response {
-                        return Err(Error::malformed(
-                            "catifdata",
-                            "CTA-5007-B 4.7.3 allows it only in the context of a catif claim; \
-                             set TokenBuilder::catif_response for a token issued in response to \
-                             one",
-                        ));
-                    }
-                    catifdata::validate(value, in_catif_template)?
-                }
-                cat_keys::CATPOR => {
-                    // 4.6.7: a referenced claim that's missing or isn't a
-                    // byte string makes the token not well-formed.
-                    if let Some(label) = catpor::validate(value)? {
-                        let is_bytes = match label.as_int() {
-                            Some(l) if l == i64::from(crate::constants::cwt_keys::CTI) => {
-                                self.registered.cti.is_some()
-                            }
-                            _ => matches!(self.custom.get(&label), Some(CborValue::Bytes(_))),
-                        };
-                        if !is_bytes {
-                            return Err(catpor::invalid(format!(
-                                "the id refers to claim {label}, which the token doesn't hold as \
-                                 a byte string"
-                            )));
-                        }
-                    }
-                }
-                _ => {}
-            }
+            self.validate_claim(label, value, options)?;
         }
         // moqt-reval is read under the labels the caller named, or the
         // default. A label named for moqt-reval isn't read as moqt, so the
@@ -1073,6 +1007,85 @@ impl Claims {
                     crate::moqt::parse_moqt_reval(value)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Checks one claim, under `label`, as [`Claims::validate`] does
+    pub(crate) fn validate_claim(
+        &self,
+        label: i32,
+        value: &CborValue,
+        options: &ValidateOptions<'_>,
+    ) -> Result<(), Error> {
+        let ValidateOptions {
+            allow_precise_catnip,
+            allow_unencrypted_catgeocoord,
+            allow_precise_geohash,
+            in_catif_template,
+            catif_response,
+            ..
+        } = *options;
+        use crate::cat_claims::{
+            catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
+            catnetprint, catnip, catpor, catr, catreplay, cattpk, geohash,
+        };
+        use crate::constants::cat_keys;
+        match label {
+            cat_keys::CATV => crate::token::check_catv(Some(value))?,
+            // Not in a catif template: the §4.9.1.2 example's template
+            // writes catu components as arrays, not §4.6.10's match maps.
+            cat_keys::CATU if !in_catif_template => crate::token::check_catu(value).map(drop)?,
+            cat_keys::CATNETPRINT => catnetprint::check(value)?,
+            cwt_keys::CNF => crate::token::check_cnf_shape(value)?,
+            cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
+            cat_keys::CATM => catm::validate(value).map(drop)?,
+            cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
+            cat_keys::CATDPOP => catdpop::validate(value)?,
+            cat_keys::CATR => catr::validate(value)?,
+            cat_keys::CATH => cath::validate(value)?,
+            cat_keys::CATIF => catif::validate(value)?,
+            cat_keys::CATALPN => catalpn::validate(value)?,
+            cat_keys::CATGEOCOORD => {
+                catgeocoord::validate(value, allow_unencrypted_catgeocoord, in_catif_template)?
+            }
+            cat_keys::CATGEOISO3166 => catgeoiso3166::validate(value)?,
+            cat_keys::GEOHASH => geohash::validate(value, allow_precise_geohash)?,
+            cat_keys::CATGEOALT => catgeoalt::validate(value)?,
+            cat_keys::CATTPK => cattpk::validate(value)?,
+            cat_keys::CATIFDATA => {
+                // 4.7.3: issuers "MUST NOT" use catifdata "except in the
+                // context of a catif claim": a catif template, or the
+                // token a recipient issues in response to one.
+                if !in_catif_template && !catif_response {
+                    return Err(Error::malformed(
+                        "catifdata",
+                        "CTA-5007-B 4.7.3 allows it only in the context of a catif claim; \
+                         set TokenBuilder::catif_response for a token issued in response to \
+                         one",
+                    ));
+                }
+                catifdata::validate(value, in_catif_template)?
+            }
+            cat_keys::CATPOR => {
+                // 4.6.7: a referenced claim that's missing or isn't a
+                // byte string makes the token not well-formed.
+                if let Some(label) = catpor::validate(value)? {
+                    let is_bytes = match label.as_int() {
+                        Some(l) if l == i64::from(crate::constants::cwt_keys::CTI) => {
+                            self.registered.cti.is_some()
+                        }
+                        _ => matches!(self.custom.get(&label), Some(CborValue::Bytes(_))),
+                    };
+                    if !is_bytes {
+                        return Err(catpor::invalid(format!(
+                            "the id refers to claim {label}, which the token doesn't hold as \
+                             a byte string"
+                        )));
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
