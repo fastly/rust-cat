@@ -100,8 +100,8 @@ Options:
 `aud` is different: CTA-5007-B requires every recipient to check it, so a
 token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
 `audience` (or opt out with `skipAudienceCheck`). A token without an `aud`
-is accepted unless `audience` or `requireAud` is set, or with `audience` and
-`allowMissingAud`.
+is accepted unless `audience` or `requireAud` is set. Setting
+`allowMissingAud` accepts it even when `audience` is set.
 
 `catv` is always checked too, before any other claim. A token without one is
 version 1. A `catv` other than the unsigned integer 1 is rejected:
