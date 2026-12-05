@@ -1731,5 +1731,10 @@ test("supportedClaims checks the format of claims verifyClaims doesn't act on", 
   coord.verifyClaims();
   const geo = { supportedClaims: [ClaimKey.Catgeocoord] };
   throwsCat(() => coord.verifyClaims(geo), "MalformedClaim", "catgeocoord");
+  // The message names the JavaScript option, not a Rust one.
+  assert.throws(
+    () => coord.verifyClaims(geo),
+    (e) => /allowUnencryptedCatgeocoord/.test(e.message) && !/::|TokenBuilder|allow_unencrypted/.test(e.message),
+  );
   coord.verifyClaims({ ...geo, allowUnencryptedCatgeocoord: true });
 });

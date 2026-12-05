@@ -73,8 +73,16 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 16] = [
+    const NAMES: [(&str, &str); 18] = [
         // Longest first, so the combined forms win.
+        (
+            "VerificationOptions::allow_unencrypted_catgeocoord",
+            "allowUnencryptedCatgeocoord",
+        ),
+        (
+            "TokenBuilder::allow_unencrypted_catgeocoord",
+            "allowUnencryptedCatgeocoord",
+        ),
         ("fingerprint_type and fingerprint_value", "fingerprint"),
         ("client_ip or client_asn", "clientIp or clientAsn"),
         (

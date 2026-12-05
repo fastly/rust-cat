@@ -644,6 +644,20 @@ impl Token {
                     value,
                     options.allow_unencrypted_precise_geohash,
                 )?;
+            } else if key == cat_keys::CATGEOCOORD {
+                // Its format, then 4.6.15's rule for recipients, naming the
+                // verifier's opt-out rather than the signer's.
+                crate::cat_claims::catgeocoord::validate(value, true, false)?;
+                if !options.allow_unencrypted_catgeocoord {
+                    return Err(Error::malformed(
+                        "catgeocoord",
+                        "CTA-5007-B 4.6.15 has a recipient treat a catgeocoord claim that \
+                         isn't conveyed in an encrypted claim as invalid, and this crate's \
+                         tokens aren't encrypted; \
+                         VerificationOptions::allow_unencrypted_catgeocoord is the \
+                         non-conformant opt-out",
+                    ));
+                }
             } else {
                 self.claims.validate_claim(key, value, &recipient)?;
             }

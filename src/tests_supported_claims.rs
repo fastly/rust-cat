@@ -82,6 +82,17 @@ fn catgeocoord_must_be_encrypted_and_catifdata_may_stand_alone() {
     let located = token(&[(cat_keys::CATGEOCOORD, coord)]);
     accepted(&located, &VerificationOptions::new());
     malformed(&located, &supporting(cat_keys::CATGEOCOORD), "catgeocoord");
+    // The message names the verifier's opt-out, not the signer's.
+    match located.verify_claims(&supporting(cat_keys::CATGEOCOORD)) {
+        Err(Error::MalformedClaim { reason, .. }) => {
+            assert!(
+                reason.contains("VerificationOptions::allow_unencrypted_catgeocoord")
+                    && !reason.contains("TokenBuilder"),
+                "{reason}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
     accepted(
         &located,
         &supporting(cat_keys::CATGEOCOORD).allow_unencrypted_catgeocoord(true),
