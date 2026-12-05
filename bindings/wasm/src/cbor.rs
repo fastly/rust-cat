@@ -58,11 +58,35 @@ fn check_container_depth(depth: usize, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// How decoded floats are converted.
+#[derive(Clone, Copy)]
+enum Floats {
+    /// As plain numbers, so an integral float reads back as an integer.
+    Plain,
+    /// Integral (and infinite) floats as `{ float: n }`, the form signing
+    /// encodes as a float, so the value signs back as it was decoded; other
+    /// floats as plain numbers, which encode as floats anyway.
+    Preserved,
+}
+
 /// Converts a decoded CBOR value to JavaScript.
 pub fn to_js(value: &CborValue) -> Result<JsValue> {
+    convert(value, Floats::Plain)
+}
+
+fn convert(value: &CborValue, floats: Floats) -> Result<JsValue> {
     Ok(match value {
         CborValue::Integer(i) => int_to_js(*i),
-        CborValue::Float(f) => JsValue::from_f64(*f),
+        CborValue::Float(f) => match floats {
+            // NaN and fractions encode as floats from a plain number;
+            // integral values and infinities would not.
+            Floats::Preserved if f.fract() == 0.0 || f.is_infinite() => {
+                let object = Object::new();
+                set(&object, "float", &JsValue::from_f64(*f))?;
+                object.into()
+            }
+            _ => JsValue::from_f64(*f),
+        },
         CborValue::Text(s) => JsValue::from_str(s),
         CborValue::Bytes(b) => Uint8Array::from(b.as_slice()).into(),
         CborValue::Null => JsValue::NULL,
@@ -70,17 +94,17 @@ pub fn to_js(value: &CborValue) -> Result<JsValue> {
         CborValue::Array(items) => {
             let array = Array::new();
             for item in items {
-                array.push(&to_js(item)?);
+                array.push(&convert(item, floats)?);
             }
             array.into()
         }
-        CborValue::Map(entries) => map_to_js(entries)?.into(),
+        CborValue::Map(entries) => convert_map(entries, floats)?.into(),
         CborValue::Undefined => simple_to_js(23)?,
         CborValue::Simple(n) => simple_to_js(*n)?,
         CborValue::Tag(tag, inner) => {
             let object = Object::new();
             set(&object, "tag", &uint_to_js(*tag))?;
-            set(&object, "value", &to_js(inner)?)?;
+            set(&object, "value", &convert(inner, floats)?)?;
             object.into()
         }
         other => return Err(type_error(&format!("unsupported CBOR value: {other:?}"))),
@@ -95,9 +119,19 @@ fn simple_to_js(n: u8) -> Result<JsValue> {
 
 /// Converts a CBOR map to a JavaScript `Map`.
 pub fn map_to_js(entries: &BTreeMap<MapKey, CborValue>) -> Result<Map> {
+    convert_map(entries, Floats::Plain)
+}
+
+/// As [`map_to_js`], keeping integral floats, however deeply nested, as
+/// `{ float: n }`, so the map converts back to the same CBOR.
+pub fn map_to_js_exact(entries: &BTreeMap<MapKey, CborValue>) -> Result<Map> {
+    convert_map(entries, Floats::Preserved)
+}
+
+fn convert_map(entries: &BTreeMap<MapKey, CborValue>, floats: Floats) -> Result<Map> {
     let map = Map::new();
     for (key, value) in entries {
-        map.set(&key_to_js(key), &to_js(value)?);
+        map.set(&key_to_js(key), &convert(value, floats)?);
     }
     Ok(map)
 }
@@ -122,7 +156,9 @@ pub fn from_js(value: &JsValue, path: &str) -> Result<CborValue> {
     from_js_at(value, path, 0)
 }
 
-fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
+/// As [`from_js`], for a value nested `depth` levels below the claims map,
+/// so the decoder's nesting limit is counted from there.
+pub(crate) fn from_js_at(value: &JsValue, path: &str, depth: usize) -> Result<CborValue> {
     if value.is_null() {
         return Ok(CborValue::Null);
     }
@@ -329,7 +365,7 @@ fn key_from_js_at(key: &JsValue, path: &str, depth: usize) -> Result<MapKey> {
 /// Reads a plain object's key: a canonical integer string within
 /// ±`Number.MAX_SAFE_INTEGER` ("12", "-7") is an integer key, as a `number`
 /// key would produce, and anything else ("+1", "01", "aud") is a text key.
-fn object_key(key: String) -> MapKey {
+pub(crate) fn object_key(key: String) -> MapKey {
     const MAX_SAFE: i64 = (1 << 53) - 1;
     match key.parse::<i64>() {
         Ok(i) if (-MAX_SAFE..=MAX_SAFE).contains(&i) && i.to_string() == key => MapKey::Int(i),
@@ -401,4 +437,35 @@ pub fn get(object: &Object, key: &str) -> Result<JsValue> {
 
 fn set(object: &Object, key: &str, value: &JsValue) -> Result<()> {
     Reflect::set(object, &JsValue::from_str(key), value).map(|_| ())
+}
+
+/// Adds an own, enumerable data property, as an object literal would. Unlike
+/// [`Reflect::set`], a key such as `__proto__` (a valid header name) becomes a
+/// property rather than running `Object.prototype`'s setter.
+pub(crate) fn define(object: &Object, key: &str, value: &JsValue) -> Result<()> {
+    let descriptor = Object::new();
+    set(&descriptor, "value", value)?;
+    set(&descriptor, "writable", &JsValue::TRUE)?;
+    set(&descriptor, "enumerable", &JsValue::TRUE)?;
+    set(&descriptor, "configurable", &JsValue::TRUE)?;
+    Reflect::define_property(object, &JsValue::from_str(key), &descriptor).map(|_| ())
+}
+
+/// A plain object's own enumerable string keys and their values, each value
+/// read once. Fails for anything but a plain object, and for a key with a
+/// lone surrogate.
+pub(crate) fn record_entries(value: &JsValue, path: &str) -> Result<Vec<(String, JsValue)>> {
+    if !is_plain_object(value) {
+        return Err(type_error(&format!("{path}: must be a plain object")));
+    }
+    let object: &Object = value.unchecked_ref();
+    let mut entries = Vec::new();
+    for key in Object::keys(object).iter() {
+        let Some(name) = js_string(&key, &format!("{path} key"))? else {
+            continue;
+        };
+        let item = Reflect::get(object, &key)?;
+        entries.push((name, item));
+    }
+    Ok(entries)
 }

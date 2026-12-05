@@ -112,6 +112,39 @@ fn catu_regexes_and_hashes_are_checked_before_any_match() {
 }
 
 #[test]
+fn a_cath_key_that_isnt_a_header_name_is_malformed() {
+    // RFC 9110 field names are tokens, so no request has a "Bad Name"
+    // header. Encoded by hand: cath::create refuses it.
+    let claim = CborValue::Map(BTreeMap::from([(
+        MapKey::from("Bad Name"),
+        CborValue::Map(BTreeMap::from([(
+            MapKey::from(match_types::EXACT),
+            CborValue::Text("x".into()),
+        )])),
+    )]));
+    let bad = token(&[(cat_keys::CATH, claim)]);
+    let expected = "CATH claim key \"Bad Name\" isn't a valid header name";
+    // With headers, and without them (the claim fails closed, but is
+    // reported as malformed rather than unverified)
+    for options in [
+        VerificationOptions::new().request_header("Bad Name", "x"),
+        VerificationOptions::new().request_header("X-Other", "x"),
+        VerificationOptions::new(),
+    ] {
+        assert_eq!(malformed(&bad, &options, "cath"), expected);
+    }
+    assert_eq!(Error::malformed_reason(bad.cath_claim(), "cath"), expected);
+
+    // An empty cath is well-formed (CTA-5007-B 4.6.13: { * text => match }):
+    // it restricts nothing, though cath::create won't build one.
+    let empty = token(&[(cat_keys::CATH, CborValue::Map(BTreeMap::new()))]);
+    empty
+        .check_well_formed(&VerificationOptions::new())
+        .unwrap();
+    assert!(empty.cath_claim().unwrap().unwrap().is_empty());
+}
+
+#[test]
 fn cath_hash_lengths_are_checked_before_any_header_is_matched() {
     // Encoded by hand: cath::create refuses a short hash. X-A comes first and
     // fails its exact match; X-B is missing from the request.

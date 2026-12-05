@@ -262,7 +262,11 @@ impl UriMatch {
         value: &CborValue,
         target: &MatchTarget<'_>,
     ) -> Result<Self, Error> {
-        let MatchTarget { claim, name } = *target;
+        let MatchTarget {
+            claim,
+            name,
+            redact,
+        } = *target;
         let invalid = |message: String| target.malformed(message);
         let malformed = || invalid(format!("Malformed {claim} match type {key} for {name}"));
         let text = || match value {
@@ -290,9 +294,18 @@ impl UriMatch {
                     .map(|group| match group {
                         CborValue::Null => Ok(None),
                         CborValue::Text(text) => Ok(Some(text.clone())),
-                        bad => Err(invalid(format!(
-                            "Malformed {claim} regex group value for {name}: expected text or null, got {bad:?}"
-                        ))),
+                        bad => {
+                            // A cath group value can hold a credential, so
+                            // only its kind is named.
+                            let got = if redact {
+                                kind(bad).to_string()
+                            } else {
+                                format!("{bad:?}")
+                            };
+                            Err(invalid(format!(
+                                "Malformed {claim} regex group value for {name}: expected text or null, got {got}"
+                            )))
+                        }
                     })
                     .collect::<Result<_, _>>()?;
                 UriMatch::Regex {
@@ -302,12 +315,35 @@ impl UriMatch {
             }
             Some(match_types::SHA256) => UriMatch::Sha256(bytes()?),
             Some(match_types::SHA512_256) => UriMatch::Sha512_256(bytes()?),
+            // A key that isn't a match type code could be text from anywhere
+            // in a hand-built cath claim, so it isn't quoted there.
+            None if redact => {
+                return Err(invalid(format!(
+                    "Unsupported {claim} match type for {name}: the key isn't a match type code"
+                )))
+            }
             _ => {
                 return Err(invalid(format!(
                     "Unsupported {claim} match type {key} for {name}"
                 )))
             }
         })
+    }
+}
+
+/// What kind of CBOR value `value` is, without its contents
+fn kind(value: &CborValue) -> &'static str {
+    match value {
+        CborValue::Integer(_) => "an integer",
+        CborValue::Bytes(_) => "a byte string",
+        CborValue::Text(_) => "text",
+        CborValue::Map(_) => "a map",
+        CborValue::Array(_) => "an array",
+        CborValue::Null => "null",
+        CborValue::Bool(_) => "a boolean",
+        CborValue::Float(_) => "a float",
+        CborValue::Tag(..) => "a tag",
+        CborValue::Undefined | CborValue::Simple(_) => "a simple value",
     }
 }
 
@@ -421,6 +457,7 @@ impl CatuClaim {
             let target = MatchTarget {
                 claim: "CATU",
                 name: &name,
+                redact: false,
             };
             components.insert(component, parse_matches(conditions, &target)?);
         }
@@ -436,10 +473,16 @@ pub(crate) struct MatchTarget<'a> {
     /// What the matches apply to: a URI component (`"path"`) or a header
     /// (`"header user-agent"`)
     pub name: &'a str,
+    /// Leave the claim's values out of messages, naming only their kind: a
+    /// cath match, regex group value or match key can hold a credential
+    /// (`Authorization`, `Cookie`). The match type code and the name are
+    /// still given.
+    pub redact: bool,
 }
 
 impl MatchTarget<'_> {
-    /// The error for a malformed claim
+    /// The error for a malformed claim: an `Error::MalformedClaim` naming
+    /// the claim (`catu` or `cath`)
     fn malformed(&self, message: String) -> Error {
         Error::malformed(&self.claim.to_ascii_lowercase(), message)
     }

@@ -1855,8 +1855,16 @@ pub mod catif {
         Ok(claim)
     }
 
-    /// Checks a CATIF claim as [`create`] does
-    pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
+    /// Checks a CATIF claim as [`create`] does, such as one read from a
+    /// token
+    ///
+    /// Fails with `Error::MalformedClaim` for anything [`create`] refuses,
+    /// and for a value that isn't a map of keys to `[status, ? headers,
+    /// ? kid]` actions. On success, the claim has that shape: each status is
+    /// an integer from 100 to 599, the headers (when present) a map of text
+    /// names to text or arrays of parts, each part text, an integer or a
+    /// claim map, and the kid (when present) text.
+    pub fn validate(value: &CborValue) -> Result<(), Error> {
         let CborValue::Map(actions) = value else {
             return Err(invalid(format!("expected a map of actions, got {value:?}")));
         };
@@ -2066,6 +2074,11 @@ pub mod cath {
     use crate::error::Error;
     use crate::token::{prepare_matches, Matched};
 
+    /// A cath claim as [`Token::cath_claim`](crate::Token::cath_claim) reads
+    /// it: each header name, as the claim gives it, with its matches in match
+    /// type code order
+    pub type Headers = Vec<(String, Vec<UriMatch>)>;
+
     /// A member of a parsed cath claim
     pub(crate) struct Member<'a> {
         /// The header name, as the claim gives it
@@ -2077,9 +2090,13 @@ pub mod cath {
         pub regexes: Vec<Option<regex_lite::Regex>>,
     }
 
-    /// Parses a cath claim as the verifier does: a map of text keys to match
-    /// conditions, no two keys equal ignoring case, every regex valid.
-    /// Fails with `Error::MalformedClaim`.
+    /// Parses a cath claim as the verifier does: a map of header names
+    /// (RFC 9110 field-name tokens) to match conditions, no two names equal
+    /// ignoring case, every regex valid. Fails with `Error::MalformedClaim`.
+    ///
+    /// An empty map is well-formed (4.6.13's CDDL is `{ * text => match }`);
+    /// it restricts nothing, and only [`create`] and [`validate`], the
+    /// issuer-side checks, refuse it.
     pub(crate) fn parse(value: &CborValue) -> Result<Vec<Member<'_>>, Error> {
         let invalid = |message: String| Err(Error::malformed("cath", message));
         let CborValue::Map(map) = value else {
@@ -2093,6 +2110,13 @@ pub mod cath {
                     "CATH claim keys are header names (text), got {key}"
                 ));
             };
+            // The keys are header names (4.6.13), and RFC 9110 5.1 makes a
+            // field name a token: a key that isn't one names no header a
+            // request can have, so the claim is malformed, not unmatched.
+            // Header names aren't secret, so the name is quoted.
+            if !super::catr::is_token(name) {
+                return invalid(format!("CATH claim key {name:?} isn't a valid header name"));
+            }
             // 4.6.13: a recipient MAY consider a token whose keys match
             // case-insensitively invalid; which one applies would be
             // ambiguous, so it is.
@@ -2110,6 +2134,7 @@ pub mod cath {
                 &MatchTarget {
                     claim: "CATH",
                     name: &label,
+                    redact: true,
                 },
             )?;
             let regexes = prepare_matches(&matches, &Matched::header(&label))?;
@@ -2163,22 +2188,14 @@ pub mod cath {
         Ok(claim)
     }
 
-    /// Checks a CATH claim as [`create`] does
+    /// Checks a CATH claim as [`create`] does: [`parse`]'s checks, which
+    /// are verifiers' (header names, duplicates, regexes and hash lengths),
+    /// and, for issuers only, at least one header
     pub(crate) fn validate(value: &CborValue) -> Result<(), Error> {
-        let invalid = |message: String| Err(Error::malformed("cath", message));
         let members = parse(value)?;
         if members.is_empty() {
-            return invalid("CATH claim lists no headers".to_string());
+            return Err(Error::malformed("cath", "CATH claim lists no headers"));
         }
-        for member in &members {
-            if !super::catr::is_token(member.name) {
-                return invalid(format!(
-                    "CATH claim key {:?} isn't a valid header name",
-                    member.name
-                ));
-            }
-        }
-        // parse checked each hash's length, as verifiers do.
         Ok(())
     }
 }

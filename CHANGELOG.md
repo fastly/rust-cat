@@ -7,8 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Error messages for a malformed `cath` claim no longer quote a regex group
+  value, or a match key that isn't a match type code. A `cath` value can be
+  built around a credential, and 0.7.0 and 0.7.1 quoted these in
+  `Error::InvalidHeaderClaim` messages from `verify_claims` and
+  `check_well_formed`, which callers may log. A group value is now described
+  by its kind only ("got an array"), in what is now `Error::MalformedClaim`
+  (see Changed). `catu` messages still quote them.
+
 ### Added
 
+- `Token::cath_claim()`: parses the `cath` claim as the verifier does,
+  returning each header name with its matches (`cath::Headers`), so a caller
+  can read a token's header restriction without re-parsing the CBOR. It
+  fails with `Error::MalformedClaim` (claim `"cath"`), whose reasons quote no
+  value or pattern. The JavaScript binding has `Token.cathClaim()`.
+- `catif::validate` is public: it checks a `catif` claim, such as one read
+  from a token, as `catif::create` does, failing with `Error::MalformedClaim`
+  (claim `"catif"`). The JavaScript binding's `Token.catifClaim()` uses it.
 - `TokenBuilder::moqt_reval_label`: tells `validate_claims` which label a
   `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
   for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes
@@ -58,6 +76,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `verify_claims` checks each claim's shape before it asks for missing
     context, so a malformed claim is `MalformedClaim` rather than
     `UnverifiedClaim`, including a restrictive claim that fails closed.
+  - A `cath` key that isn't an RFC 9110 header name (a token) is now
+    malformed when verifying too, as it already was when building or
+    signing: `verify_claims`, `check_well_formed` and `cath_claim` reject it
+    with `MalformedClaim`. Before, `check_well_formed` accepted it and
+    `verify_claims` reported `InvalidHeaderClaim`, as no request has such a
+    header. An empty `cath` is still well-formed (4.6.13's CDDL is
+    `{ * text => match }`), and still refused only by `cath::create` and
+    `validate_claims`.
   - `check_well_formed` now fails only with `MalformedClaim`,
     `UnsupportedVersion` or `InvalidOptions`.
   - The JavaScript `CatError` has the code `"MalformedClaim"` and a `claim`

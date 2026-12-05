@@ -769,7 +769,8 @@ only process fewer than 50), a key ID with a control character, a null in a
 token's claims other than `iss` or `iat`, and a token claim set whose claims
 sign-time validation would refuse. `REJECTED_LABELS` tells the client
 which claims failed; CTA-5007-B §4.9.1 warns that this can disclose
-information.
+information. `catif::validate` checks a claim read from a token as `create`
+does.
 
 ### CATM (Common Access Token Methods)
 
@@ -824,15 +825,18 @@ such as MoQ over native QUIC.
 Values are matched exactly as `catu` matches URI components, including its
 regular-expression rules and limits. Messages name the header but quote
 neither its value nor the claim's values and patterns, since either can be a
-credential (`Authorization`, `Cookie`). A claim that isn't a map of text keys to
-match conditions, or that lists a header twice (compared case-insensitively),
-is rejected with `Error::MalformedClaim`, and failed matches with
-`Error::InvalidHeaderClaim`.
+credential (`Authorization`, `Cookie`). A claim that isn't a map of header
+names (RFC 9110 tokens) to match conditions, or that lists a header twice
+(compared case-insensitively), is rejected with `Error::MalformedClaim`, and
+failed matches with `Error::InvalidHeaderClaim`. An empty claim is
+well-formed and restricts nothing.
 
 `cath::create` builds the claim from header names and the `catu` match
 helpers. It refuses a claim the verifier would reject, and what CTA-5007-B
 §4.6.13 forbids issuing: no headers, names that aren't RFC 9110 tokens or that
-repeat ignoring case, and invalid regexes or hashes.
+repeat ignoring case, and invalid regexes or hashes. `Token::cath_claim`
+reads a token's claim back as the verifier parses it: each header name with
+its matches.
 
 ```rust
 use common_access_token::{cat_keys, cath, catu, TokenBuilder};
