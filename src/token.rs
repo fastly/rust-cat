@@ -233,32 +233,6 @@ impl Token {
         })
     }
 
-    /// Verify an HMAC-SHA256 token with a raw shared secret.
-    ///
-    /// Returns [`Error::InvalidAlgorithm`] for ES256/PS256 tokens. **Never pass
-    /// a public key:** the algorithm comes from the token's own `alg` header,
-    /// so an attacker can forge an `HmacSha256` token MACed with your public
-    /// key bytes and this method will accept it.
-    ///
-    /// Use [`Token::verify_with_key`] with a typed [`VerifyingKey`] instead,
-    /// which pins the algorithm to the key.
-    #[deprecated(
-        since = "0.4.1",
-        note = "use `verify_with_key` with a typed `VerifyingKey`; `verify` trusts the token's `alg` header and is only safe with an HMAC secret, never a public key"
-    )]
-    pub fn verify(&self, key: &[u8]) -> Result<(), Error> {
-        let alg = self.header.algorithm().ok_or_else(|| {
-            Error::InvalidFormat("Missing algorithm in protected header".to_string())
-        })?;
-
-        match alg {
-            Algorithm::HmacSha256 => self.verify_with_key(VerifyingKey::HmacSha256(key)),
-            Algorithm::Es256 | Algorithm::Ps256 => Err(Error::InvalidAlgorithm(format!(
-                "`verify` only supports HMAC-SHA256; use `verify_with_key` for {alg:?}"
-            ))),
-        }
-    }
-
     /// Verify the token signature with a typed verification key.
     ///
     /// This checks the signature against the key you pass, nothing more: it
@@ -418,8 +392,7 @@ impl Token {
             .get(&MapKey::from(crate::constants::cwt_keys::CNF))
         {
             check_cnf_shape(cnf)?;
-            #[allow(deprecated)]
-            let verified = options.dpop_verified || options.moqt_dpop_verified;
+            let verified = options.dpop_verified;
             if !verified {
                 let message =
                     "cnf: the token is bound to a key, but no verified proof of possession \
@@ -1686,12 +1659,6 @@ pub struct VerificationOptions {
     /// Labels under which the moqt and moqt-reval claims are read; they must
     /// differ when `verify_moqt` is set
     pub moqt_claim_labels: MoqtClaimLabels,
-    /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
-    #[deprecated(
-        since = "0.6.0",
-        note = "use `dpop_verified`, which covers every token"
-    )]
-    pub moqt_dpop_verified: bool,
     /// Whether the caller has verified the proof of possession that the
     /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
     /// this is `true`: see [`VerificationOptions::dpop_verified`].
@@ -1841,7 +1808,6 @@ impl VerificationOptions {
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
-        #[allow(deprecated)]
         Self {
             verify_exp: true,
             require_exp: false,
@@ -1879,7 +1845,6 @@ impl VerificationOptions {
             moqt_request: None,
             moqt_revalidation: MoqtRevalidation::Unsupported,
             moqt_claim_labels: MoqtClaimLabels::default(),
-            moqt_dpop_verified: false,
             dpop_verified: false,
         }
     }
@@ -2381,26 +2346,6 @@ impl VerificationOptions {
     /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
     pub fn dpop_verified(mut self, verified: bool) -> Self {
         self.dpop_verified = verified;
-        // The deprecated field is ORed in, so clear it: dpop_verified(false)
-        // must revoke a confirmation however it was given.
-        #[allow(deprecated)]
-        {
-            self.moqt_dpop_verified = false;
-        }
-        self
-    }
-
-    /// Former MoQ-only name of [`VerificationOptions::dpop_verified`]
-    #[deprecated(
-        since = "0.6.0",
-        note = "use `dpop_verified`, which covers every token"
-    )]
-    #[allow(deprecated)]
-    pub fn moqt_dpop_verified(mut self, verified: bool) -> Self {
-        // Writes its own field, so assigning the field afterwards still
-        // controls the outcome, and clears the new one, which is ORed in.
-        self.moqt_dpop_verified = verified;
-        self.dpop_verified = false;
         self
     }
 }
