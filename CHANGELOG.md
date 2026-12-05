@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `VerificationOptions::allow_missing_aud`: accept a token without an `aud`
+  while still matching a present one against the expected audiences.
+  CTA-5007-B 4.6.2 constrains only a present `aud`, so this is conformant.
+  It's off by default, since a token without an `aud` names no recipient and
+  every recipient that shares the key accepts it. Setting it together with
+  `require_aud` fails with `Error::InvalidOptions`.
+
 ## [0.7.0] - 2026-12-04
 
 0.7 completes CTA-5007-B's claim set. Map keys can be text and arrays, so

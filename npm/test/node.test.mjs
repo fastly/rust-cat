@@ -251,6 +251,20 @@ test("a present aud must list an audience the verifier names (CTA-5007-B 4.6.2)"
   assert.throws(() => verifyToken(bare, "HS256", HMAC_KEY, { audience: 42 }), TypeError);
 });
 
+test("allowMissingAud checks only a present aud", () => {
+  const opts = { audience: "me", allowMissingAud: true };
+  verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, opts);
+  verifyToken(signToken({ alg: "HS256", aud: "me" }, HMAC_KEY), "HS256", HMAC_KEY, opts);
+  throwsCat(
+    () => verifyToken(signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY), "HS256", HMAC_KEY, opts),
+    "InvalidAudience",
+  );
+  assert.throws(
+    () => verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY, { ...opts, requireAud: true }),
+    (e) => e instanceof TypeError && /allowMissingAud and requireAud/.test(e.message),
+  );
+});
+
 test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
   const forOther = signToken({ alg: "HS256", aud: "someone-else" }, HMAC_KEY);
   verifyToken(forOther, "HS256", HMAC_KEY, { skipAudienceCheck: true });

@@ -1,7 +1,8 @@
 //! Audience verification (CTA-5007-B 4.6.2, RFC 8392 3.1.3, RFC 7519 4.1.3):
 //! a present `aud` must list one of the recipient's audiences, an empty one
 //! never matches, and an absent one is fine unless an audience is expected or
-//! required. Skipping the match is an explicit, non-conformant opt-out.
+//! required. `allow_missing_aud` lets an expected audience apply to a present
+//! `aud` alone. Skipping the match is an explicit, non-conformant opt-out.
 
 use crate::{
     header::Algorithm, token::TokenBuilder, Error, RegisteredClaims, Token, VerificationOptions,
@@ -34,7 +35,9 @@ fn outcome(token: &Token, options: VerificationOptions) -> Outcome {
         Err(Error::MissingClaim(c)) if c == "aud" => Outcome::Missing,
         Err(Error::UnverifiedClaim(c)) if c.starts_with("aud") => Outcome::Unverified,
         Err(Error::InvalidAudience) => Outcome::Invalid,
-        Err(Error::InvalidOptions(m)) if m.contains("skip_audience_check") => {
+        Err(Error::InvalidOptions(m))
+            if m.contains("skip_audience_check") || m.contains("allow_missing_aud") =>
+        {
             Outcome::Contradictory
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -121,6 +124,32 @@ fn an_absent_aud_is_fine_unless_expected_or_required() {
         opts().skip_audience_check(true).require_aud(true),
         Outcome::Missing,
     );
+}
+
+#[test]
+fn allow_missing_aud_checks_only_a_present_aud() {
+    let me = || opts().expected_audience("me").allow_missing_aud(true);
+    let bare = token(RegisteredClaims::new());
+    let mine = token(RegisteredClaims::new().with_audience("me"));
+    let other = token(RegisteredClaims::new().with_audience("someone-else"));
+    let empty = token(RegisteredClaims::new().with_audiences(Vec::<String>::new()));
+    check(&bare, me(), Outcome::Ok);
+    check(&mine, me(), Outcome::Ok);
+    check(&other, me(), Outcome::Invalid);
+    check(&empty, me(), Outcome::Invalid);
+    // Without an expected audience it changes nothing: a present aud is
+    // still unverified, an absent one still accepted.
+    let alone = || opts().allow_missing_aud(true);
+    check(&bare, alone(), Outcome::Ok);
+    check(&other, alone(), Outcome::Unverified);
+    // With require_aud it contradicts itself, whatever the token.
+    for t in [&bare, &mine, &other] {
+        check(t, me().require_aud(true), Outcome::Contradictory);
+        check(t, alone().require_aud(true), Outcome::Contradictory);
+    }
+    // Off by default, in new() and Default alike.
+    assert!(!VerificationOptions::new().allow_missing_aud);
+    assert!(!VerificationOptions::default().allow_missing_aud);
 }
 
 #[test]

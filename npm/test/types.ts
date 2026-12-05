@@ -108,6 +108,7 @@ try {
 // @ts-expect-error unknown algorithm
 verifyToken(bytes, "HS512", key);
 verifyToken(bytes, "HS256", key, { skipAudienceCheck: true });
+verifyToken(bytes, "HS256", key, { audience: "me", allowMissingAud: true });
 const unverified: CatError["code"] = "UnverifiedClaim";
 const unsupported: CatError["code"] = "UnsupportedVersion";
 verifyToken(bytes, "HS256", key, {
