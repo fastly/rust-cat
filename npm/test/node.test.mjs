@@ -625,11 +625,27 @@ test("cathClaim throws a CatError for a malformed claim, quoting no pattern", ()
     `a119013ba1${authorization}a10481${cborText("s3cr3t-(")}`,
     // {315: {"Authorization": {0: "s3cr3t"}, "authorization": {}}}
     `a119013ba2${authorization}a100${cborText("s3cr3t")}${cborText("authorization")}a0`,
+    // {315: {"Authorization": {4: ["(.*)", ["Bearer s3cr3t"]]}}}: a group
+    // value that isn't text or null
+    `a119013ba1${authorization}a10482${cborText("(.*)")}81${cborText("Bearer s3cr3t")}`,
+    // {315: {"Authorization": {"Bearer s3cr3t": "x"}}}: a text match key
+    `a119013ba1${authorization}a1${cborText("Bearer s3cr3t")}${cborText("x")}`,
   ]) {
     const token = decodeToken(macToken(payload));
     throwsCat(() => token.cathClaim(), "InvalidHeaderClaim");
     assert.throws(() => token.cathClaim(), (e) => !e.message.includes("s3cr3t"), payload);
+    // Verification reads the claim with the same parser.
+    const headers = { Authorization: "Bearer s3cr3t" };
+    for (const check of [() => token.checkWellFormed({ headers }), () => token.verifyClaims({ headers })]) {
+      assert.throws(check, (e) => e.code === "InvalidHeaderClaim" && !e.message.includes("s3cr3t"), payload);
+    }
   }
+  const grouped = decodeToken(
+    macToken(`a119013ba1${authorization}a10482${cborText("(.*)")}81${cborText("Bearer s3cr3t")}`),
+  );
+  assert.throws(() => grouped.cathClaim(), {
+    message: "Invalid header claim: Malformed CATH regex group value for header Authorization: expected text or null, got an array",
+  });
 });
 
 test("cath specs are checked when signing", () => {
@@ -732,6 +748,22 @@ test("catif is typed and reads back the same way", () => {
   assert.ok([...claim.keys()].filter(Array.isArray).every(Object.isFrozen));
   // A decoded claim signs again to the same bytes.
   assert.deepEqual(signToken({ alg: "HS256", catif: claim }, HMAC_KEY), bytes);
+  // Integral floats in a token's claims, however nested, read back as
+  // { float } and sign back to the same bytes; others are plain numbers.
+  for (const [claims, decoded] of [
+    [{ 100: { float: 2 } }, new Map([[100, { float: 2 }]])],
+    [{ 100: { float: 2 ** 60 } }, new Map([[100, { float: 2 ** 60 }]])],
+    [{ 100: { float: -0 } }, new Map([[100, { float: -0 }]])],
+    [
+      { 100: [{ float: 3 }, 1.5, { tag: 1, value: { float: 1700000000 } }, { 0: { float: 4 } }] },
+      new Map([[100, [{ float: 3 }, 1.5, { tag: 1, value: { float: 1700000000 } }, new Map([[0, { float: 4 }]])]]]),
+    ],
+  ]) {
+    const floats = signToken({ alg: "HS256", catif: { [ClaimKey.Exp]: { status: 307, headers: { A: [{ token: claims }] } } } }, HMAC_KEY);
+    const read = decodeToken(floats).catifClaim();
+    assert.deepEqual(read.get(ClaimKey.Exp).headers.A[0].token, decoded);
+    assert.deepEqual(signToken({ alg: "HS256", catif: read }, HMAC_KEY), floats, JSON.stringify(claims));
+  }
   // A plain object takes integer keys.
   assert.deepEqual(
     decodeToken(signToken({ alg: "HS256", catif: { [ClaimKey.Exp]: { status: 401 } } }, HMAC_KEY)).catifClaim(),

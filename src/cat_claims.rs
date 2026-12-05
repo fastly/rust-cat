@@ -2131,6 +2131,7 @@ pub mod cath {
                     claim: "CATH",
                     name: &label,
                     invalid: Error::InvalidHeaderClaim,
+                    redact: true,
                 },
             )?;
             let regexes = prepare_matches(&matches, &Matched::header(&label))?;

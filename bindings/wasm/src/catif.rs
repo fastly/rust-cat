@@ -9,8 +9,9 @@
 //! `{ token: claims }`, a claim set it signs into a token.
 //!
 //! Decoded claims are `Map`s keyed as `Token.claims()` is. An action has
-//! `headers` and `kid` exactly when its CBOR array lists them, and `headers`
-//! given as `{}` is written even without a `kid`, so a decoded claim signs
+//! `headers` and `kid` exactly when its CBOR array lists them, `headers`
+//! given as `{}` is written even without a `kid`, and integral floats in a
+//! token part's claims read back as `{ float: n }`, so a decoded claim signs
 //! back to the same bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -235,7 +236,9 @@ fn part_to_js(part: &CborValue) -> Result<JsValue> {
         CborValue::Text(_) | CborValue::Integer(_) => cbor::to_js(part),
         CborValue::Map(claims) => {
             let object = Object::new();
-            set(&object, "token", &cbor::map_to_js(claims)?.into())?;
+            // Integral floats stay { float: n }, so the claim set signs
+            // back to the same bytes.
+            set(&object, "token", &cbor::map_to_js_exact(claims)?.into())?;
             Ok(object.into())
         }
         _ => Err(unexpected()),

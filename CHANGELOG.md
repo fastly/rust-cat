@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a token, as `catif::create` does. The JavaScript binding's
   `Token.catifClaim()` uses it.
 
+### Changed
+
+- `Error::InvalidHeaderClaim` messages for a malformed `cath` regex group
+  value now name only its kind ("got an array"), and those for a match key
+  that isn't a match type code no longer quote the key. Either could hold a
+  credential in a hand-built claim. `catu` messages still quote them.
+
 ## [0.7.1] - 2026-12-05
 
 0.7.1 adds two things for recipients, and changes no default. A recipient can

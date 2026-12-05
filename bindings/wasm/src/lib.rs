@@ -296,7 +296,11 @@ export interface CatifAction {
 /** A decoded header value. */
 export type CatifHeaderValue = string | CatifPart[];
 
-/** A decoded part. Integers beyond ±(2^53 - 1) are bigints. */
+/**
+ * A decoded part. Integers beyond ±(2^53 - 1) are bigints. In a token's
+ * claims, integral floats (such as `2.0`) are `{ float: n }`, unlike
+ * `Token.claims()`, so the claim set signs back as it was.
+ */
 export type CatifPart = string | number | bigint | { token: Map<MapKey, CborValue> };
 
 /** A namespace field or track name. Strings are encoded as UTF-8. */

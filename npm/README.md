@@ -374,7 +374,8 @@ actions.get(ClaimKey.Exp).status; // 307
 `catifClaim()` returns `undefined` without the claim, and throws a `CatError`
 (`InvalidClaimValue`) for a claim `signToken` would refuse. Its result is a
 `Map` keyed as `token.claims()` is (array keys are frozen arrays, so look one
-up by iterating), and token parts' claim sets are `Map`s. An action has
+up by iterating), and token parts' claim sets are `Map`s whose integral
+floats, unlike `token.claims()`'s, stay `{ float: n }`. An action has
 `headers` and `kid` exactly when the claim lists them (`headers: {}` is an
 empty header map, which a `kid` needs before it), so the result can be passed
 back as `catif` and signs to the same bytes.

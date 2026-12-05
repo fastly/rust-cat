@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{ status, headers?, kid? }` actions, whose header values are text or parts
   (text, an integer to replace, or `{ token: claims }`), and
   `Token.catifClaim()`, which reads it back as a `Map`. `headers` and `kid`
-  are read and written exactly as the claim lists them, so a decoded claim
+  are read and written exactly as the claim lists them, and integral floats
+  in a token part's claims read back as `{ float: n }`, so a decoded claim
   signs back to the same bytes. `signToken` refuses what the core crate's
   catif builder refuses, and `catifClaim()` throws for the same claims (both
   `InvalidClaimValue`). New types: `CatifSpec`, `CatifActionSpec`,
