@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** `Token::verify(&[u8])`, deprecated since 0.4.1. It took the
+  algorithm from the token's own `alg` header, so given a public key it
+  accepted an HMAC token forged with that key. Use `Token::verify_with_key`
+  with a `VerifyingKey`, which pins the algorithm to the key; for an HMAC
+  secret, `VerifyingKey::HmacSha256(key)` (or the length-checked
+  `VerifyingKey::hmac_sha256(key)?`) does what `verify` did.
+- **Breaking:** `VerificationOptions::moqt_dpop_verified`, the field and the
+  builder method, deprecated since 0.6.0. Use `dpop_verified`, which applies
+  to every token with a `cnf` claim, MoQ or not.
+
 ## [0.7.1] - 2026-12-05
 
 0.7.1 adds two things for recipients, and changes no default. A recipient can

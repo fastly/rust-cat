@@ -2533,41 +2533,6 @@ fn test_alg_confusion_hmac_over_public_key_is_rejected() {
     );
 }
 
-/// The deprecated `verify` refuses tokens that declare an asymmetric algorithm.
-#[test]
-#[allow(deprecated)]
-fn test_deprecated_verify_rejects_asymmetric() {
-    let (private_key, public_key) = es256_keys();
-    let token = build_signed_token(Algorithm::Es256, &private_key);
-    let token_bytes = token.to_bytes().expect("encode");
-    let decoded = Token::from_bytes(&token_bytes).expect("decode");
-
-    let result = decoded.verify(&public_key);
-    assert!(
-        matches!(result, Err(crate::error::Error::InvalidAlgorithm(_))),
-        "deprecated verify must reject ES256, got {result:?}"
-    );
-}
-
-/// Pins the documented limit of the deprecated `verify`: passed a public key, it
-/// still accepts an `HmacSha256` forgery. If this starts failing, update the
-/// `verify` docs.
-#[test]
-#[allow(deprecated)]
-fn test_deprecated_verify_with_public_key_still_accepts_hmac_forgery() {
-    let (_es_priv, es_pub) = es256_keys();
-
-    let forged = TokenBuilder::new()
-        .algorithm(Algorithm::HmacSha256)
-        .registered_claims(RegisteredClaims::new().with_issuer("attacker"))
-        .sign(&es_pub)
-        .expect("forged token signs");
-    let token_bytes = forged.to_bytes().expect("encode");
-    let decoded = Token::from_bytes(&token_bytes).expect("decode");
-
-    assert!(decoded.verify(&es_pub).is_ok());
-}
-
 /// `VerifyingKey`'s Debug output must never include key material.
 #[test]
 fn test_verifying_key_debug_redacts_key_bytes() {
@@ -2578,24 +2543,6 @@ fn test_verifying_key_debug_redacts_key_bytes() {
         format!("{:?}", VerifyingKey::Es256(&[1, 2, 3])),
         "Es256(<redacted>)"
     );
-}
-
-/// The deprecated `verify` still works for HMAC tokens (backward compatibility).
-#[test]
-#[allow(deprecated)]
-fn test_deprecated_verify_still_works_for_hmac() {
-    let key = b"my-secret-hmac-key";
-    let token = TokenBuilder::new()
-        .algorithm(Algorithm::HmacSha256)
-        .registered_claims(RegisteredClaims::new().with_issuer("issuer"))
-        .sign(key)
-        .expect("sign");
-    let token_bytes = token.to_bytes().expect("encode");
-    let decoded = Token::from_bytes(&token_bytes).expect("decode");
-
-    decoded
-        .verify(key)
-        .expect("HMAC verify should still succeed");
 }
 
 #[test]
