@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (signing):** `TokenBuilder::validate_claims`, and so the
+  JavaScript `signToken`, which always validates, now also check `catv`
+  (only 1), `catu` (its structure, every regex as verifiers compile it, and
+  every hash's length), `catnetprint` at the default label, the shape of
+  `cnf`, and in a MoQ token the `moqt` and `moqt-reval` claims. A token
+  verifiers would reject for any of these is no longer signed. Code that signs
+  such tokens on purpose, for negative tests, can leave `validate_claims` off
+  in Rust; JavaScript tests need to encode those tokens by hand.
+
 ## [0.7.1] - 2026-12-05
 
 0.7.1 adds two things for recipients, and changes no default. A recipient can

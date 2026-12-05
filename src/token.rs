@@ -628,16 +628,9 @@ impl Token {
     /// Every regex is checked, and every hash's length, before any match is
     /// tried, so a malformed claim is reported whatever the request holds.
     fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
-        let Some(claim) = self.catu_claim()? else {
-            return Ok(None);
-        };
-        let compiled = claim
-            .components()
-            .map(|(component, matches)| {
-                prepare_matches(matches, &Matched::uri_component(component.as_str(), ""))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Some((claim, compiled)))
+        self.get_custom_claim(crate::constants::cat_keys::CATU)
+            .map(check_catu)
+            .transpose()
     }
 
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
@@ -2645,6 +2638,16 @@ impl TokenBuilder {
     /// already check what they build; this also covers claims built by hand
     /// or taken from elsewhere. `sign` then fails, before signing, when:
     ///
+    /// - `catv` isn't the unsigned integer 1 (`Error::UnsupportedVersion`
+    ///   for another version, `Error::InvalidClaimValue` otherwise), as
+    ///   verifiers check it;
+    /// - `catu` fails to parse, or holds a regex verifiers refuse (outside
+    ///   POSIX ERE, over this crate's limits, or with text group values) or
+    ///   a hash of the wrong length (`Error::InvalidUriClaim`);
+    /// - `catnetprint`, at the default label, isn't a map with an integer
+    ///   type and a text value (`Error::InvalidNetworkFingerprintClaim`);
+    /// - `cnf` isn't a confirmation method map with a 32-byte `jkt`
+    ///   (`Error::InvalidClaimValue`);
     /// - `catreplay` isn't 0, 1 or 2 (`Error::InvalidClaimValue`, as
     ///   [`catreplay::create`]);
     /// - `catm` isn't one to [`MAX_CATM_METHODS`] text methods
@@ -2662,11 +2665,16 @@ impl TokenBuilder {
     ///   encrypted, so a full address or a prefix longer than /24 or /56 is
     ///   refused, even one built with [`catnip::create_allowing_precise`],
     ///   unless [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
+    /// - the MAY claims (`catalpn`, `catgeoiso3166`, `catgeocoord`,
+    ///   `catgeoalt`, `geohash`, `cattpk`, `catpor`) or `catifdata` aren't
+    ///   values their builders would make;
     /// - the token carries a `moqt` claim, under the default label or one
     ///   given to [`TokenBuilder::moqt_at`] or [`TokenBuilder::moqt_label`],
-    ///   and `catreplay` is 1 without both
-    ///   `cti` and `exp` (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02
-    ///   §3 makes such a token single-connection, and MoQ verifiers reject it.
+    ///   and that claim doesn't parse (`Error::InvalidMoqtClaim`), the
+    ///   `moqt-reval` claim doesn't parse (`Error::InvalidMoqtClaim`), or
+    ///   `catreplay` is 1 without both `cti` and `exp`
+    ///   (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02 §3 makes such a
+    ///   token single-connection, and MoQ verifiers reject it.
     ///
     /// Other claims are signed as given. The registered claims are always
     /// checked (see [`TokenBuilder::sign`]).
@@ -3356,7 +3364,7 @@ fn normalize_percent_encoding(input: &str) -> String {
 
 /// Check the shape of a `cnf` claim (RFC 8747, CTA-5007-B 4.8.1): a map
 /// naming a confirmation method, with a `jkt` a 32-byte SHA-256 thumbprint.
-fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
+pub(crate) fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     use crate::constants::cnf_methods;
     let CborValue::Map(methods) = cnf else {
         return Err(Error::InvalidClaimValue(
@@ -3391,7 +3399,7 @@ const _: () = assert!(
 /// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
 /// The value must be the unsigned integer 1; another unsigned integer is a
 /// version this crate doesn't support, and any other value is malformed.
-fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
+pub(crate) fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     match catv {
         None | Some(CborValue::Integer(1)) => Ok(()),
         Some(CborValue::Integer(version)) if *version >= 0 => {
@@ -3597,6 +3605,20 @@ pub(crate) fn prepare_matches(
             _ => Ok(None),
         })
         .collect()
+}
+
+/// Parse a `catu` claim and compile its regexes (one entry per component,
+/// lined up with its matches), checking every regex and every hash's length,
+/// as verifiers do. Fails with `Error::InvalidUriClaim`.
+pub(crate) fn check_catu(value: &CborValue) -> Result<CatuRegexes, Error> {
+    let claim = CatuClaim::from_cbor(value)?;
+    let compiled = claim
+        .components()
+        .map(|(component, matches)| {
+            prepare_matches(matches, &Matched::uri_component(component.as_str(), ""))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((claim, compiled))
 }
 
 /// A parsed `catu` claim and its compiled regexes, by component

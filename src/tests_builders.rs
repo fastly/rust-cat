@@ -475,7 +475,83 @@ fn invalid_claims() -> Vec<InvalidClaim> {
             CborValue::Array(vec![]),
             |e| matches!(e, Error::InvalidNetworkClaim(_)),
         ),
+        ("catv 2", cat_keys::CATV, CborValue::Integer(2), |e| {
+            matches!(e, Error::UnsupportedVersion(2))
+        }),
+        ("catv as text", cat_keys::CATV, text("1"), |e| {
+            matches!(e, Error::InvalidClaimValue(_))
+        }),
+        ("catu not a map", cat_keys::CATU, text("/a"), |e| {
+            matches!(e, Error::InvalidUriClaim(_))
+        }),
+        (
+            "catu regex outside POSIX ERE",
+            cat_keys::CATU,
+            crate::cat_claims::catu::create(BTreeMap::from([(
+                crate::constants::uri_components::PATH,
+                crate::cat_claims::catu::regex_match(r"\d+", vec![]),
+            )])),
+            |e| matches!(e, Error::InvalidUriClaim(m) if m.contains("regex syntax")),
+        ),
+        (
+            "catu short hash",
+            cat_keys::CATU,
+            crate::cat_claims::catu::create(BTreeMap::from([(
+                crate::constants::uri_components::PATH,
+                crate::cat_claims::catu::sha256_match(vec![0; 31]),
+            )])),
+            |e| matches!(e, Error::InvalidUriClaim(m) if m.contains("must be 32 bytes")),
+        ),
+        (
+            "catnetprint value not text",
+            cat_keys::CATNETPRINT,
+            CborValue::map(BTreeMap::from([
+                (
+                    crate::constants::netprint_params::FINGERPRINT_TYPE,
+                    CborValue::Integer(crate::FingerprintType::JA3 as i64),
+                ),
+                (
+                    crate::constants::netprint_params::FINGERPRINT_VALUE,
+                    CborValue::Integer(7),
+                ),
+            ])),
+            |e| matches!(e, Error::InvalidNetworkFingerprintClaim(_)),
+        ),
+        (
+            "cnf not a map",
+            crate::constants::cwt_keys::CNF,
+            CborValue::Integer(1),
+            |e| matches!(e, Error::InvalidClaimValue(m) if m.starts_with("cnf")),
+        ),
+        (
+            "moqt not an array",
+            crate::constants::moqt_keys::MOQT,
+            text("x"),
+            |e| matches!(e, Error::InvalidMoqtClaim(_)),
+        ),
     ]
+}
+
+#[test]
+fn validate_claims_checks_moqt_reval_in_a_moq_token() {
+    use crate::constants::moqt_keys;
+    let moqt = crate::moqt::MoqtClaim::new(vec![]).to_cbor();
+    let bad_reval = || {
+        builder()
+            .custom_cbor(moqt_keys::MOQT, moqt.clone())
+            .custom_cbor(moqt_keys::MOQT_REVAL, text("soon"))
+    };
+    bad_reval().sign(SIGNING_KEY).unwrap();
+    assert!(matches!(
+        bad_reval().validate_claims().sign(SIGNING_KEY),
+        Err(Error::InvalidMoqtClaim(_))
+    ));
+    // Without a moqt claim the token isn't for MoQ, and the label isn't read.
+    builder()
+        .custom_cbor(moqt_keys::MOQT_REVAL, text("soon"))
+        .validate_claims()
+        .sign(SIGNING_KEY)
+        .unwrap();
 }
 
 #[test]
@@ -515,8 +591,19 @@ fn validate_claims_accepts_valid_claims() {
             cat_keys::CATNIP,
             catnip::create(vec!["192.0.2.0/24", "64512"]).unwrap(),
         )
+        .custom_cbor(cat_keys::CATV, CborValue::Integer(1))
+        .custom_cbor(
+            cat_keys::CATU,
+            crate::cat_claims::catu::create(BTreeMap::from([(
+                crate::constants::uri_components::PATH,
+                crate::cat_claims::catu::prefix_match("/a/"),
+            )])),
+        )
+        .custom_cbor(
+            cat_keys::CATNETPRINT,
+            crate::cat_claims::catnetprint::create(crate::FingerprintType::JA3, "abc"),
+        )
         // Claims validate_claims doesn't cover are signed as given.
-        .custom_cbor(cat_keys::CATV, CborValue::Integer(2))
         .custom_cbor(-70000, CborValue::Text("private".into()))
         .validate_claims()
         .sign(SIGNING_KEY)

@@ -981,7 +981,7 @@ impl Claims {
         } = *options;
         use crate::cat_claims::{
             catalpn, catdpop, catgeoalt, catgeocoord, catgeoiso3166, cath, catif, catifdata, catm,
-            catnip, catpor, catr, catreplay, cattpk, geohash,
+            catnetprint, catnip, catpor, catr, catreplay, cattpk, geohash,
         };
         use crate::constants::cat_keys;
         for (key, value) in &self.custom {
@@ -991,6 +991,14 @@ impl Claims {
                 continue;
             };
             match label {
+                cat_keys::CATV => crate::token::check_catv(Some(value))?,
+                // Not in a catif template: the §4.9.1.2 example's template
+                // writes catu components as arrays, not §4.6.10's match maps.
+                cat_keys::CATU if !in_catif_template => {
+                    crate::token::check_catu(value).map(drop)?
+                }
+                cat_keys::CATNETPRINT => catnetprint::check(value)?,
+                cwt_keys::CNF => crate::token::check_cnf_shape(value)?,
                 cat_keys::CATREPLAY => catreplay::validate(value).map(drop)?,
                 cat_keys::CATM => catm::validate(value).map(drop)?,
                 cat_keys::CATNIP => catnip::validate(value, allow_precise_catnip)?,
@@ -1041,11 +1049,19 @@ impl Claims {
                 _ => {}
             }
         }
-        if moqt_labels
-            .iter()
-            .any(|&label| self.custom.contains_key(&MapKey::from(label)))
-        {
+        let mut moqt = false;
+        for &label in moqt_labels {
+            if let Some(value) = self.custom.get(&MapKey::from(label)) {
+                crate::moqt::MoqtClaim::from_cbor(value)?;
+                moqt = true;
+            }
+        }
+        if moqt {
             self.check_moqt_single_connection()?;
+            let reval = MapKey::from(crate::constants::moqt_keys::MOQT_REVAL);
+            if let Some(value) = self.custom.get(&reval) {
+                crate::moqt::parse_moqt_reval(value)?;
+            }
         }
         Ok(())
     }

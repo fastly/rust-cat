@@ -537,9 +537,9 @@ keys.
 |---|---|---|---|---|
 | `catreplay` | 308 | `catreplay::*` | yes | with `verify_catreplay` and `token_seen_before`; required under MoQ for value 1 |
 | `catpor` | 309 | `catpor::create` | yes | ignored (MAY) |
-| `catv` | 310 | `catv::create` | no | always: a version other than 1 is rejected |
+| `catv` | 310 | `catv::create` | yes: only 1 | always: a version other than 1 is rejected |
 | `catnip` | 311 | `catnip::create` | yes | restrictive: `client_ip` / `client_asn` |
-| `catu` | 312 | `catu::*`, `CatuClaim` | no | restrictive: `uri` |
+| `catu` | 312 | `catu::*`, `CatuClaim` | yes, with every regex and hash length | restrictive: `uri` |
 | `catm` | 313 | `catm::create` | yes | restrictive: `http_method` (not under MoQ) |
 | `catalpn` | 314 | `catalpn::create` | yes | opt-in: `tls_alpn`, `tls_alpn_unknown`, `not_over_tls` |
 | `cath` | 315 | `cath::create` | yes | restrictive: `request_header` |
@@ -552,9 +552,9 @@ keys.
 | `catif` | 322 | `catif::create` | yes | not acted on: a recipient that supports it reads it after rejecting a token |
 | `catr` | 323 | `catr::*` | yes | not acted on: a renewal service reads it |
 | `geohash` | 282 | `geohash::create` | yes; longer than 4 characters only with `allow_unencrypted_precise_geohash` | opt-in: `client_geohash` |
-| `catnetprint` | -66000 (provisional) | `catnetprint::create` | no | restrictive: `fingerprint_type` and `fingerprint_value` |
-| `cnf` | 8 | `custom_cbor` | no | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
-| `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | `catreplay` 1 needs `cti` and `exp` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |
+| `catnetprint` | -66000 (provisional) | `catnetprint::create` | yes, at the default label | restrictive: `fingerprint_type` and `fingerprint_value` |
+| `cnf` | 8 | `custom_cbor` | yes | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
+| `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | yes; `catreplay` 1 needs `cti` and `exp` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |
 | composition (`and`, `or`, ...) | not assigned | none | no | not supported; ignored as unknown claims |
 
 Without `validate_claims`, `sign` checks only the registered claims and the
@@ -594,10 +594,11 @@ let result = TokenBuilder::new()
 assert!(matches!(result, Err(Error::InvalidClaimValue(_))));
 ```
 
-It checks `catreplay`, `catm`, `cath`, `catr`, `catif`, the MAY claims below, `catdpop` and `catnip` (refusing
-precise entries, as this crate's tokens are unencrypted, unless
-`allow_unencrypted_precise_catnip(true)` is set, which isn't conformant) and,
-in a token with a `moqt` claim, that `catreplay` 1 comes with `cti` and `exp`.
+It checks every claim in the table marked "yes", with the checks verifiers
+apply: `catnip` precise entries are refused, as this crate's tokens are
+unencrypted, unless `allow_unencrypted_precise_catnip(true)` is set, which
+isn't conformant. In a token with a `moqt` claim it also checks `moqt-reval`,
+and that `catreplay` 1 comes with `cti` and `exp`.
 A `moqt` claim under a label other than the default counts when written with
 `moqt_at`, or named with `moqt_label`. The JavaScript `signToken` always
 applies these checks.
