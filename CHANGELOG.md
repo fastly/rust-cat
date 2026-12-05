@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Error messages for a malformed `cath` claim no longer quote a regex group
+  value, or a match key that isn't a match type code. A `cath` value can be
+  built around a credential, and 0.7.0 and 0.7.1 quoted these in
+  `Error::InvalidHeaderClaim` messages from `verify_claims` and
+  `check_well_formed`, which callers may log. A group value is now described
+  by its kind only ("got an array"). `catu` messages still quote them.
+
 ### Added
 
 - `Token::cath_claim()`: parses the `cath` claim as the verifier does,
@@ -17,13 +26,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `catif::validate` is public: it checks a `catif` claim, such as one read
   from a token, as `catif::create` does. The JavaScript binding's
   `Token.catifClaim()` uses it.
+- `TokenBuilder::moqt_reval_label`: tells `validate_claims` which label a
+  `moqt-reval` claim is under, as `moqt_label` does for `moqt`. A label named
+  for `moqt-reval` isn't read as `moqt`. The JavaScript `signToken` passes
+  `moqtLabels.reval`.
 
 ### Changed
 
-- `Error::InvalidHeaderClaim` messages for a malformed `cath` regex group
-  value now name only its kind ("got an array"), and those for a match key
-  that isn't a match type code no longer quote the key. Either could hold a
-  credential in a hand-built claim. `catu` messages still quote them.
+- **Breaking (signing):** `TokenBuilder::validate_claims`, and so the
+  JavaScript `signToken`, which always validates, now also check `catv`
+  (only 1), `catu` (its structure, every regex as verifiers compile it, and
+  every hash's length), `catnetprint` at the default label, the shape of
+  `cnf`, and in a MoQ token the `moqt` and `moqt-reval` claims. A token
+  verifiers would reject for any of these is no longer signed. Code that signs
+  such tokens on purpose, for negative tests, can leave `validate_claims` off
+  in Rust; JavaScript tests need to encode those tokens by hand.
+
+### Removed
+
+- **Breaking:** `Token::verify(&[u8])`, deprecated since 0.4.1. It took the
+  algorithm from the token's own `alg` header, so given a public key it
+  accepted an HMAC token forged with that key. Use `Token::verify_with_key`
+  with a `VerifyingKey`, which pins the algorithm to the key; for an HMAC
+  secret, `VerifyingKey::HmacSha256(key)` (or the length-checked
+  `VerifyingKey::hmac_sha256(key)?`) does what `verify` did.
+- **Breaking:** `VerificationOptions::moqt_dpop_verified`, the field and the
+  builder method, deprecated since 0.6.0. Use `dpop_verified`, which applies
+  to every token with a `cnf` claim, MoQ or not.
 
 ## [0.7.1] - 2026-12-05
 

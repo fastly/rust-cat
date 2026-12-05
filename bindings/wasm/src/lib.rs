@@ -700,7 +700,9 @@ pub fn sign_token(
     let labels = moqt::parse_labels(&labels_value, "spec.moqtLabels")?;
     // A moqt claim can also be given in spec.claims, under the moqt label;
     // tell validate_claims, so the MoQ rules apply to it there too.
-    builder = builder.moqt_label(labels.moqt);
+    builder = builder
+        .moqt_label(labels.moqt)
+        .moqt_reval_label(labels.reval);
     if !moqt.is_undefined() {
         let claim = moqt::parse_claim(&moqt, "spec.moqt")?;
         // moqt_at, not custom_cbor, so validate_claims knows the token is for

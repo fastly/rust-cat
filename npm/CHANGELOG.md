@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   together with the same claim in `claims` throw a `TypeError`, as for
   `catu`.
 
+### Changed
+
+- **Breaking:** `signToken` now refuses a `catv` other than 1, a malformed
+  `catu` (including a regex verifiers refuse, text group values, or a hash of
+  the wrong length), a malformed `catnetprint` or `cnf`, and a malformed
+  `moqt` or `moqt-reval` claim in a MoQ token: tokens verifiers would reject.
+
 ## [0.7.1] - 2026-12-05
 
 Built from `common-access-token` 0.7.1. It isn't published yet.

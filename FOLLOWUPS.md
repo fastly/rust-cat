@@ -103,8 +103,8 @@ vectors encode them as 0, which deliberately fails to parse.
 
 ### DPoP proof verification
 
-Today, under `verify_moqt`, a token with a `cnf` claim is rejected unless the
-caller sets `moqt_dpop_verified`. Draft -02 §4 replaced the JWT proof with a
+Today a token with a `cnf` claim is rejected unless the caller sets
+`dpop_verified`. Draft -02 §4 replaced the JWT proof with a
 COSE-native one, so the crate can now verify proofs without a JWT/JWK stack:
 
 - **Proof structure:** a COSE_Sign1 with `typ` (16) `"dpop-proof+cwt"`, an

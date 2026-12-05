@@ -233,32 +233,6 @@ impl Token {
         })
     }
 
-    /// Verify an HMAC-SHA256 token with a raw shared secret.
-    ///
-    /// Returns [`Error::InvalidAlgorithm`] for ES256/PS256 tokens. **Never pass
-    /// a public key:** the algorithm comes from the token's own `alg` header,
-    /// so an attacker can forge an `HmacSha256` token MACed with your public
-    /// key bytes and this method will accept it.
-    ///
-    /// Use [`Token::verify_with_key`] with a typed [`VerifyingKey`] instead,
-    /// which pins the algorithm to the key.
-    #[deprecated(
-        since = "0.4.1",
-        note = "use `verify_with_key` with a typed `VerifyingKey`; `verify` trusts the token's `alg` header and is only safe with an HMAC secret, never a public key"
-    )]
-    pub fn verify(&self, key: &[u8]) -> Result<(), Error> {
-        let alg = self.header.algorithm().ok_or_else(|| {
-            Error::InvalidFormat("Missing algorithm in protected header".to_string())
-        })?;
-
-        match alg {
-            Algorithm::HmacSha256 => self.verify_with_key(VerifyingKey::HmacSha256(key)),
-            Algorithm::Es256 | Algorithm::Ps256 => Err(Error::InvalidAlgorithm(format!(
-                "`verify` only supports HMAC-SHA256; use `verify_with_key` for {alg:?}"
-            ))),
-        }
-    }
-
     /// Verify the token signature with a typed verification key.
     ///
     /// This checks the signature against the key you pass, nothing more: it
@@ -418,8 +392,7 @@ impl Token {
             .get(&MapKey::from(crate::constants::cwt_keys::CNF))
         {
             check_cnf_shape(cnf)?;
-            #[allow(deprecated)]
-            let verified = options.dpop_verified || options.moqt_dpop_verified;
+            let verified = options.dpop_verified;
             if !verified {
                 let message =
                     "cnf: the token is bound to a key, but no verified proof of possession \
@@ -628,16 +601,9 @@ impl Token {
     /// Every regex is checked, and every hash's length, before any match is
     /// tried, so a malformed claim is reported whatever the request holds.
     fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
-        let Some(claim) = self.catu_claim()? else {
-            return Ok(None);
-        };
-        let compiled = claim
-            .components()
-            .map(|(component, matches)| {
-                prepare_matches(matches, &Matched::uri_component(component.as_str(), ""))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Some((claim, compiled)))
+        self.get_custom_claim(crate::constants::cat_keys::CATU)
+            .map(check_catu)
+            .transpose()
     }
 
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
@@ -1709,12 +1675,6 @@ pub struct VerificationOptions {
     /// Labels under which the moqt and moqt-reval claims are read; they must
     /// differ when `verify_moqt` is set
     pub moqt_claim_labels: MoqtClaimLabels,
-    /// Former MoQ-only form of `dpop_verified`, which it's equivalent to
-    #[deprecated(
-        since = "0.6.0",
-        note = "use `dpop_verified`, which covers every token"
-    )]
-    pub moqt_dpop_verified: bool,
     /// Whether the caller has verified the proof of possession that the
     /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
     /// this is `true`: see [`VerificationOptions::dpop_verified`].
@@ -1864,7 +1824,6 @@ impl VerificationOptions {
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
-        #[allow(deprecated)]
         Self {
             verify_exp: true,
             require_exp: false,
@@ -1902,7 +1861,6 @@ impl VerificationOptions {
             moqt_request: None,
             moqt_revalidation: MoqtRevalidation::Unsupported,
             moqt_claim_labels: MoqtClaimLabels::default(),
-            moqt_dpop_verified: false,
             dpop_verified: false,
         }
     }
@@ -2404,26 +2362,6 @@ impl VerificationOptions {
     /// [`cnf_methods::JKT`]: crate::cnf_methods::JKT
     pub fn dpop_verified(mut self, verified: bool) -> Self {
         self.dpop_verified = verified;
-        // The deprecated field is ORed in, so clear it: dpop_verified(false)
-        // must revoke a confirmation however it was given.
-        #[allow(deprecated)]
-        {
-            self.moqt_dpop_verified = false;
-        }
-        self
-    }
-
-    /// Former MoQ-only name of [`VerificationOptions::dpop_verified`]
-    #[deprecated(
-        since = "0.6.0",
-        note = "use `dpop_verified`, which covers every token"
-    )]
-    #[allow(deprecated)]
-    pub fn moqt_dpop_verified(mut self, verified: bool) -> Self {
-        // Writes its own field, so assigning the field afterwards still
-        // controls the outcome, and clears the new one, which is ORed in.
-        self.moqt_dpop_verified = verified;
-        self.dpop_verified = false;
         self
     }
 }
@@ -2464,6 +2402,9 @@ pub struct TokenBuilder {
     /// Labels `moqt_at` and `moqt_label` named for a moqt claim, besides
     /// the default
     moqt_labels: Vec<i32>,
+    /// Labels `moqt_reval` and `moqt_reval_label` named for a moqt-reval
+    /// claim; empty means the default
+    moqt_reval_labels: Vec<i32>,
     /// Set by `allow_unencrypted_precise_catnip`
     allow_precise_catnip: bool,
     /// Set by `allow_unencrypted_catgeocoord`
@@ -2591,6 +2532,20 @@ impl TokenBuilder {
         self
     }
 
+    /// Tell [`TokenBuilder::validate_claims`] that a `moqt-reval` claim is
+    /// under `label`, the label verifiers read it under (see
+    /// [`MoqtClaimLabels`])
+    ///
+    /// Without it, `moqt-reval` is checked under the default label
+    /// ([`moqt_keys::MOQT_REVAL`](crate::constants::moqt_keys::MOQT_REVAL)).
+    /// A label named here isn't read as a `moqt` claim.
+    pub fn moqt_reval_label(mut self, label: i32) -> Self {
+        if !self.moqt_reval_labels.contains(&label) {
+            self.moqt_reval_labels.push(label);
+        }
+        self
+    }
+
     /// With [`TokenBuilder::validate_claims`], accept full IP addresses and
     /// prefixes longer than /24 (IPv4) or /56 (IPv6) in `catnip`, as
     /// [`catnip::parse_allowing_precise`] does
@@ -2668,6 +2623,16 @@ impl TokenBuilder {
     /// already check what they build; this also covers claims built by hand
     /// or taken from elsewhere. `sign` then fails, before signing, when:
     ///
+    /// - `catv` isn't the unsigned integer 1 (`Error::UnsupportedVersion`
+    ///   for another version, `Error::InvalidClaimValue` otherwise), as
+    ///   verifiers check it;
+    /// - `catu` fails to parse, or holds a regex verifiers refuse (outside
+    ///   POSIX ERE, over this crate's limits, or with text group values) or
+    ///   a hash of the wrong length (`Error::InvalidUriClaim`);
+    /// - `catnetprint`, at the default label, isn't a map with an integer
+    ///   type and a text value (`Error::InvalidNetworkFingerprintClaim`);
+    /// - `cnf` isn't a confirmation method map with a 32-byte `jkt`
+    ///   (`Error::InvalidClaimValue`);
     /// - `catreplay` isn't 0, 1 or 2 (`Error::InvalidClaimValue`, as
     ///   [`catreplay::create`]);
     /// - `catm` isn't one to [`MAX_CATM_METHODS`] text methods
@@ -2685,11 +2650,16 @@ impl TokenBuilder {
     ///   encrypted, so a full address or a prefix longer than /24 or /56 is
     ///   refused, even one built with [`catnip::create_allowing_precise`],
     ///   unless [`TokenBuilder::allow_unencrypted_precise_catnip`] is set;
+    /// - the MAY claims (`catalpn`, `catgeoiso3166`, `catgeocoord`,
+    ///   `catgeoalt`, `geohash`, `cattpk`, `catpor`) or `catifdata` aren't
+    ///   values their builders would make;
     /// - the token carries a `moqt` claim, under the default label or one
     ///   given to [`TokenBuilder::moqt_at`] or [`TokenBuilder::moqt_label`],
-    ///   and `catreplay` is 1 without both
-    ///   `cti` and `exp` (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02
-    ///   §3 makes such a token single-connection, and MoQ verifiers reject it.
+    ///   and that claim doesn't parse (`Error::InvalidMoqtClaim`), the
+    ///   `moqt-reval` claim doesn't parse (`Error::InvalidMoqtClaim`), or
+    ///   `catreplay` is 1 without both `cti` and `exp`
+    ///   (`Error::InvalidClaimValue`): draft-ietf-moq-c4m-02 §3 makes such a
+    ///   token single-connection, and MoQ verifiers reject it.
     ///
     /// Other claims are signed as given. The registered claims are always
     /// checked (see [`TokenBuilder::sign`]).
@@ -2736,7 +2706,7 @@ impl TokenBuilder {
             crate::constants::moqt_keys::MOQT_REVAL.into(),
             CborValue::Integer(i64::try_from(seconds).unwrap_or(i64::MAX)),
         );
-        self
+        self.moqt_reval_label(crate::constants::moqt_keys::MOQT_REVAL)
     }
 
     /// Set expiration time relative to now (in seconds)
@@ -2889,6 +2859,7 @@ impl TokenBuilder {
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
             claims.validate(&crate::claims::ValidateOptions {
                 moqt_labels: &moqt_labels,
+                moqt_reval_labels: &self.moqt_reval_labels,
                 allow_precise_catnip: self.allow_precise_catnip,
                 allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
                 allow_precise_geohash: self.allow_precise_geohash,
@@ -3379,7 +3350,7 @@ fn normalize_percent_encoding(input: &str) -> String {
 
 /// Check the shape of a `cnf` claim (RFC 8747, CTA-5007-B 4.8.1): a map
 /// naming a confirmation method, with a `jkt` a 32-byte SHA-256 thumbprint.
-fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
+pub(crate) fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     use crate::constants::cnf_methods;
     let CborValue::Map(methods) = cnf else {
         return Err(Error::InvalidClaimValue(
@@ -3414,7 +3385,7 @@ const _: () = assert!(
 /// Check a `catv` claim (CTA-5007-B 4.6.8). An absent claim means version 1.
 /// The value must be the unsigned integer 1; another unsigned integer is a
 /// version this crate doesn't support, and any other value is malformed.
-fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
+pub(crate) fn check_catv(catv: Option<&CborValue>) -> Result<(), Error> {
     match catv {
         None | Some(CborValue::Integer(1)) => Ok(()),
         Some(CborValue::Integer(version)) if *version >= 0 => {
@@ -3620,6 +3591,20 @@ pub(crate) fn prepare_matches(
             _ => Ok(None),
         })
         .collect()
+}
+
+/// Parse a `catu` claim and compile its regexes (one entry per component,
+/// lined up with its matches), checking every regex and every hash's length,
+/// as verifiers do. Fails with `Error::InvalidUriClaim`.
+pub(crate) fn check_catu(value: &CborValue) -> Result<CatuRegexes, Error> {
+    let claim = CatuClaim::from_cbor(value)?;
+    let compiled = claim
+        .components()
+        .map(|(component, matches)| {
+            prepare_matches(matches, &Matched::uri_component(component.as_str(), ""))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((claim, compiled))
 }
 
 /// A parsed `catu` claim and its compiled regexes, by component

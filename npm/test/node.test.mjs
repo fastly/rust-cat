@@ -64,6 +64,36 @@ function macToken(payloadHex, key = HMAC_KEY) {
   return new Uint8Array(Buffer.concat([Buffer.from("d184", "hex"), protectedHeader, Buffer.from([0xa0]), payload, bstr(tag)]));
 }
 
+// A minimal CBOR encoder (unsigned and negative integers, text, bytes,
+// arrays, maps), for claims signToken refuses to sign. Object keys that look
+// like integers are encoded as integers.
+function cbor(value) {
+  const head = (major, n) => {
+    if (n < 24) return Buffer.from([(major << 5) | n]);
+    if (n < 0x100) return Buffer.from([(major << 5) | 24, n]);
+    if (n < 0x10000) return Buffer.from([(major << 5) | 25, n >> 8, n & 0xff]);
+    const b = Buffer.alloc(5);
+    b[0] = (major << 5) | 26;
+    b.writeUInt32BE(n, 1);
+    return b;
+  };
+  if (typeof value === "number") return value >= 0 ? head(0, value) : head(1, -1 - value);
+  if (typeof value === "string") {
+    const b = Buffer.from(value, "utf8");
+    return Buffer.concat([head(3, b.length), b]);
+  }
+  if (value instanceof Uint8Array) return Buffer.concat([head(2, value.length), Buffer.from(value)]);
+  if (Array.isArray(value)) return Buffer.concat([head(4, value.length), ...value.map(cbor)]);
+  const entries =
+    value instanceof Map
+      ? [...value]
+      : Object.entries(value).map(([k, v]) => [/^-?\d+$/.test(k) ? Number(k) : k, v]);
+  return Buffer.concat([head(5, entries.length), ...entries.flatMap(([k, v]) => [cbor(k), cbor(v)])]);
+}
+
+// An HS256 token whose claims are encoded by hand, bypassing signToken's checks
+const macClaims = (claims) => macToken(cbor(claims).toString("hex"));
+
 function throwsCat(fn, code) {
   assert.throws(fn, (e) => {
     assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
@@ -305,18 +335,16 @@ test("skipAudienceCheck is an explicit, non-conformant opt-out", () => {
 });
 
 test("catv must be 1 unless skipCatvCheck is set", () => {
-  const withCatv = (value) =>
-    signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catv, value]]) }, HMAC_KEY);
+  // signToken refuses a catv other than 1, so these are encoded by hand.
+  const withCatv = (value) => macClaims(new Map([[ClaimKey.Catv, value]]));
+  throwsCat(() => signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catv, 2]]) }, HMAC_KEY), "UnsupportedVersion");
   // A token without catv is version 1.
   verifyToken(signToken({ alg: "HS256" }, HMAC_KEY), "HS256", HMAC_KEY);
   verifyToken(withCatv(1), "HS256", HMAC_KEY);
   throwsCat(() => verifyToken(withCatv(2), "HS256", HMAC_KEY), "UnsupportedVersion");
   throwsCat(() => verifyToken(withCatv("1"), "HS256", HMAC_KEY), "InvalidClaimValue");
   // The version is checked before exp.
-  const expired = signToken(
-    { alg: "HS256", exp: 1000, claims: new Map([[ClaimKey.Catv, 2]]) },
-    HMAC_KEY,
-  );
+  const expired = macClaims(new Map([[4, 1000], [ClaimKey.Catv, 2]]));
   throwsCat(() => verifyToken(expired, "HS256", HMAC_KEY), "UnsupportedVersion");
   // Skipping ignores catv entirely, and leaves the other checks in place.
   verifyToken(withCatv(2), "HS256", HMAC_KEY, { skipCatvCheck: true });
@@ -466,8 +494,13 @@ test("a typed catu claim is checked against the uri", () => {
   }
   throwsCat(() => verifyToken(bytes, "HS256", HMAC_KEY), "UnverifiedClaim");
 
-  // Text group values are representable, but verifiers reject them.
-  const grouped = signToken({ alg: "HS256", catu: { path: { regex: "^/(a)", groups: ["a"] } } }, HMAC_KEY);
+  // Text group values are representable, but signToken refuses them and
+  // verifiers reject them, so this token is encoded by hand.
+  const spec = { alg: "HS256", catu: { path: { regex: "^/(a)", groups: ["a"] } } };
+  throwsCat(() => signToken(spec, HMAC_KEY), "InvalidUriClaim");
+  const grouped = macClaims(
+    new Map([[ClaimKey.Catu, new Map([[UriComponent.Path, new Map([[MatchType.Regex, ["^/(a)", "a"]]])]])]]),
+  );
   assert.deepEqual(decodeToken(grouped).catuClaim(), { path: [{ regex: "^/(a)", groups: ["a"] }] });
   assert.throws(
     () => verifyToken(grouped, "HS256", HMAC_KEY, { uri: "https://x.example/a" }),
@@ -482,7 +515,9 @@ test("catuClaim throws a CatError for a malformed claim", () => {
     { [UriComponent.Host]: { 5: "x" } },
     { [UriComponent.Host]: { [MatchType.Exact]: new Uint8Array(1) } },
   ]) {
-    const token = decodeToken(signToken({ alg: "HS256", claims: { [ClaimKey.Catu]: raw } }, HMAC_KEY));
+    const claims = new Map([[ClaimKey.Catu, raw]]);
+    throwsCat(() => signToken({ alg: "HS256", claims }, HMAC_KEY), "InvalidUriClaim");
+    const token = decodeToken(macClaims(claims));
     throwsCat(() => token.catuClaim(), "InvalidUriClaim");
   }
 });
@@ -1274,11 +1309,11 @@ test("a cnf-bound token needs a verified proof of possession", () => {
   const token = bound(new Uint8Array(32).fill(7));
   throwsCat(() => verifyToken(token, "HS256", HMAC_KEY), "UnverifiedClaim");
   verifyToken(token, "HS256", HMAC_KEY, { dpopVerified: true });
-  // A jkt that isn't a 32-byte thumbprint is malformed either way.
-  throwsCat(
-    () => verifyToken(bound(new Uint8Array(31)), "HS256", HMAC_KEY, { dpopVerified: true }),
-    "InvalidClaimValue",
-  );
+  // A jkt that isn't a 32-byte thumbprint is malformed either way:
+  // signToken refuses it, and verifiers reject a token encoded by hand.
+  throwsCat(() => bound(new Uint8Array(31)), "InvalidClaimValue");
+  const short = macClaims(new Map([[ClaimKey.Cnf, new Map([[323, new Uint8Array(31)]])]]));
+  throwsCat(() => verifyToken(short, "HS256", HMAC_KEY, { dpopVerified: true }), "InvalidClaimValue");
 });
 
 test("catdpop settings are exposed for the proof verifier", () => {
