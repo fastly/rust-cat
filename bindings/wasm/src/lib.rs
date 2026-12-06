@@ -476,6 +476,12 @@ export interface VerifyOptions {
    */
   allowUnencryptedPreciseGeohash?: boolean;
   /**
+   * Accept a catgeocoord claim that isn't encrypted, when catgeocoord is in
+   * `supportedClaims`. **Not CTA-5007-B conformant**: 4.6.15 has recipients
+   * treat such a request as invalid, and these tokens aren't encrypted.
+   */
+  allowUnencryptedCatgeocoord?: boolean;
+  /**
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
    * rejected for want of context. Listing one that does apply is **not
@@ -485,6 +491,19 @@ export interface VerifyOptions {
    * WebTransport session, or list cath over native QUIC).
    */
   notRelevant?: ClaimKey[];
+  /**
+   * Claims this recipient supports beyond those `verifyClaims` acts on (by
+   * `ClaimKey`): catr, catif, catifdata, catpor, cattpk, catgeocoord,
+   * catgeoalt, and catalpn, catgeoiso3166, geohash and catreplay, which are
+   * otherwise read only with their context. A malformed copy of a listed
+   * claim then throws `MalformedClaim`; unlisted ones are ignored, as
+   * CTA-5007-B 4.5 has recipients ignore claims they don't support. catifdata
+   * may be outside a catif claim (a rule for issuers only). A listed
+   * catgeocoord throws `MalformedClaim` unless `allowUnencryptedCatgeocoord`
+   * is set, as 4.6.15 has recipients reject one that isn't encrypted. Any
+   * other claim throws a `TypeError`.
+   */
+  supportedClaims?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
   tokenSeenBefore?: boolean;
   /** Network fingerprint to check the catnetprint claim against. */
@@ -1218,6 +1237,24 @@ fn parse_expected_audiences(value: &JsValue) -> Result<Vec<String>> {
     }
 }
 
+/// An array of `ClaimKey` values (integer claim labels)
+fn claim_keys(value: &JsValue, what: &str) -> Result<Vec<i32>> {
+    let invalid = || type_error(&format!("{what}: must be an array of ClaimKey values"));
+    value
+        .dyn_ref::<Array>()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|k| {
+            k.as_f64()
+                .filter(|n| {
+                    n.fract() == 0.0 && *n >= f64::from(i32::MIN) && *n <= f64::from(i32::MAX)
+                })
+                .map(|n| n as i32)
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
 fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     let mut options = VerificationOptions::new();
     let Some(fields) = Fields::optional(
@@ -1249,7 +1286,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "clientRegion",
             "clientGeohash",
             "allowUnencryptedPreciseGeohash",
+            "allowUnencryptedCatgeocoord",
             "notRelevant",
+            "supportedClaims",
             "dpopVerified",
             "moqt",
             "moqtRevalidation",
@@ -1401,24 +1440,16 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if let Some(v) = fields.boolean("allowUnencryptedPreciseGeohash")? {
         options = options.allow_unencrypted_precise_geohash(v);
     }
+    if let Some(v) = fields.boolean("allowUnencryptedCatgeocoord")? {
+        options = options.allow_unencrypted_catgeocoord(v);
+    }
     let not_relevant = fields.get("notRelevant")?;
     if !not_relevant.is_undefined() {
-        let keys = not_relevant
-            .dyn_ref::<Array>()
-            .ok_or_else(|| type_error("options.notRelevant: must be an array of ClaimKey values"))?
-            .iter()
-            .map(|k| {
-                k.as_f64()
-                    .filter(|n| {
-                        n.fract() == 0.0 && *n >= f64::from(i32::MIN) && *n <= f64::from(i32::MAX)
-                    })
-                    .map(|n| n as i32)
-                    .ok_or_else(|| {
-                        type_error("options.notRelevant: must be an array of ClaimKey values")
-                    })
-            })
-            .collect::<Result<Vec<i32>>>()?;
-        options = options.not_relevant(keys);
+        options = options.not_relevant(claim_keys(&not_relevant, "options.notRelevant")?);
+    }
+    let supported = fields.get("supportedClaims")?;
+    if !supported.is_undefined() {
+        options = options.supported_claims(claim_keys(&supported, "options.supportedClaims")?);
     }
     if let Some(v) = fields.boolean("dpopVerified")? {
         options = options.dpop_verified(v);

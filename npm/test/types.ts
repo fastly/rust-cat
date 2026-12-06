@@ -166,6 +166,7 @@ verifyToken(bytes, "HS256", key, {
   clientAsn: 64512,
   allowUnencryptedPreciseCatnip: true,
   notRelevant: [ClaimKey.Catnetprint],
+  supportedClaims: [ClaimKey.Catr, ClaimKey.Catif],
   dpopVerified: true,
 });
 // @ts-expect-error renamed to dpopVerified
