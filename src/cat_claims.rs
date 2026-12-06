@@ -552,9 +552,12 @@ pub mod catr {
 
     /// An RFC 9110 token (also RFC 6265's cookie-name)
     pub(super) fn is_token(s: &str) -> bool {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        !s.is_empty() && s.bytes().all(is_tchar)
+    }
+
+    /// An RFC 9110 5.6.2 `tchar`, a byte a token may contain
+    pub(super) fn is_tchar(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
 
     /// An RFC 8941 3.1.2 parameter: `key` or `key=bare-item`
@@ -2222,7 +2225,7 @@ pub mod cath {
             if !super::catr::is_token(name) {
                 let at = name
                     .bytes()
-                    .position(|b| !super::catr::is_token(&(b as char).to_string()))
+                    .position(|b| !super::catr::is_tchar(b))
                     .unwrap_or(0);
                 return invalid(format!(
                     "a CATH claim key ({} bytes) isn't a valid header name: byte {} isn't \
