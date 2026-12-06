@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+Built from `common-access-token` 0.8.0. It isn't published yet.
+
+### Security
+
+- A malformed `cath` claim's error messages no longer quote any part of it
+  that could hold a credential (a regex group value, an unknown match key,
+  the part of a pattern its syntax check objected to, or a key that isn't a
+  header name). 0.7.0 and 0.7.1 quoted these from `verifyToken`,
+  `verifyClaims` and `checkWellFormed`.
+
 ### Added
 
 - A typed `cath` (request header) claim: `TokenSpec.cath`, keyed by header
