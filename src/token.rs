@@ -384,6 +384,12 @@ impl Token {
             }
         }
 
+        // Check every claim's shape before any claim is matched or reported
+        // as missing its context, so a malformed claim is MalformedClaim
+        // whichever other claims the token carries, as check_well_formed
+        // reports it.
+        self.check_well_formed(options)?;
+
         // Check proof of possession (RFC 8747, CTA-5007-B 4.8.1). This crate
         // verifies no confirmation method, so the caller must confirm it has.
         if let Some(cnf) = self
@@ -3916,15 +3922,18 @@ fn prepare_regex(
         format!("'{pattern}'")
     };
     check_posix_ere(pattern).map_err(|reason| {
-        let place = if redact { "for" } else { "in" };
-        let which = if redact {
-            name.to_string()
+        // The reason can quote part of the pattern (a class name, an
+        // escaped character), so it's left out when redacting.
+        if redact {
+            invalid(format!(
+                "Unsupported {claim} regex syntax for {name}: the pattern uses syntax \
+                 outside POSIX ERE"
+            ))
         } else {
-            format!("'{pattern}'")
-        };
-        invalid(format!(
-            "Unsupported {claim} regex syntax {place} {which}: {reason}"
-        ))
+            invalid(format!(
+                "Unsupported {claim} regex syntax in '{pattern}': {reason}"
+            ))
+        }
     })?;
     let regex = compile_catu_regex(pattern, claim, &invalid).map_err(|e| {
         if redact {

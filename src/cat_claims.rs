@@ -552,9 +552,12 @@ pub mod catr {
 
     /// An RFC 9110 token (also RFC 6265's cookie-name)
     pub(super) fn is_token(s: &str) -> bool {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        !s.is_empty() && s.bytes().all(is_tchar)
+    }
+
+    /// An RFC 9110 5.6.2 `tchar`, a byte a token may contain
+    pub(super) fn is_tchar(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
 
     /// An RFC 8941 3.1.2 parameter: `key` or `key=bare-item`
@@ -2199,17 +2202,37 @@ pub mod cath {
         let mut members: Vec<Member<'_>> = Vec::with_capacity(map.len());
         for (key, conditions) in map {
             // cath-value = { * text => match }
+            // A key that isn't a header name isn't quoted: it could hold a
+            // credential ("Authorization: Bearer ..."), so only its kind,
+            // length and first bad byte are given.
             let MapKey::Text(name) = key else {
+                // An integer key can't hold a credential, so it's given.
+                let kind = match key {
+                    MapKey::Int(n) => n.to_string(),
+                    MapKey::Array(_) => "an array".to_string(),
+                    _ => "a non-text key".to_string(),
+                };
                 return invalid(format!(
-                    "CATH claim keys are header names (text), got {key}"
+                    "CATH claim keys are header names (text), got {kind}"
                 ));
             };
             // The keys are header names (4.6.13), and RFC 9110 5.1 makes a
             // field name a token: a key that isn't one names no header a
             // request can have, so the claim is malformed, not unmatched.
-            // Header names aren't secret, so the name is quoted.
+            if name.is_empty() {
+                return invalid("a CATH claim key is empty, which no header name is".to_string());
+            }
             if !super::catr::is_token(name) {
-                return invalid(format!("CATH claim key {name:?} isn't a valid header name"));
+                let at = name
+                    .bytes()
+                    .position(|b| !super::catr::is_tchar(b))
+                    .unwrap_or(0);
+                return invalid(format!(
+                    "a CATH claim key ({} bytes) isn't a valid header name: byte {} isn't \
+                     allowed in one",
+                    name.len(),
+                    at + 1
+                ));
             }
             // 4.6.13: a recipient MAY consider a token whose keys match
             // case-insensitively invalid; which one applies would be

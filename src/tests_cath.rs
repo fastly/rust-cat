@@ -265,7 +265,7 @@ fn malformed_claims_are_rejected_before_any_match() {
         ),
         (
             CborValue::map([(MapKey::Array(vec!["A".into()]), ok.clone())]),
-            "CATH claim keys are header names (text), got [\"A\"]",
+            "CATH claim keys are header names (text), got an array",
         ),
         (
             CborValue::map([("A", ok.clone()), ("a", ok.clone())]),
@@ -481,7 +481,7 @@ fn the_builder_refuses_what_issuers_must_not_issue() {
         (cath::create(no_headers), "CATH claim lists no headers"),
         (
             cath::create([("User Agent", catu::exact_match("x"))]),
-            "CATH claim key \"User Agent\" isn't a valid header name",
+            "a CATH claim key (10 bytes) isn't a valid header name: byte 5 isn't allowed in one",
         ),
         (
             cath::create([("X-A", catu::exact_match("x")), ("x-a", catu::exact_match("y"))]),
@@ -493,7 +493,7 @@ fn the_builder_refuses_what_issuers_must_not_issue() {
         ),
         (
             cath::create([("X-A", catu::regex_match(r"^\w+$", vec![]))]),
-            "Unsupported CATH regex syntax for header X-A: the escape \\w isn't POSIX ERE",
+            "Unsupported CATH regex syntax for header X-A: the pattern uses syntax outside POSIX ERE",
         ),
         (
             cath::create([("X-A", catu::regex_match("^(a)$", vec![Some("a".into())]))]),

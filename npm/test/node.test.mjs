@@ -690,7 +690,7 @@ test("a cath key that isn't a header name is malformed, with or without headers"
   // {315: {"Bad Name": {0: "x"}}}: RFC 9110 field names are tokens, so no
   // request has this header. signToken refuses it, so it's encoded by hand.
   const token = decodeToken(macToken(`a119013ba1${cborText("Bad Name")}a100${cborText("x")}`));
-  const message = 'Malformed cath claim: CATH claim key "Bad Name" isn\'t a valid header name';
+  const message = "Malformed cath claim: a CATH claim key (8 bytes) isn't a valid header name: byte 4 isn't allowed in one";
   for (const options of [{ headers: { "X-Other": "x" } }, {}]) {
     throwsCat(() => token.checkWellFormed(options), "MalformedClaim", "cath");
     throwsCat(() => token.verifyClaims(options), "MalformedClaim", "cath");
@@ -739,13 +739,25 @@ test("cath specs are checked when signing", () => {
     { "User Agent": { exact: "s3cr3t" } },
     { "X-A": { exact: "s3cr3t" }, "x-a": { exact: "y" } },
     { Authorization: { regex: "^Bearer s3cr3t\\d+$" } },
+    // A POSIX class name, and an escape, which the syntax check could quote
+    { Authorization: { regex: "^Bearer [[:s3cr3t:]]" } },
+    { Authorization: { regex: "^Bearer \\s3cr3t" } },
+    { "Authorization: Bearer s3cr3t": { exact: "x" } },
     { Authorization: { regex: "^Bearer (s3cr3t)$", groups: ["s3cr3t"] } },
     { Authorization: { regex: "s3cr3t-(" } },
     { Authorization: { sha256: new Uint8Array(31) } },
   ]) {
     throwsCat(sign(cath), "MalformedClaim", "cath");
-    assert.throws(sign(cath), (e) => !e.message.includes("s3cr3t"), JSON.stringify(cath));
+    // Not even an escaped character: the old message quoted "\\s".
+    assert.throws(sign(cath), (e) => !e.message.includes("s3cr3t") && !e.message.includes("\\"), JSON.stringify(cath));
   }
+  // The escape case gives exactly this, with no part of the pattern.
+  assert.throws(
+    sign({ Authorization: { regex: "^Bearer \\s3cr3t" } }),
+    (e) =>
+      e.message ===
+      "Malformed cath claim: Unsupported CATH regex syntax for header Authorization: the pattern uses syntax outside POSIX ERE",
+  );
 });
 
 test("catif is typed and reads back the same way", () => {

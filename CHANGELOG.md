@@ -9,13 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Error messages for a malformed `cath` claim no longer quote a regex group
-  value, or a match key that isn't a match type code. A `cath` value can be
-  built around a credential, and 0.7.0 and 0.7.1 quoted these in
+- Error messages for a malformed `cath` claim no longer quote any part of
+  it that could hold a credential: a regex group value, a match key that
+  isn't a match type code, the part of a regex pattern its syntax check
+  objected to (a POSIX class name, an escaped character), or a claim key
+  that isn't a header name (text inside a non-text key, or a text key that
+  isn't a valid name, such as `"Authorization: Bearer ..."`). A `cath` value
+  can be built around a credential, and 0.7.0 and 0.7.1 quoted these in
   `Error::InvalidHeaderClaim` messages from `verify_claims` and
-  `check_well_formed`, which callers may log. A group value is now described
-  by its kind only ("got an array"), in what is now `Error::MalformedClaim`
-  (see Changed). `catu` messages still quote them.
+  `check_well_formed`, which callers may log. They're now described by kind,
+  length or position only, in what is now `Error::MalformedClaim` (see
+  Changed). `catu` messages still quote them.
 
 ### Added
 
@@ -89,9 +93,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     without `moqt_request`) was `InvalidClaimValue` too, and is now
     `UnverifiedClaim`, the error for a restrictive claim given no context.
     `InvalidClaimValue` remains only for a `uri` that doesn't parse.
-  - `verify_claims` checks each claim's shape before it asks for missing
-    context, so a malformed claim is `MalformedClaim` rather than
-    `UnverifiedClaim`, including a restrictive claim that fails closed.
+  - `verify_claims` checks every claim's shape, as `check_well_formed`
+    does, before it matches any claim against the request or reports one
+    as missing its context. So a malformed claim is `MalformedClaim`
+    whatever the other claims are: it isn't hidden behind an earlier
+    claim's `UnverifiedClaim` or mismatch, or behind a `cnf` without a
+    verified proof. `exp`, `nbf`, `iss` and `aud` are still checked first.
   - A `cath` key that isn't an RFC 9110 header name (a token) is now
     malformed when verifying too, as it already was when building or
     signing: `verify_claims`, `check_well_formed` and `cath_claim` reject it
