@@ -511,6 +511,23 @@ fn cath_errors_quote_no_part_of_a_pattern_or_a_key() {
                 !message.contains("t0ken") && !message.contains("s3cret"),
                 "{message}"
             );
+            // Not even the escaped character: the old message quoted "\t".
+            assert!(!message.contains('\\'), "{message}");
         }
     }
+    // The regex cases give exactly this, with no part of the pattern.
+    let escaped = raw_cath(
+        MapKey::from("Authorization"),
+        match_types::REGEX,
+        CborValue::Array(vec![CborValue::Text("^Bearer \\t0ken".into())]),
+    );
+    assert_eq!(
+        malformed(
+            &token(&[(cat_keys::CATH, escaped)]),
+            &VerificationOptions::new(),
+            "cath"
+        ),
+        "Unsupported CATH regex syntax for header Authorization: the pattern uses syntax \
+         outside POSIX ERE"
+    );
 }

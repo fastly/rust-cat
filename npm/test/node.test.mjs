@@ -748,8 +748,16 @@ test("cath specs are checked when signing", () => {
     { Authorization: { sha256: new Uint8Array(31) } },
   ]) {
     throwsCat(sign(cath), "MalformedClaim", "cath");
-    assert.throws(sign(cath), (e) => !e.message.includes("s3cr3t"), JSON.stringify(cath));
+    // Not even an escaped character: the old message quoted "\\s".
+    assert.throws(sign(cath), (e) => !e.message.includes("s3cr3t") && !e.message.includes("\\"), JSON.stringify(cath));
   }
+  // The escape case gives exactly this, with no part of the pattern.
+  assert.throws(
+    sign({ Authorization: { regex: "^Bearer \\s3cr3t" } }),
+    (e) =>
+      e.message ===
+      "Malformed cath claim: Unsupported CATH regex syntax for header Authorization: the pattern uses syntax outside POSIX ERE",
+  );
 });
 
 test("catif is typed and reads back the same way", () => {
