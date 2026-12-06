@@ -149,7 +149,7 @@ rejections are:
   there to check a token without a request. In JavaScript, check
   `e.code === "MalformedClaim"` and `e.claim`.
 - `Token::verify(key)` becomes
-  `Token::verify_with_key(&VerifyingKey::HmacSha256(key))` for an HMAC
+  `Token::verify_with_key(VerifyingKey::HmacSha256(key))` for an HMAC
   secret, or the `VerifyingKey` for the token's algorithm.
 - `VerificationOptions::moqt_dpop_verified` becomes `dpop_verified`.
 - An issuer that signs with `validate_claims` and puts a `moqt-reval` claim
