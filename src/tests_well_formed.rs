@@ -123,7 +123,8 @@ fn a_cath_key_that_isnt_a_header_name_is_malformed() {
         )])),
     )]));
     let bad = token(&[(cat_keys::CATH, claim)]);
-    let expected = "CATH claim key \"Bad Name\" isn't a valid header name";
+    let expected =
+        "a CATH claim key (8 bytes) isn't a valid header name: byte 4 isn't allowed in one";
     // With headers, and without them (the claim fails closed, but is
     // reported as malformed rather than unverified)
     for options in [
@@ -403,4 +404,113 @@ fn missing_context_is_unverified_unless_the_claim_is_malformed() {
         fine.verify_claims(&options),
         Err(Error::InvalidClaimValue(m)) if m.contains("Invalid URI format")
     ));
+}
+
+/// A cath claim with one header and one match, built by hand
+fn raw_cath(key: MapKey, match_type: i32, value: CborValue) -> CborValue {
+    CborValue::Map(BTreeMap::from([(
+        key,
+        CborValue::Map(BTreeMap::from([(MapKey::from(match_type), value)])),
+    )]))
+}
+
+#[test]
+fn a_malformed_claim_is_reported_whatever_the_other_claims() {
+    let bad_cath = raw_cath(
+        MapKey::from("Bad Name"),
+        match_types::EXACT,
+        CborValue::Text("x".into()),
+    );
+    let some_catu = catu_path(vec![(match_types::EXACT, CborValue::Text("/a".into()))]);
+    // catu fails closed for want of a uri, and comes first.
+    let both = token(&[
+        (cat_keys::CATU, some_catu.clone()),
+        (cat_keys::CATH, bad_cath.clone()),
+    ]);
+    malformed(&both, &VerificationOptions::new(), "cath");
+    // catu is checked and doesn't match.
+    malformed(
+        &both,
+        &VerificationOptions::new()
+            .uri("https://example.com/b")
+            .request_header("X", "y"),
+        "cath",
+    );
+    // A malformed MAY claim behind an unverified restrictive one
+    let alpn = token(&[
+        (cat_keys::CATU, some_catu.clone()),
+        (cat_keys::CATALPN, CborValue::Text("x".into())),
+    ]);
+    malformed(
+        &alpn,
+        &VerificationOptions::new().tls_alpn(b"h2"),
+        "catalpn",
+    );
+    // A malformed moqt claim behind an unverified catu
+    let moq = token(&[
+        (cat_keys::CATU, some_catu),
+        (
+            crate::MoqtClaimLabels::default().moqt,
+            CborValue::Text("bad".into()),
+        ),
+    ]);
+    malformed(
+        &moq,
+        &VerificationOptions::new()
+            .verify_moqt(true)
+            .moqt_request(MoqtRequest::session(MoqtAction::Setup)),
+        "moqt",
+    );
+    // A malformed catdpop behind a cnf with no verified proof
+    let dpop = token(&[
+        (
+            crate::constants::cwt_keys::CNF,
+            CborValue::Map(BTreeMap::from([(
+                MapKey::from(crate::constants::cnf_methods::JKT),
+                CborValue::Bytes(vec![0; 32]),
+            )])),
+        ),
+        (cat_keys::CATDPOP, CborValue::Text("bad".into())),
+    ]);
+    malformed(&dpop, &VerificationOptions::new(), "catdpop");
+}
+
+#[test]
+fn cath_errors_quote_no_part_of_a_pattern_or_a_key() {
+    let secret = "t0ken-s3cret";
+    for claim in [
+        // A POSIX class name, and an escape
+        raw_cath(
+            MapKey::from("Authorization"),
+            match_types::REGEX,
+            CborValue::Array(vec![CborValue::Text(format!("^Bearer [[:{secret}:]]"))]),
+        ),
+        raw_cath(
+            MapKey::from("Authorization"),
+            match_types::REGEX,
+            CborValue::Array(vec![CborValue::Text(format!("^Bearer \\{secret}"))]),
+        ),
+        // A key that isn't text, and one that isn't a header name
+        raw_cath(
+            MapKey::Array(vec![MapKey::from(format!("Bearer {secret}"))]),
+            match_types::EXACT,
+            CborValue::Text("x".into()),
+        ),
+        raw_cath(
+            MapKey::from(format!("Authorization: Bearer {secret}")),
+            match_types::EXACT,
+            CborValue::Text("x".into()),
+        ),
+    ] {
+        let t = token(&[(cat_keys::CATH, claim)]);
+        let options = VerificationOptions::new().request_header("Authorization", "x");
+        let reason = malformed(&t, &options, "cath");
+        let read = Error::malformed_reason(t.cath_claim(), "cath");
+        for message in [&reason, &read] {
+            assert!(
+                !message.contains("t0ken") && !message.contains("s3cret"),
+                "{message}"
+            );
+        }
+    }
 }
