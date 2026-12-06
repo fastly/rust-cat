@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+0.8 separates a malformed token from a request it doesn't allow: a malformed
+claim is now `Error::MalformedClaim`, wherever it's found, and the per-claim
+errors mean only a mismatch. Signing with `validate_claims` refuses more of
+the tokens verifiers would reject, a recipient can opt in to checking the
+claims it supports beyond those `verify_claims` acts on, and the APIs
+deprecated in 0.4 and 0.6 are removed. `cath` error messages no longer quote
+parts of the claim that could hold a credential. See "Migrating from 0.7" for
+the changes code may need.
+
 ### Security
 
 - Error messages for a malformed `cath` claim no longer quote any part of
@@ -20,6 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_well_formed`, which callers may log. They're now described by kind,
   length or position only, in what is now `Error::MalformedClaim` (see
   Changed). `catu` messages still quote them.
+
+### Tokens now rejected
+
+With default options, `verify_claims` rejects no token 0.7.1 accepted, apart
+from one edge case: a `cath` claim keyed by a name that isn't an RFC 9110
+header name, which 0.7.1 matched if the caller passed a request header with
+that same invalid name. Errors change type, though (see Changed). The new
+rejections are:
+
+- at signing: `TokenBuilder::validate_claims` and the JavaScript `signToken`
+  refuse a malformed `catv`, `catu`, `catnetprint`, `cnf`, `moqt` or
+  `moqt-reval` claim (see Changed);
+- when opted in: a malformed claim listed in
+  `VerificationOptions::supported_claims`, and any listed `catgeocoord`
+  unless `allow_unencrypted_catgeocoord` is set (see Added).
 
 ### Added
 
@@ -112,11 +138,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The JavaScript `CatError` has the code `"MalformedClaim"` and a `claim`
     property naming the claim (`undefined` for other codes).
 
-  **Migration:** match on `Error::MalformedClaim { claim, .. }` where you
-  matched a claim's variant, or `InvalidClaimValue`, for a malformed claim;
-  match the claim's own variant for a request it excludes; and match
-  `UnverifiedClaim` for missing context. `check_well_formed` is still there
-  to check a token without a request.
+#### Migrating from 0.7
+
+- Errors: match `Error::MalformedClaim { claim, .. }` where you matched a
+  claim's variant, or `InvalidClaimValue`, for a malformed claim; match the
+  claim's own variant for a request it excludes; and match `UnverifiedClaim`
+  for a check enabled without its request detail. Code matching
+  `InvalidMoqtClaim` or `InvalidRenewalClaim` matches `MalformedClaim` with
+  `claim` `"moqt"`, `"moqt-reval"` or `"catr"`. `check_well_formed` is still
+  there to check a token without a request. In JavaScript, check
+  `e.code === "MalformedClaim"` and `e.claim`.
+- `Token::verify(key)` becomes
+  `Token::verify_with_key(&VerifyingKey::HmacSha256(key))` for an HMAC
+  secret, or the `VerifyingKey` for the token's algorithm.
+- `VerificationOptions::moqt_dpop_verified` becomes `dpop_verified`.
+- An issuer that signs with `validate_claims` and puts a `moqt-reval` claim
+  under a label other than the default sets `moqt_reval_label`, as it sets
+  `moqt_label` for `moqt`.
+- Tests that sign malformed tokens on purpose leave `validate_claims` off in
+  Rust; JavaScript tests encode those tokens by hand.
+- A recipient that supports claims beyond those `verify_claims` acts on, and
+  wants a malformed one rejected, lists them in `supported_claims`.
 
 ### Removed
 
@@ -1186,7 +1228,8 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.7.1...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.0...HEAD
+[0.8.0]: https://github.com/fastly/rust-cat/compare/0.7.1...0.8.0
 [0.7.1]: https://github.com/fastly/rust-cat/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/fastly/rust-cat/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/fastly/rust-cat/compare/0.5.2...0.6.0

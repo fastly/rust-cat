@@ -32,7 +32,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-common-access-token = "0.7"
+common-access-token = "0.8"
 ```
 
 ### WebAssembly
@@ -44,7 +44,7 @@ the `js` feature (new in 0.6):
 
 ```toml
 [dependencies]
-common-access-token = { version = "0.7", features = ["js"] }
+common-access-token = { version = "0.8", features = ["js"] }
 ```
 
 It takes randomness (for the PS256 salt) from `crypto.getRandomValues` and the
