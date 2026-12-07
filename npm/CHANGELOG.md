@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The `maxRegexes` verify option sets that limit.
+- The `clientCertificateKeys` verify option checks the `cattpk` claim
+  against the public keys (DER SPKI) of the client's certificate chain. A
+  token whose `cattpk` isn't one of them, or any `cattpk` token with `[]`,
+  throws the new `InvalidTlsKeyClaim`.
 
 ## [0.8.2] - 2026-12-07
 

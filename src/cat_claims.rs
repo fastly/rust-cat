@@ -2837,6 +2837,39 @@ pub mod cattpk {
             .map(drop)
             .map_err(|e| invalid(format!("not a DER SubjectPublicKeyInfo: {e}")))
     }
+
+    /// Checks that `spki_der` parses as a DER SubjectPublicKeyInfo
+    pub(crate) fn check_key(spki_der: &[u8]) -> Result<(), String> {
+        use p256::pkcs8::spki::SubjectPublicKeyInfoRef;
+        SubjectPublicKeyInfoRef::try_from(spki_der)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Checks a CATTPK claim (CTA-5007-B 4.6.18) against the public keys,
+    /// as DER SubjectPublicKeyInfo, of the certificates in the client's
+    /// chain, failing with `Error::InvalidTlsKeyClaim` when none of them is
+    /// the claim's, compared byte for byte
+    pub(crate) fn verify(value: &CborValue, client_keys: &[Vec<u8>]) -> Result<(), Error> {
+        validate(value)?;
+        let CborValue::Bytes(claimed) = value else {
+            unreachable!("validate accepts only a byte string");
+        };
+        if client_keys.is_empty() {
+            return Err(Error::InvalidTlsKeyClaim(
+                "cattpk: the token requires a client certificate, and the client presented none"
+                    .to_string(),
+            ));
+        }
+        if client_keys.iter().any(|key| key == claimed) {
+            Ok(())
+        } else {
+            Err(Error::InvalidTlsKeyClaim(
+                "cattpk: no certificate in the client's chain has the token's public key"
+                    .to_string(),
+            ))
+        }
+    }
 }
 
 /// Helpers for creating CATIFDATA (Common Access Token If Data) claims

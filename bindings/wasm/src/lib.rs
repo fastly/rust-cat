@@ -461,6 +461,16 @@ export interface VerifyOptions {
    */
   alpn?: string | Uint8Array | null | false;
   /**
+   * The public keys of the certificates in the client's TLS or QUIC chain,
+   * each a DER SubjectPublicKeyInfo, to check the cattpk claim against;
+   * ignored without it. Pass `[]` for a client with no certificate, or a
+   * request not over TLS. A token whose cattpk isn't one of them throws
+   * `InvalidTlsKeyClaim`, compared byte for byte; a malformed cattpk throws
+   * `MalformedClaim`, and a key that isn't an SPKI a `TypeError`. This
+   * library doesn't parse certificates or validate the chain.
+   */
+  clientCertificateKeys?: Uint8Array[];
+  /**
    * The client's ISO 3166-1 alpha-2 country (`"US"`), to check the
    * catgeoiso3166 claim against; ignored without it. A code in the claim
    * matches any region of its country; one with a region (`"US-CA"`) needs
@@ -576,6 +586,7 @@ export type CatErrorCode =
   | "InvalidUriClaim"
   | "InvalidHeaderClaim"
   | "InvalidAlpnClaim"
+  | "InvalidTlsKeyClaim"
   | "InvalidGeoClaim"
   | "InvalidMethodClaim"
   | "ReplayViolation"
@@ -1303,6 +1314,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "clientAsn",
             "allowUnencryptedPreciseCatnip",
             "alpn",
+            "clientCertificateKeys",
             "clientCountry",
             "clientRegion",
             "clientGeohash",
@@ -1449,6 +1461,26 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "options.alpn: must be a string, a Uint8Array, null (ALPN unknown) or false (not \
              over TLS)",
         ));
+    }
+    let keys = fields.get("clientCertificateKeys")?;
+    if !keys.is_undefined() {
+        let keys = keys.dyn_ref::<js_sys::Array>().ok_or_else(|| {
+            type_error("options.clientCertificateKeys: must be an array of Uint8Arrays")
+        })?;
+        let keys = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                key.dyn_ref::<Uint8Array>()
+                    .map(Uint8Array::to_vec)
+                    .ok_or_else(|| {
+                        type_error(&format!(
+                            "options.clientCertificateKeys[{i}]: must be a Uint8Array"
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        options = options.client_certificate_keys(keys);
     }
     if let Some(country) = fields.string("clientCountry")? {
         options = options.client_country(country);

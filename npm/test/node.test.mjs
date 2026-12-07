@@ -1570,6 +1570,33 @@ test("cath is checked against the request headers", () => {
   }
 });
 
+test("cattpk is checked against clientCertificateKeys", () => {
+  const other = new Uint8Array(
+    crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" }),
+  );
+  const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Cattpk, ES256.pub]]) }, HMAC_KEY);
+  const verify = (options) => verifyToken(token, "HS256", HMAC_KEY, options);
+  verify(); // ignored without the keys
+  verify({ clientCertificateKeys: [other, ES256.pub] });
+  throwsCat(() => verify({ clientCertificateKeys: [other] }), "InvalidTlsKeyClaim");
+  throwsCat(() => verify({ clientCertificateKeys: [] }), "InvalidTlsKeyClaim");
+  assert.throws(
+    () => verify({ clientCertificateKeys: [new Uint8Array([1, 2])] }),
+    (e) => e instanceof TypeError && /^options: clientCertificateKeys: key 0 /.test(e.message),
+  );
+  assert.throws(() => verify({ clientCertificateKeys: ES256.pub }), TypeError);
+  assert.throws(() => verify({ clientCertificateKeys: ["key"] }), TypeError);
+  // A malformed claim is malformed once the keys are given
+  throwsCat(
+    () => signToken({ alg: "HS256", claims: new Map([[ClaimKey.Cattpk, new Uint8Array([1])]]) }, HMAC_KEY),
+    "MalformedClaim",
+    "cattpk",
+  );
+  const bad = macClaims(new Map([[ClaimKey.Cattpk, new Uint8Array([1])]]));
+  verifyToken(bad, "HS256", HMAC_KEY);
+  throwsCat(() => decodeToken(bad).checkWellFormed({ clientCertificateKeys: [other] }), "MalformedClaim", "cattpk");
+});
+
 test("catalpn, catgeoiso3166 and geohash are checked only when their context is given", () => {
   const enc = (s) => new TextEncoder().encode(s);
   const sign = (claims, extra = {}) => signToken({ alg: "HS256", claims: new Map(claims), ...extra }, HMAC_KEY);

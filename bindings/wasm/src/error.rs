@@ -39,6 +39,7 @@ pub fn code(error: &Error) -> &'static str {
         Error::InvalidUriClaim(_) => "InvalidUriClaim",
         Error::InvalidHeaderClaim(_) => "InvalidHeaderClaim",
         Error::InvalidAlpnClaim(_) => "InvalidAlpnClaim",
+        Error::InvalidTlsKeyClaim(_) => "InvalidTlsKeyClaim",
         Error::InvalidGeoClaim(_) => "InvalidGeoClaim",
         Error::InvalidMethodClaim(_) => "InvalidMethodClaim",
         Error::ReplayViolation(_) => "ReplayViolation",
@@ -73,7 +74,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 20] = [
+    const NAMES: [(&str, &str); 21] = [
         // Longest first, so the combined forms win.
         (
             "VerificationOptions::allow_unencrypted_catgeocoord",
@@ -105,6 +106,7 @@ fn js_names(message: &str) -> String {
         ("client_country", "clientCountry"),
         ("client_region", "clientRegion"),
         ("client_geohash", "clientGeohash"),
+        ("client_certificate_keys", "clientCertificateKeys"),
         ("client_ip", "clientIp"),
         ("client_asn", "clientAsn"),
     ];
@@ -143,6 +145,10 @@ mod tests {
                 "more than the 2 this verification accepts (VerificationOptions::max_regexes)"
             ),
             "more than the 2 this verification accepts (maxRegexes)"
+        );
+        assert_eq!(
+            js_names("client_certificate_keys: key 1 isn't a DER SubjectPublicKeyInfo"),
+            "clientCertificateKeys: key 1 isn't a DER SubjectPublicKeyInfo"
         );
         assert_eq!(js_names("no uri was given"), "no uri was given");
     }
