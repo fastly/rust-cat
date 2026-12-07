@@ -114,6 +114,7 @@ Options:
 | `supportedClaims` | claims you support beyond those `verifyClaims` acts on (`ClaimKey.Catr`, `Catif`, `Catifdata`, `Catpor`, `Cattpk`, `Catgeocoord`, `Catgeoalt`, and `Catalpn`, `Catgeoiso3166`, `Geohash`, `Catreplay`), so a malformed copy throws `MalformedClaim`; unlisted ones are ignored, as CTA-5007-B §4.5 has recipients ignore claims they don't support. A listed `Catgeocoord` throws unless `allowUnencryptedCatgeocoord` is set |
 | `allowUnencryptedCatgeocoord` | accept an unencrypted `catgeocoord` when it's in `supportedClaims` — **not CTA-5007-B conformant** (§4.6.15) |
 | `dpopVerified` | set once you've verified the proof of possession a `cnf`-bound token requires (for `jkt`, its DPoP proof) |
+| `maxRegexes` | the most regexes the `catu` and `cath` claims may hold between them, counting `catif` templates when `catif` is in `supportedClaims` (default 32); a token with more throws `MalformedClaim` before any is compiled |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
 | `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
 | `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` |

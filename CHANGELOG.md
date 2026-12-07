@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tokens now rejected
+
+- A token whose `catu` and `cath` claims hold more than 32 regexes between
+  them (`DEFAULT_MAX_REGEXES`), counting those in `catif` token templates
+  when `catif` is in `supported_claims`, is `Error::MalformedClaim` from
+  `verify_claims` and `check_well_formed`, before any of its regexes is
+  compiled. A `catu` claim holds at most nine, one per URI component, but a
+  `cath` claim can list any number of headers, each with a regex compiled
+  on every check. CTA-5007-B 4.6.10 has recipients limit the computation a
+  regex claim can consume. Only the claims a verification reads count: not
+  one in `not_relevant`, for example. `TokenBuilder::validate_claims`
+  refuses to sign such a token.
+
+### Added
+
+- `VerificationOptions::max_regexes` sets that limit.
+
 ## [0.8.2] - 2026-12-07
 
 0.8.2 rejects CATU and CATH regex syntax that the POSIX edition CTA-5007-B

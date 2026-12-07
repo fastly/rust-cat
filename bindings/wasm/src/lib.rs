@@ -545,6 +545,15 @@ export interface VerifyOptions {
    * `moqt`): this library doesn't verify proofs. See `Token.dpopSettings`.
    */
   dpopVerified?: boolean;
+  /**
+   * The most regexes the catu and cath claims may hold between them (default
+   * 32), counting those in catif token templates when catif is in
+   * `supportedClaims`. A cath claim can list any number of headers, each
+   * with a regex that's compiled when the token is checked, so a token with
+   * more throws `MalformedClaim` before any is compiled. Only claims this
+   * verification reads count. `signToken` refuses a token over the default.
+   */
+  maxRegexes?: number;
 }
 
 /** `CatError.code` values: the Rust `Error` variant names. */
@@ -1305,6 +1314,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "moqt",
             "moqtRevalidation",
             "moqtLabels",
+            "maxRegexes",
         ],
     )?
     else {
@@ -1465,6 +1475,10 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(v) = fields.boolean("dpopVerified")? {
         options = options.dpop_verified(v);
+    }
+    if let Some(max) = fields.uint("maxRegexes")? {
+        let max = usize::try_from(max).map_err(|_| type_error("options.maxRegexes: too large"))?;
+        options = options.max_regexes(max);
     }
 
     let request = fields.get("moqt")?;
