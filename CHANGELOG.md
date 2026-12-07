@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-06
+
+0.8.1 makes `verify_claims` faster for tokens with `catu` or `cath` regexes,
+and changes no behaviour.
+
 ### Changed
 
 - `verify_claims` compiles each `catu` and `cath` regex once. Since 0.8.0
@@ -1237,7 +1242,8 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.0...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.1...HEAD
+[0.8.1]: https://github.com/fastly/rust-cat/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/fastly/rust-cat/compare/0.7.1...0.8.0
 [0.7.1]: https://github.com/fastly/rust-cat/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/fastly/rust-cat/compare/0.6.0...0.7.0

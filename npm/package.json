@@ -1,6 +1,6 @@
 {
   "name": "@fastly/common-access-token",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Common Access Token (CAT) creation and verification for JavaScript and TypeScript, in browsers and Node.js. WebAssembly build of the common-access-token Rust crate.",
   "license": "MIT",
   "author": "Fastly Inc.",

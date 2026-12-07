@@ -1,6 +1,6 @@
 [package]
 name = "common-access-token"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 description = "Common Access Token (CAT) creation and verification for HTTP authorization using CBOR, COSE signatures, and CWT claims."
 authors = ["Fastly Inc."]
