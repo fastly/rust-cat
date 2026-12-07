@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-07
+
+Built from `common-access-token` 0.8.2, and the first version published
+from CI, with npm provenance.
+
 ### Added
 
 - `signToken` takes `cwtTag: false` to leave out the CWT tag (61), so the
@@ -18,9 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A `catu` or `cath` regex with a repetition operator straight after
-  another (`*?`, `+?`, `??`, `**`) or with nothing to repeat is rejected
-  (`MalformedClaim`) by `signToken`, `verifyToken`, `verifyClaims` and
-  `checkWellFormed`. CTA-5007-B cites the 2017 edition of POSIX, which
+  another (`*?`, `+?`, `??`, `**`), with nothing to repeat, or with a `{`
+  that doesn't begin an interval (`{1, 2}`; a literal brace is `\{`) is
+  rejected (`MalformedClaim`) by `signToken`, `verifyToken`, `verifyClaims`
+  and `checkWellFormed`. CTA-5007-B cites the 2017 edition of POSIX, which
   leaves these undefined.
 
 ## [0.8.1] - 2026-12-07

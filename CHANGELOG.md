@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-07
+
+0.8.2 rejects CATU and CATH regex syntax that the POSIX edition CTA-5007-B
+cites leaves undefined, so a pattern can't mean one thing here and another
+to a different recipient. It adds an option to leave out the CWT tag, as
+the spec's example tokens do, and forbids unsafe code in the crate.
+
 ### Tokens now rejected
 
 - A CATU or CATH regex with a repetition operator straight after another
@@ -1273,7 +1280,8 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.1...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.2...HEAD
+[0.8.2]: https://github.com/fastly/rust-cat/compare/0.8.1...0.8.2
 [0.8.1]: https://github.com/fastly/rust-cat/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/fastly/rust-cat/compare/0.7.1...0.8.0
 [0.7.1]: https://github.com/fastly/rust-cat/compare/0.7.0...0.7.1
