@@ -387,36 +387,29 @@ impl Token {
         // Check every claim's shape before any claim is matched or reported
         // as missing its context, so a malformed claim is MalformedClaim
         // whichever other claims the token carries, as check_well_formed
-        // reports it.
-        self.check_well_formed(options)?;
+        // reports it. The parsed catu and cath claims are kept, so their
+        // regexes are compiled once.
+        let mut parsed = self.parse_well_formed(options)?;
 
         // Check proof of possession (RFC 8747, CTA-5007-B 4.8.1). This crate
         // verifies no confirmation method, so the caller must confirm it has.
-        if let Some(cnf) = self
+        // Its shape, like catdpop's (CTA-5007-B 4.8.2) and the supported
+        // claims', was checked with the others above.
+        let bound = self
             .claims
             .custom
-            .get(&MapKey::from(crate::constants::cwt_keys::CNF))
-        {
-            check_cnf_shape(cnf)?;
-            let verified = options.dpop_verified;
-            if !verified {
-                let message =
-                    "cnf: the token is bound to a key, but no verified proof of possession \
-                     (dpop_verified) was given"
-                        .to_string();
-                return Err(if options.verify_moqt {
-                    // MoQ callers have matched on this variant since 0.5.
-                    Error::MoqtDpopRequired(message)
-                } else {
-                    Error::UnverifiedClaim(message)
-                });
-            }
+            .contains_key(&MapKey::from(crate::constants::cwt_keys::CNF));
+        if bound && !options.dpop_verified {
+            let message = "cnf: the token is bound to a key, but no verified proof of \
+                           possession (dpop_verified) was given"
+                .to_string();
+            return Err(if options.verify_moqt {
+                // MoQ callers have matched on this variant since 0.5.
+                Error::MoqtDpopRequired(message)
+            } else {
+                Error::UnverifiedClaim(message)
+            });
         }
-
-        // CTA-5007-B 4.8.2: recipients must support catdpop, and reject it
-        // when it lists a critical setting they don't understand.
-        self.dpop_settings()?;
-        self.check_supported_claims(options)?;
 
         // Restrictive CAT claims. CTA-5007-B 4.3.1.2 makes a claim acceptable
         // only if what it asserts is "true or not relevant to the recipient",
@@ -428,21 +421,18 @@ impl Token {
         for claim in &restrictive {
             if claim.checked {
                 match claim.key {
-                    cat_keys::CATU => self.verify_catu_claim(options)?,
+                    cat_keys::CATU => self.verify_catu_claim(parsed.catu.take(), options)?,
                     cat_keys::CATM => self.verify_catm_claim(options)?,
-                    cat_keys::CATH => self.verify_cath_claim(options)?,
+                    cat_keys::CATH => self.verify_cath_claim(parsed.cath.take(), options)?,
                     cat_keys::CATNIP => self.verify_catnip_claim(options)?,
                     _ => self.verify_catnetprint_claim(options)?,
                 }
-            } else if let Some(value) = self
-                .claims
-                .custom
-                .get(&MapKey::from(claim.label))
-                .filter(|_| !claim.exempt && !options.not_relevant.contains(&claim.key))
+            } else if !claim.exempt
+                && !options.not_relevant.contains(&claim.key)
+                && self.claims.custom.contains_key(&MapKey::from(claim.label))
             {
-                // A malformed claim is reported as malformed, whatever
-                // context is missing.
-                check_restrictive_claim(claim.key, value, options)?;
+                // Its shape was checked above, so a malformed claim was
+                // reported as malformed, whatever context is missing.
                 return Err(Error::UnverifiedClaim(format!(
                     "{}: the token restricts {}, but no {} was given; pass it, or list \
                      the claim in not_relevant if it can't apply to this recipient",
@@ -579,11 +569,18 @@ impl Token {
     /// ));
     /// ```
     pub fn check_well_formed(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::cat_claims::{catalpn, catgeoiso3166, geohash};
+        self.parse_well_formed(options).map(drop)
+    }
+
+    /// [`Token::check_well_formed`], keeping the parsed `catu` and `cath`
+    /// claims, with their compiled regexes, for `verify_claims` to match
+    fn parse_well_formed(&self, options: &VerificationOptions) -> Result<WellFormed<'_>, Error> {
+        use crate::cat_claims::{catalpn, catgeoiso3166, cath, catm, catnetprint, catnip, geohash};
         use crate::constants::cat_keys;
         // The checks below are the ones verify_claims applies, and fail with
         // Error::MalformedClaim.
         options.validate()?;
+        let mut parsed = WellFormed::default();
         let claim = |label: i32| self.claims.custom.get(&MapKey::from(label));
 
         if !options.skip_catv_check {
@@ -598,8 +595,18 @@ impl Token {
         for restrictive in options.restrictive_claims() {
             let read = restrictive.checked
                 || !(restrictive.exempt || options.not_relevant.contains(&restrictive.key));
-            if let Some(value) = claim(restrictive.label).filter(|_| read) {
-                check_restrictive_claim(restrictive.key, value, options)?;
+            let Some(value) = claim(restrictive.label).filter(|_| read) else {
+                continue;
+            };
+            match restrictive.key {
+                cat_keys::CATU => parsed.catu = Some(check_catu(value)?),
+                cat_keys::CATM => drop(catm::validate(value)?),
+                cat_keys::CATH => parsed.cath = Some(cath::parse(value)?),
+                cat_keys::CATNIP if options.allow_unencrypted_precise_catnip => {
+                    drop(catnip::parse_allowing_precise(value)?)
+                }
+                cat_keys::CATNIP => drop(catnip::parse_strict(value)?),
+                _ => catnetprint::check(value)?,
             }
         }
 
@@ -623,7 +630,7 @@ impl Token {
             self.moqt_reval_at(labels.reval)?;
             self.moqt_claim_at(labels.moqt)?;
         }
-        Ok(())
+        Ok(parsed)
     }
 
     /// Check the claims listed in `options.supported_claims` as a recipient
@@ -676,16 +683,6 @@ impl Token {
             }
         }
         Ok(())
-    }
-
-    /// The `catu` claim, parsed, with its regexes compiled (one entry per
-    /// component, lined up with its matches), or `None` without the claim.
-    /// Every regex is checked, and every hash's length, before any match is
-    /// tried, so a malformed claim is reported whatever the request holds.
-    fn catu_regexes(&self) -> Result<Option<CatuRegexes>, Error> {
-        self.get_custom_claim(crate::constants::cat_keys::CATU)
-            .map(check_catu)
-            .transpose()
     }
 
     /// Verify the MoQ Transport claims (moqt and moqt-reval) against the
@@ -753,15 +750,19 @@ impl Token {
     }
 
     /// Verify the CATU (URI) claim against the provided URI
-    fn verify_catu_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
+    ///
+    /// `catu` is the claim as `check_catu` parsed it, with its regexes
+    /// compiled, or `None` without the claim. `verify_claims` parses it
+    /// before matching any claim, so a malformed claim is reported as
+    /// malformed whatever the request. Parsing rejects a claim of the wrong
+    /// shape, including an unknown component or match type, which skipping
+    /// would let through URIs the issuer meant to restrict.
+    fn verify_catu_claim(
+        &self,
+        catu: Option<CatuRegexes>,
+        options: &VerificationOptions,
+    ) -> Result<(), Error> {
         use url::Url;
-
-        // Parse the claim and compile its regexes first, so a malformed claim
-        // is reported as malformed whatever the request. Parsing rejects a
-        // claim of the wrong shape, including an unknown component or match
-        // type, which skipping would let through URIs the issuer meant to
-        // restrict.
-        let catu = self.catu_regexes()?;
 
         // Get the URI to verify against
         let uri = match &options.uri {
@@ -825,15 +826,18 @@ impl Token {
 
     /// Verify the CATH claim (CTA-5007-B 4.6.13) against the request headers
     ///
-    /// The whole claim is parsed, and its regexes compiled, first, so a
-    /// malformed claim is reported as malformed whatever the request holds.
-    fn verify_cath_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::cat_keys;
-
-        let Some(claim) = self.claims.custom.get(&MapKey::from(cat_keys::CATH)) else {
+    /// `members` is the claim as `cath::parse` parsed it, with its regexes
+    /// compiled, or `None` without the claim. `verify_claims` parses it
+    /// before matching any claim, so a malformed claim is reported as
+    /// malformed whatever the request holds.
+    fn verify_cath_claim(
+        &self,
+        members: Option<Vec<crate::cat_claims::cath::Member<'_>>>,
+        options: &VerificationOptions,
+    ) -> Result<(), Error> {
+        let Some(members) = members else {
             return Ok(());
         };
-        let members = crate::cat_claims::cath::parse(claim)?;
         let headers = options.request_headers.as_deref().unwrap_or_default();
         for member in &members {
             let label = &member.label;
@@ -3624,28 +3628,6 @@ pub(crate) fn check_cnf_shape(cnf: &CborValue) -> Result<(), Error> {
     }
 }
 
-/// Check a restrictive claim (`catu`, `catm`, `cath`, `catnip` or
-/// `catnetprint`, by its default key) as verifiers read it, failing with
-/// `Error::MalformedClaim`
-fn check_restrictive_claim(
-    key: i32,
-    value: &CborValue,
-    options: &VerificationOptions,
-) -> Result<(), Error> {
-    use crate::cat_claims::{cath, catm, catnetprint, catnip};
-    use crate::constants::cat_keys;
-    match key {
-        cat_keys::CATU => check_catu(value).map(drop),
-        cat_keys::CATM => catm::validate(value).map(drop),
-        cat_keys::CATH => cath::parse(value).map(drop),
-        cat_keys::CATNIP if options.allow_unencrypted_precise_catnip => {
-            catnip::parse_allowing_precise(value).map(drop)
-        }
-        cat_keys::CATNIP => catnip::parse_strict(value).map(drop),
-        _ => catnetprint::check(value),
-    }
-}
-
 /// The most `catm` members this crate processes. CTA-5007-B 4.6.11 requires
 /// recipients to process at least 50, and a token with more members than the
 /// recipient processes is invalid.
@@ -3888,6 +3870,15 @@ pub(crate) fn check_catu(value: &CborValue) -> Result<CatuRegexes, Error> {
 /// A parsed `catu` claim and its compiled regexes, by component
 type CatuRegexes = (CatuClaim, Vec<Vec<Option<regex_lite::Regex>>>);
 
+/// The claims [`Token::check_well_formed`] parsed that `verify_claims`
+/// matches next, kept so their regexes are compiled once. Each is `None`
+/// when the token lacks the claim or the check didn't read it.
+#[derive(Default)]
+struct WellFormed<'a> {
+    catu: Option<CatuRegexes>,
+    cath: Option<Vec<crate::cat_claims::cath::Member<'a>>>,
+}
+
 /// Check and compile a regular-expression match (CTA-5007-B 4.6.10), for
 /// `catu` or `cath`.
 ///
@@ -3978,6 +3969,13 @@ pub const MAX_CATU_REGEX_SIZE: usize = 64 * 1024;
 /// The deepest nesting of groups and repetitions in a CATU regular expression
 pub const MAX_CATU_REGEX_NEST: u32 = 32;
 
+#[cfg(test)]
+thread_local! {
+    /// How many patterns `compile_catu_regex` has compiled on this thread,
+    /// so tests can check that verifying compiles each one once
+    pub(crate) static REGEX_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Compile a CATU pattern within this crate's resource limits
 fn compile_catu_regex(
     pattern: &str,
@@ -3989,6 +3987,8 @@ fn compile_catu_regex(
             "{claim} regex pattern is longer than {MAX_CATU_REGEX_LEN} bytes"
         )));
     }
+    #[cfg(test)]
+    REGEX_COMPILES.with(|count| count.set(count.get() + 1));
     regex_lite::RegexBuilder::new(pattern)
         .size_limit(MAX_CATU_REGEX_SIZE)
         .nest_limit(MAX_CATU_REGEX_NEST)

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `verifyToken` and `verifyClaims` compile each `catu` and `cath` regex
+  once, not twice. Errors and which tokens are accepted are unchanged.
+
 ## [0.8.0] - 2026-12-06
 
 Built from `common-access-token` 0.8.0. It isn't published yet.

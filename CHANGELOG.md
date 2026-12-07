@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `verify_claims` compiles each `catu` and `cath` regex once. Since 0.8.0
+  it compiled each twice: once when checking every claim's shape, and again
+  when matching the claim against the request. The shape check's parsed
+  claims are now reused for matching. It also no longer repeats the `cnf`,
+  `catdpop` and `supported_claims` checks after the shape check has made
+  them. Errors, their messages, and which tokens are accepted are unchanged.
+
 ## [0.8.0] - 2026-12-06
 
 0.8 separates a malformed token from a request it doesn't allow: a malformed
