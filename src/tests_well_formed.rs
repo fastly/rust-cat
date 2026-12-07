@@ -531,3 +531,43 @@ fn cath_errors_quote_no_part_of_a_pattern_or_a_key() {
          outside POSIX ERE"
     );
 }
+
+/// How many regexes `f` compiles on this thread
+fn regex_compiles(f: impl FnOnce()) -> usize {
+    let before = crate::token::REGEX_COMPILES.with(std::cell::Cell::get);
+    f();
+    crate::token::REGEX_COMPILES.with(std::cell::Cell::get) - before
+}
+
+#[test]
+fn verify_claims_compiles_each_regex_once() {
+    let regex = |pattern: &str| CborValue::Array(vec![CborValue::Text(pattern.into())]);
+    let t = token(&[
+        (
+            cat_keys::CATU,
+            catu_path(vec![(match_types::REGEX, regex("^/a/[0-9]+$"))]),
+        ),
+        (
+            cat_keys::CATH,
+            raw_cath(MapKey::from("User-Agent"), match_types::REGEX, regex("Moz")),
+        ),
+    ]);
+    let options = VerificationOptions::new()
+        .uri("https://example.com/a/1")
+        .request_header("User-Agent", "Mozilla/5.0");
+
+    // One catu regex and one cath regex: shape-checked and matched with the
+    // same compiled regexes.
+    assert_eq!(regex_compiles(|| t.verify_claims(&options).unwrap()), 2);
+    assert_eq!(regex_compiles(|| t.check_well_formed(&options).unwrap()), 2);
+
+    // A mismatch is still found with them.
+    let other = options.clone().uri("https://example.com/b");
+    let compiles = regex_compiles(|| {
+        assert!(matches!(
+            t.verify_claims(&other),
+            Err(Error::InvalidUriClaim(_))
+        ));
+    });
+    assert_eq!(compiles, 2);
+}
