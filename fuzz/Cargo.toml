@@ -7,8 +7,17 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# Its own workspace: the root manifest's `exclude` isn't enough for cargo to
+# build it from here.
+[workspace]
+
+# Input generation shared by the targets (src/lib.rs)
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
 libfuzzer-sys = "0.4"
+arbitrary = "1"
 
 [dependencies.common-access-token]
 path = ".."
@@ -16,6 +25,27 @@ path = ".."
 [[bin]]
 name = "decode_token"
 path = "fuzz_targets/decode_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_claims"
+path = "fuzz_targets/verify_claims.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catu_uri"
+path = "fuzz_targets/catu_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "moqt_claim"
+path = "fuzz_targets/moqt_claim.rs"
 test = false
 doc = false
 bench = false
