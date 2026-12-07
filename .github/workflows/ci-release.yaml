@@ -1,0 +1,124 @@
+name: Release
+
+# Publishes the common-access-token crate to crates.io and then the
+# @fastly/common-access-token package to npm, when a version tag is pushed.
+# Tags are plain versions (0.8.2, no "v"), and the crate and the npm package
+# share that version.
+#
+# Both registries use trusted publishing: the job exchanges GitHub's OIDC
+# token for a short-lived publish token, so no registry token is stored in
+# GitHub. crates.io and npmjs.com each name this file
+# (.github/workflows/ci-release.yaml) and the `release` environment as the
+# trusted publisher, so renaming either stops publishing.
+#
+# The job runs in the `release` environment, which waits for a maintainer's
+# approval and only accepts version tags. A pushed tag therefore publishes
+# nothing until someone approves it. Both publishes run in one job, so one
+# approval covers both, and they're skipped when the version is already on
+# the registry, so a failed run can be re-run.
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to crates.io and npm
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check the tag matches the crate and npm package versions
+      env:
+        TAG: ${{ github.ref_name }}
+      run: |
+        crate=$(cargo metadata --no-deps --format-version 1 |
+          jq -r '.packages[] | select(.name == "common-access-token") | .version')
+        npm_name=$(jq -r .name npm/package.json)
+        npm_version=$(jq -r .version npm/package.json)
+        echo "tag $TAG, crate $crate, npm $npm_name $npm_version"
+        if [ "$crate" != "$TAG" ] || [ "$npm_version" != "$TAG" ] ||
+           [ "$npm_name" != "@fastly/common-access-token" ]; then
+          echo "::error::the tag must match the crate's and npm package's version"
+          exit 1
+        fi
+
+    # Build the npm package before publishing anything, so a broken build
+    # doesn't leave a crate release without its npm release.
+    - name: Add the WebAssembly target
+      run: rustup target add wasm32-unknown-unknown
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        # No dependency cache: a release build installs from scratch.
+        node-version: 24
+        registry-url: https://registry.npmjs.org
+    - name: Install wasm-bindgen
+      # As in ci.yml: the CLI must match the wasm-bindgen crate exactly, and
+      # the prebuilt binary is checked against the release's SHA-256.
+      run: |
+        cargo generate-lockfile
+        version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
+        name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+        base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "$base/$name.tar.gz"
+        curl -fsSLO "$base/$name.tar.gz.sha256sum"
+        echo "$(cut -d' ' -f1 "$name.tar.gz.sha256sum")  $name.tar.gz" | sha256sum -c
+        tar -xzf "$name.tar.gz"
+        install -m 755 "$name/wasm-bindgen" "$HOME/.cargo/bin/"
+        wasm-bindgen --version
+    - name: Build the npm package
+      working-directory: npm
+      run: |
+        npm ci
+        npm run build
+        npm run test:node
+        npm pack --dry-run
+
+    - name: Authenticate with crates.io
+      id: crates-io-auth
+      uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+    - name: Publish to crates.io
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        if curl -fsS -A "fastly/rust-cat release workflow" -o /dev/null \
+             "https://crates.io/api/v1/crates/common-access-token/$TAG"; then
+          echo "common-access-token $TAG is already on crates.io; skipping"
+        else
+          cargo publish -p common-access-token
+        fi
+
+    - name: Publish to npm
+      working-directory: npm
+      env:
+        TAG: ${{ github.ref_name }}
+      # npm 11.5.1 or later exchanges the OIDC token itself and attaches
+      # provenance. --ignore-scripts skips prepublishOnly's rebuild, as the
+      # package was built and tested above.
+      run: |
+        npm --version
+        # npm view prints nothing (and succeeds) for a version that doesn't
+        # exist, so compare its output.
+        published=$(npm view "@fastly/common-access-token@$TAG" version 2>/dev/null || true)
+        if [ "$published" = "$TAG" ]; then
+          echo "@fastly/common-access-token $TAG is already on npm; skipping"
+        else
+          npm publish --ignore-scripts
+        fi
