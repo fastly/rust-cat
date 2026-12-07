@@ -19,7 +19,9 @@
     "token",
     "wasm"
   ],
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22"
   },

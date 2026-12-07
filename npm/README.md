@@ -17,6 +17,12 @@ JavaScript side alone.
 Fastly Compute services written in Rust can use the `common-access-token`
 crate directly.
 
+## Installation
+
+```sh
+npm install @fastly/common-access-token
+```
+
 ## Usage
 
 ```js

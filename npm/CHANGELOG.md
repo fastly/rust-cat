@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.1] - 2026-12-06
+## [0.8.1] - 2026-12-07
 
-Built from `common-access-token` 0.8.1. It isn't published yet.
+Built from `common-access-token` 0.8.1. The first version published to npm.
 
 ### Changed
 
