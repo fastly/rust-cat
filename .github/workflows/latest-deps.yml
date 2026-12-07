@@ -24,6 +24,13 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+    - name: Install the current stable toolchain
+      # The runner image's Rust can lag a stable release, and the newest
+      # dependency versions may already need it.
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+        rustc --version
     - name: Update to the newest versions Cargo.toml allows
       # As a new user's Cargo resolves by default: newest versions, whatever
       # their rust-version (.cargo/config.toml prefers MSRV-compatible ones).
