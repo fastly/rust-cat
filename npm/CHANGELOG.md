@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Documented that `catu` and `cath` regexes accept the POSIX.1-2024
-  shortest-match quantifiers (`*?`, `+?`, `??`), which match exactly what
-  their greedy forms do.
+- A `catu` or `cath` regex with a repetition operator straight after
+  another (`*?`, `+?`, `??`, `**`) or with nothing to repeat is rejected
+  (`MalformedClaim`) by `signToken`, `verifyToken`, `verifyClaims` and
+  `checkWellFormed`. CTA-5007-B cites the 2017 edition of POSIX, which
+  leaves these undefined.
 
 ## [0.8.1] - 2026-12-07
 

@@ -671,32 +671,51 @@ fn posix_ere_syntax_is_accepted() {
 }
 
 #[test]
-fn shortest_match_quantifiers_match_like_greedy_ones() {
-    // POSIX.1-2024 added *? +? ?? and {m,n}?. They change only what a group
-    // captures; with group values rejected, each lazy pattern accepts and
-    // rejects exactly the URIs its greedy form does.
-    let uris = [
-        "https://example.com/v5/a.m3u8",
-        "https://example.com/v55/a.m3u8",
-        "https://example.com/v/a.m3u8",
-        "https://example.com/v6/b.ts",
-    ];
-    for (lazy, greedy) in [
-        ("^/v.*?/a", "^/v.*/a"),
-        ("^/v5+?/", "^/v5+/"),
-        ("^/v5??/a", "^/v5?/a"),
-        ("^/v5{1,2}?/", "^/v5{1,2}/"),
-        ("^/(v[0-9]*?)/[a-z]+?\\.m3u8$", "^/(v[0-9]*)/[a-z]+\\.m3u8$"),
+fn undefined_repetition_is_rejected() {
+    // IEEE Std 1003.1-2017 9.4.6 (cited by CTA-5007-B 4.6.10) leaves
+    // adjacent repetition operators, and ones with nothing to repeat,
+    // undefined. The Rust engine reads `a+?` as one or more `a`, where
+    // another engine could read `(a+)?`, so they're rejected rather than
+    // given the Rust engine's meaning.
+    let uri = "https://example.com/v5/a.m3u8";
+    for pattern in [
+        "^/v.*?/a",
+        "^/v5+?/",
+        "^/v5??/a",
+        "^/v5{1,2}?/",
+        "^/v5**/",
+        "^/v5+*/",
+        "^/v5*+/",
+        "^/v5{1}*/",
+        "^/v5{1}{1}/",
+        "^/v(5)*?/",
     ] {
-        for uri in uris {
-            let lazy_ok = verify(path_regex(lazy, &[]), uri).is_ok();
-            let greedy_ok = verify(path_regex(greedy, &[]), uri).is_ok();
-            assert_eq!(lazy_ok, greedy_ok, "{lazy} vs {greedy} on {uri}");
+        match verify(path_regex(pattern, &[]), uri) {
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catu" => assert!(
+                reason.contains("adjacent repetition operators"),
+                "{pattern}: {reason}"
+            ),
+            other => panic!("{pattern}: {other:?}"),
         }
     }
-    // A matching and a non-matching case, so the loop isn't vacuous.
-    verify(path_regex("^/v.*?/a", &[]), uris[0]).unwrap();
-    assert!(verify(path_regex("^/v5+?/", &[]), uris[2]).is_err());
+    for pattern in ["*/v5", "^*/v5", "^/(*v5)/", "^/(v5|*v6)/", "+v5", "{1}v5"] {
+        match verify(path_regex(pattern, &[]), uri) {
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catu" => {
+                assert!(reason.contains("nothing to repeat"), "{pattern}: {reason}")
+            }
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+    // Repeating a group, an escape or a bracket expression is defined.
+    for pattern in [
+        "^/(v5)*/",
+        "^/(v5*)+/a",
+        "^/v[0-9]+/",
+        "^/v5\\.?",
+        "^/v5{1}/a{1,}",
+    ] {
+        verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
 }
 
 #[test]

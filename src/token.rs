@@ -4010,13 +4010,6 @@ fn compile_catu_regex(
 /// `[^0-9]`, a leading `]` as a literal) with the POSIX character classes
 /// such as `[[:digit:]]`.
 ///
-/// Also accepted: the shortest-match quantifiers `*?` `+?` `??` and
-/// `{m,n}?`, which POSIX.1-2024 added and the Rust engine reads the same
-/// way. Preferring the shortest match changes only which text a capture
-/// group holds, never whether the pattern matches, and a claim that
-/// constrains a group's text is rejected (see [`prepare_regex`]), so these
-/// match exactly what their greedy forms do.
-///
 /// Rejected, although the Rust engine would compile them:
 /// - a backslash inside a bracket expression, which POSIX reads literally
 ///   (`[\d]` is a backslash or a `d`) and Rust as an escape;
@@ -4028,26 +4021,104 @@ fn compile_catu_regex(
 ///   `\d` `\w` `\s` `\b` `\p{..}` `\x..` `\A` `\z` `\Q` and the like,
 ///   which aren't POSIX ERE, and back-references;
 /// - `(?` groups and flags (`(?i)`, `(?:..)`, named groups);
-/// - `{,n}`.
+/// - `{,n}`;
+/// - a repetition operator (`*` `+` `?` or an interval) straight after
+///   another (`*?` `+?` `??` `**` `a{2}*` `{m,n}?`), or with nothing to
+///   repeat: first in the pattern, or right after `(`, `|` or `^`.
+///   IEEE Std 1003.1-2017 9.4.6, the edition CTA-5007-B 4.6.10 cites,
+///   leaves these undefined; the Rust engine gives them meanings, such as
+///   `a+?` for a shortest match of one or more, that other recipients
+///   needn't share.
 fn check_posix_ere(pattern: &str) -> Result<(), String> {
+    /// What came before a character, for the repetition rules
+    #[derive(PartialEq)]
+    enum Prev {
+        /// Nothing to repeat: the start, `(`, `|` or `^`
+        Nothing,
+        /// A repetition operator
+        Repetition,
+        /// Something that can be repeated
+        Operand,
+    }
+    let repetition = |prev: &Prev| match prev {
+        Prev::Operand => Ok(()),
+        Prev::Repetition => Err(
+            "adjacent repetition operators (such as *? +? ** or {m,n}?) \
+                                 are undefined in POSIX ERE"
+                .to_string(),
+        ),
+        Prev::Nothing => Err(
+            "a repetition operator with nothing to repeat (first, or right \
+                              after (, | or ^) is undefined in POSIX ERE"
+                .to_string(),
+        ),
+    };
     let chars: Vec<char> = pattern.chars().collect();
+    let mut prev = Prev::Nothing;
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
             '\\' => match chars.get(i + 1) {
-                Some(c) if c.is_ascii_punctuation() => i += 2,
+                Some(c) if c.is_ascii_punctuation() => {
+                    i += 2;
+                    prev = Prev::Operand;
+                }
                 Some(c) => return Err(format!("the escape \\{c} isn't POSIX ERE")),
                 None => return Err("a trailing backslash".to_string()),
             },
             '(' if chars.get(i + 1) == Some(&'?') => {
                 return Err("(? groups and flags aren't POSIX ERE".to_string())
             }
+            '(' | '|' | '^' => {
+                i += 1;
+                prev = Prev::Nothing;
+            }
+            '*' | '+' | '?' => {
+                repetition(&prev)?;
+                i += 1;
+                prev = Prev::Repetition;
+            }
             '{' if chars.get(i + 1) == Some(&',') => return Err("{,n} isn't POSIX ERE".to_string()),
-            '[' => i = check_posix_bracket(&chars, i)?,
-            _ => i += 1,
+            '{' => match interval_end(&chars, i) {
+                Some(end) => {
+                    repetition(&prev)?;
+                    i = end;
+                    prev = Prev::Repetition;
+                }
+                None => {
+                    i += 1;
+                    prev = Prev::Operand;
+                }
+            },
+            '[' => {
+                i = check_posix_bracket(&chars, i)?;
+                prev = Prev::Operand;
+            }
+            _ => {
+                i += 1;
+                prev = Prev::Operand;
+            }
         }
     }
     Ok(())
+}
+
+/// If `chars[start]` (a `{`) begins an interval (`{m}`, `{m,}` or `{m,n}`),
+/// the index just past its `}`
+fn interval_end(chars: &[char], start: usize) -> Option<usize> {
+    let digits = |from: usize| {
+        (from..chars.len())
+            .find(|&j| !chars[j].is_ascii_digit())
+            .unwrap_or(chars.len())
+    };
+    let mut i = digits(start + 1);
+    if i == start + 1 {
+        return None;
+    }
+    if chars.get(i) == Some(&',') {
+        i = digits(i + 1);
+    }
+    (chars.get(i) == Some(&'}')).then_some(i + 1)
 }
 
 /// Checks the bracket expression starting at `chars[start]` (a `[`) and

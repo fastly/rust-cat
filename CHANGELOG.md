@@ -7,14 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tokens now rejected
+
+- A CATU or CATH regex with a repetition operator straight after another
+  (`*?`, `+?`, `??`, `**`, `a{2}*`, `{m,n}?`), or with nothing to repeat
+  (first in the pattern, or right after `(`, `|` or `^`). CTA-5007-B 4.6.10
+  specifies the ERE syntax of IEEE Std 1003.1-2017, whose section 9.4.6
+  leaves these undefined. 0.8.1 accepted them with the Rust engine's
+  meanings, such as `a+?` for a shortest match of one or more `a`, where
+  other recipients could read `(a+)?`. They're now `Error::MalformedClaim`
+  ("Unsupported CATU regex syntax") from `verify_claims`,
+  `check_well_formed`, the claim builders and `TokenBuilder::sign` with
+  `validate_claims`.
+
 ### Changed
 
 - The crate is `#![forbid(unsafe_code)]`. It had no unsafe code; now it
   can't gain any.
-- Documented that CATU and CATH regexes accept the POSIX.1-2024
-  shortest-match quantifiers `*?`, `+?`, `??` and `{m,n}?`, which they
-  already did. With capture-group values rejected, each matches exactly
-  what its greedy form does. A test pins this.
 
 ## [0.8.1] - 2026-12-06
 
