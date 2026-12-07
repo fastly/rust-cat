@@ -276,7 +276,9 @@ bytes; a component listed with no match (`path: []`) restricts nothing. The text
 strings, and `sha256` and `sha512_256` take a `Uint8Array` digest. A `regex`
 is a POSIX extended regular expression; each `groups` entry stands for a
 capture group, and `null` matches anything. Verifiers reject a string group
-value, since POSIX capture semantics aren't implemented.
+value, since POSIX capture semantics aren't implemented. Repetition operators
+straight after another (`*?`, `+?`, `**`) are rejected, as POSIX leaves them
+undefined.
 
 Unknown component names and match kinds, more than one match of a kind on a
 component, and `catu` together with `claims[ClaimKey.Catu]` throw a

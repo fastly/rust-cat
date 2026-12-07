@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A `catu` or `cath` regex with a repetition operator straight after
+  another (`*?`, `+?`, `??`, `**`) or with nothing to repeat is rejected
+  (`MalformedClaim`) by `signToken`, `verifyToken`, `verifyClaims` and
+  `checkWellFormed`. CTA-5007-B cites the 2017 edition of POSIX, which
+  leaves these undefined.
+
 ## [0.8.1] - 2026-12-07
 
 Built from `common-access-token` 0.8.1. The first version published to npm.

@@ -629,6 +629,12 @@ fn regex_syntax_outside_posix_ere_is_rejected() {
         ("^/(?:v5)/", "(? groups"),
         ("^/(?P<v>v5)/", "(? groups"),
         ("^/v{,2}5", "{,n}"),
+        // The Rust engine reads `{1, 2}` as an interval, and `{1,2 }?` as a
+        // shortest-match one; POSIX leaves both undefined.
+        ("^/v5{1, 2}/", "doesn't begin an interval"),
+        ("^/ba{1,2 }?c$", "doesn't begin an interval"),
+        ("^/v5{x}", "doesn't begin an interval"),
+        ("^/v5{", "doesn't begin an interval"),
         ("^/v[[5]]/", "a [ in a bracket"),
         ("^/v[0-9&&5]/", "set operation"),
         ("^/v[0-9--4]/", "set operation"),
@@ -665,6 +671,54 @@ fn posix_ere_syntax_is_accepted() {
         "[]a]\\.m3u8",
         "[^]x]\\.m3u8$",
         "^/v[a-z0-9-]",
+    ] {
+        verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
+}
+
+#[test]
+fn undefined_repetition_is_rejected() {
+    // IEEE Std 1003.1-2017 9.4.6 (cited by CTA-5007-B 4.6.10) leaves
+    // adjacent repetition operators, and ones with nothing to repeat,
+    // undefined. The Rust engine reads `a+?` as one or more `a`, where
+    // another engine could read `(a+)?`, so they're rejected rather than
+    // given the Rust engine's meaning.
+    let uri = "https://example.com/v5/a.m3u8";
+    for pattern in [
+        "^/v.*?/a",
+        "^/v5+?/",
+        "^/v5??/a",
+        "^/v5{1,2}?/",
+        "^/v5**/",
+        "^/v5+*/",
+        "^/v5*+/",
+        "^/v5{1}*/",
+        "^/v5{1}{1}/",
+        "^/v(5)*?/",
+    ] {
+        match verify(path_regex(pattern, &[]), uri) {
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catu" => assert!(
+                reason.contains("adjacent repetition operators"),
+                "{pattern}: {reason}"
+            ),
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+    for pattern in ["*/v5", "^*/v5", "^/(*v5)/", "^/(v5|*v6)/", "+v5", "{1}v5"] {
+        match verify(path_regex(pattern, &[]), uri) {
+            Err(Error::MalformedClaim { claim, reason }) if claim == "catu" => {
+                assert!(reason.contains("nothing to repeat"), "{pattern}: {reason}")
+            }
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+    // Repeating a group, an escape or a bracket expression is defined.
+    for pattern in [
+        "^/(v5)*/",
+        "^/(v5*)+/a",
+        "^/v[0-9]+/",
+        "^/v5\\.?",
+        "^/v5{1}/a{1,}",
     ] {
         verify(path_regex(pattern, &[]), uri).unwrap_or_else(|e| panic!("{pattern}: {e}"));
     }

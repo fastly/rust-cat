@@ -511,6 +511,21 @@ test("a typed catu claim is checked against the uri", () => {
   );
 });
 
+test("regexes with undefined repetition are rejected", () => {
+  // CTA-5007-B cites IEEE Std 1003.1-2017 ERE, which leaves a repetition
+  // operator straight after another, or with nothing to repeat, undefined.
+  for (const pattern of ["^/a+?", "^/a**", "^/a{1,2}?", "*a"]) {
+    throwsCat(() => signToken({ alg: "HS256", catu: { path: { regex: pattern } } }, HMAC_KEY), "MalformedClaim", "catu");
+    const bytes = macClaims(
+      new Map([[ClaimKey.Catu, new Map([[UriComponent.Path, new Map([[MatchType.Regex, [pattern]]])]])]]),
+    );
+    assert.throws(
+      () => verifyToken(bytes, "HS256", HMAC_KEY, { uri: "https://x.example/aa" }),
+      (e) => e.code === "MalformedClaim" && e.claim === "catu" && /repetition operator/.test(e.message),
+    );
+  }
+});
+
 test("catuClaim throws a CatError for a malformed claim", () => {
   for (const raw of [
     "https",
