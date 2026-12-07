@@ -497,6 +497,12 @@ impl Token {
         ) {
             crate::cat_claims::catalpn::verify(claim, alpn)?;
         }
+        if let (Some(keys), Some(claim)) = (
+            &options.client_certificate_keys,
+            self.claims.custom.get(&MapKey::from(cat_keys::CATTPK)),
+        ) {
+            crate::cat_claims::cattpk::verify(claim, keys)?;
+        }
         if let (Some(country), Some(claim)) = (
             &options.client_country,
             self.claims
@@ -680,6 +686,10 @@ impl Token {
 
         if let (Some(_), Some(value)) = (&options.alpn, claim(cat_keys::CATALPN)) {
             catalpn::validate(value)?;
+        }
+        if let (Some(_), Some(value)) = (&options.client_certificate_keys, claim(cat_keys::CATTPK))
+        {
+            crate::cat_claims::cattpk::validate(value)?;
         }
         if let (Some(_), Some(value)) = (&options.client_country, claim(cat_keys::CATGEOISO3166)) {
             catgeoiso3166::validate(value)?;
@@ -1792,6 +1802,10 @@ pub struct VerificationOptions {
     /// The request's TLS connection, for the CATALPN check; `None` skips it
     /// (see [`VerificationOptions::tls_alpn`])
     pub alpn: Option<crate::cat_claims::catalpn::Alpn>,
+    /// The public keys of the certificates the client presented, for the
+    /// CATTPK check; `None` skips it (see
+    /// [`VerificationOptions::client_certificate_keys`])
+    pub client_certificate_keys: Option<Vec<Vec<u8>>>,
     /// The client's ISO 3166-1 alpha-2 country, for the CATGEOISO3166 check;
     /// `None` skips it (see [`VerificationOptions::client_country`])
     pub client_country: Option<String>,
@@ -1960,6 +1974,14 @@ impl VerificationOptions {
             crate::cat_claims::geohash::check_hash(geohash)
                 .map_err(|why| Error::InvalidOptions(format!("client_geohash: {why}")))?;
         }
+        for (i, key) in self.client_certificate_keys.iter().flatten().enumerate() {
+            crate::cat_claims::cattpk::check_key(key).map_err(|why| {
+                Error::InvalidOptions(format!(
+                    "client_certificate_keys: key {i} isn't a DER SubjectPublicKeyInfo ({why}); \
+                     pass each certificate's subjectPublicKeyInfo, not the certificate"
+                ))
+            })?;
+        }
         Ok(())
     }
 
@@ -2048,6 +2070,7 @@ impl VerificationOptions {
             uri: None,
             request_headers: None,
             alpn: None,
+            client_certificate_keys: None,
             client_country: None,
             client_region: None,
             client_geohash: None,
@@ -2471,8 +2494,58 @@ impl VerificationOptions {
 
     /// The request isn't over TLS: a token with a `catalpn` claim is
     /// rejected, as 4.6.12 requires
+    ///
+    /// It doesn't affect `cattpk`: for that, pass no keys to
+    /// [`VerificationOptions::client_certificate_keys`].
     pub fn not_over_tls(mut self) -> Self {
         self.alpn = Some(crate::cat_claims::catalpn::Alpn::NotTls);
+        self
+    }
+
+    /// Check the CATTPK claim (CTA-5007-B 4.6.18) against the public keys of
+    /// the certificates in the client's TLS or QUIC certificate chain, each a
+    /// DER SubjectPublicKeyInfo (RFC 5280 4.1.2.7)
+    ///
+    /// Recipients MAY support `cattpk`, so it's checked only when this is
+    /// given; otherwise it's ignored. Once given, a token whose claim isn't
+    /// one of `keys` is rejected with `Error::InvalidTlsKeyClaim`, as is
+    /// every `cattpk` token when `keys` is empty: pass none for a client that
+    /// presented no certificate or a request that isn't over TLS. Keys are
+    /// compared byte for byte, so pass each certificate's
+    /// `subjectPublicKeyInfo` exactly as encoded in it. This crate doesn't
+    /// parse certificates or validate the chain: authenticate the client
+    /// first, as the TLS stack does when it requests a client certificate.
+    /// A key that isn't a DER SubjectPublicKeyInfo is
+    /// `Error::InvalidOptions`, and a malformed claim
+    /// `Error::MalformedClaim`.
+    ///
+    /// ```
+    /// use common_access_token::{cat_keys, cattpk, Algorithm, Error, TokenBuilder, VerificationOptions};
+    /// # use p256::pkcs8::EncodePublicKey;
+    /// # let spki = |seed: u8| {
+    /// #     p256::SecretKey::from_slice(&[seed; 32]).unwrap().public_key()
+    /// #         .to_public_key_der().unwrap().as_bytes().to_vec()
+    /// # };
+    /// let (client_key, other_key) = (spki(1), spki(2));
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATTPK, cattpk::create(&client_key).unwrap())
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// let presented = |keys: Vec<Vec<u8>>| {
+    ///     token.verify_claims(&VerificationOptions::new().client_certificate_keys(keys))
+    /// };
+    /// // The leaf, then an intermediate
+    /// presented(vec![client_key.clone(), other_key.clone()]).unwrap();
+    /// assert!(matches!(presented(vec![other_key]), Err(Error::InvalidTlsKeyClaim(_))));
+    /// assert!(matches!(presented(vec![]), Err(Error::InvalidTlsKeyClaim(_))));
+    /// ```
+    pub fn client_certificate_keys<K: Into<Vec<u8>>>(
+        mut self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Self {
+        self.client_certificate_keys = Some(keys.into_iter().map(Into::into).collect());
         self
     }
 

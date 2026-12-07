@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `VerificationOptions::max_regexes` sets that limit.
+- `VerificationOptions::client_certificate_keys` checks the `cattpk` claim
+  (CTA-5007-B 4.6.18) against the public keys, as DER SubjectPublicKeyInfo,
+  of the certificates in the client's TLS or QUIC chain. A token whose
+  `cattpk` isn't one of them is rejected with the new
+  `Error::InvalidTlsKeyClaim`, compared byte for byte, as is every `cattpk`
+  token when no keys are given (no client certificate, or not over TLS). As
+  for the other claims recipients MAY support, `cattpk` is ignored without
+  the option. A key that isn't an SPKI is `Error::InvalidOptions`. The crate
+  doesn't parse certificates or validate the chain.
 
 ## [0.8.2] - 2026-12-07
 

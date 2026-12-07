@@ -201,6 +201,8 @@ mod tests_catnetprint;
 #[cfg(test)]
 mod tests_catnip;
 #[cfg(test)]
+mod tests_cattpk;
+#[cfg(test)]
 mod tests_catu;
 #[cfg(test)]
 mod tests_catu_claim;

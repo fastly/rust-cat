@@ -39,6 +39,7 @@ pub fn code(error: &Error) -> &'static str {
         Error::InvalidUriClaim(_) => "InvalidUriClaim",
         Error::InvalidHeaderClaim(_) => "InvalidHeaderClaim",
         Error::InvalidAlpnClaim(_) => "InvalidAlpnClaim",
+        Error::InvalidTlsKeyClaim(_) => "InvalidTlsKeyClaim",
         Error::InvalidGeoClaim(_) => "InvalidGeoClaim",
         Error::InvalidMethodClaim(_) => "InvalidMethodClaim",
         Error::ReplayViolation(_) => "ReplayViolation",

@@ -149,6 +149,12 @@ pub enum Error {
     #[error("Invalid ALPN claim: {0}")]
     InvalidAlpnClaim(String),
 
+    /// No certificate the client presented has the public key the token's
+    /// `cattpk` claim names (CTA-5007-B 4.6.18). A malformed claim is
+    /// [`Error::MalformedClaim`].
+    #[error("Invalid TLS public key claim: {0}")]
+    InvalidTlsKeyClaim(String),
+
     /// The client's location doesn't satisfy the token's geographic claim
     /// (`catgeoiso3166` or `geohash`, CTA-5007-B 4.6.14, 4.6.16). A
     /// malformed claim is [`Error::MalformedClaim`].

@@ -361,11 +361,10 @@ WebTransport, the session URL).
 `token_seen_before(..)` together, since CTA-5007-B makes rejecting a replay a
 MAY; `token_seen_before` alone does nothing. Claims this library
 doesn't implement are ignored, as CTA-5007-B §4.3.1.5 requires of claims a
-recipient doesn't understand: `catpor`, `catgeocoord`, `catgeoalt`, `cattpk`,
-`catif`, `catifdata` and `catr` (which a renewal service, not a verifier, acts
-on).
+recipient doesn't understand: `catpor`, `catgeocoord`, `catgeoalt`, `catif`,
+`catifdata` and `catr` (which a renewal service, not a verifier, acts on).
 
-`catalpn`, `catgeoiso3166` and `geohash`, which recipients MAY support, are
+`catalpn`, `catgeoiso3166`, `geohash` and `cattpk`, which recipients MAY support, are
 checked when you pass their context and ignored otherwise. They aren't
 restrictive claims in the sense above: without the context, a token carrying
 one isn't rejected.
@@ -375,6 +374,7 @@ one isn't rejected.
 | `catalpn` (§4.6.12) | `tls_alpn(id)`, `tls_alpn_unknown()` or `not_over_tls()` | the ALPN isn't listed (compared byte for byte), isn't known, or the request isn't over TLS (`InvalidAlpnClaim`) |
 | `catgeoiso3166` (§4.6.14) | `client_country("US")`, and `client_region("CA")` if known | no listed code matches: a country code matches any of its regions, a region code needs that region (`InvalidGeoClaim`) |
 | `geohash` (§4.6.16) | `client_geohash("9q8yyk")` | the client's geohash doesn't start with a listed one (`InvalidGeoClaim`) |
+| `cattpk` (§4.6.18) | `client_certificate_keys(keys)`: the DER SubjectPublicKeyInfo of each certificate in the client's chain, none for no certificate or no TLS | no key is the claim's, compared byte for byte (`InvalidTlsKeyClaim`) |
 
 Once checked, a malformed claim is rejected too, including a `catgeoiso3166`
 code that isn't an ISO 3166 code, and a `geohash` longer than 4 characters
@@ -564,7 +564,7 @@ keys.
 | `catgeoiso3166` | 316 | `catgeoiso3166::create` | yes | opt-in: `client_country`, `client_region` |
 | `catgeocoord` | 317 | `catgeocoord::create` | refused, unless `allow_unencrypted_catgeocoord` (not conformant: it must be encrypted) | ignored (MAY); in `supported_claims`, rejected as unencrypted (§4.6.15) unless `VerificationOptions::allow_unencrypted_catgeocoord` |
 | `catgeoalt` | 318 | `catgeoalt::create` | yes | ignored (MAY) |
-| `cattpk` | 319 | `cattpk::create` | yes | ignored (MAY) |
+| `cattpk` | 319 | `cattpk::create` | yes | opt-in: `client_certificate_keys` |
 | `catifdata` | 320 | `catifdata::*` | refused outside a `catif` template, unless `catif_response` | ignored |
 | `catdpop` | 321 | `catdpop::create` | yes | parsed: a critical setting it doesn't understand rejects the token; `Token::dpop_settings` for the rest |
 | `catif` | 322 | `catif::create` | yes | not acted on: a recipient that supports it reads it after rejecting a token |
