@@ -541,7 +541,7 @@ test("maxRegexes limits the catu and cath regexes in a token", () => {
   // A lower limit rejects the token, before compiling its regexes
   assert.throws(
     () => verifyToken(bytes, "HS256", HMAC_KEY, { headers: headersOf(32), maxRegexes: 31 }),
-    (e) => e.code === "MalformedClaim" && e.claim === "cath" && /more than the 31/.test(e.message),
+    (e) => e.code === "MalformedClaim" && e.claim === "cath" && /more than the 31 .*\(maxRegexes\)/.test(e.message),
   );
   const token = decodeToken(bytes);
   throwsCat(() => token.checkWellFormed({ headers: headersOf(32), maxRegexes: 0 }), "MalformedClaim", "cath");

@@ -73,7 +73,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 18] = [
+    const NAMES: [(&str, &str); 20] = [
         // Longest first, so the combined forms win.
         (
             "VerificationOptions::allow_unencrypted_catgeocoord",
@@ -83,6 +83,8 @@ fn js_names(message: &str) -> String {
             "TokenBuilder::allow_unencrypted_catgeocoord",
             "allowUnencryptedCatgeocoord",
         ),
+        ("VerificationOptions::max_regexes", "maxRegexes"),
+        ("DEFAULT_MAX_REGEXES", "the default maxRegexes"),
         ("fingerprint_type and fingerprint_value", "fingerprint"),
         ("client_ip or client_asn", "clientIp or clientAsn"),
         (
@@ -136,6 +138,12 @@ mod tests {
             "pass tokenSeenBefore (seen on another connection)"
         );
         assert_eq!(js_names("no http_method was given"), "no method was given");
+        assert_eq!(
+            js_names(
+                "more than the 2 this verification accepts (VerificationOptions::max_regexes)"
+            ),
+            "more than the 2 this verification accepts (maxRegexes)"
+        );
         assert_eq!(js_names("no uri was given"), "no uri was given");
     }
 }
