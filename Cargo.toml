@@ -6,7 +6,6 @@ description = "Common Access Token (CAT) creation and verification for HTTP auth
 authors = ["Fastly Inc."]
 license = "MIT"
 documentation = "https://docs.rs/common-access-token"
-homepage = "https://github.com/fastly/rust-cat"
 repository = "https://github.com/fastly/rust-cat"
 readme = "README.md"
 keywords = ["cat", "cwt", "cose", "cbor", "authorization"]
