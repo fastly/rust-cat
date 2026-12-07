@@ -11,3 +11,9 @@ runner = "wasmtime"
 
 [target.wasm32-unknown-unknown]
 runner = "wasm-bindgen-test-runner"
+
+# When resolving (cargo update, Dependabot), prefer dependency versions whose
+# rust-version this crate's MSRV (Cargo.toml) satisfies, so the committed
+# Cargo.lock builds on the MSRV toolchain.
+[resolver]
+incompatible-rust-versions = "fallback"

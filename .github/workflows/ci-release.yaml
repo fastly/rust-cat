@@ -68,11 +68,11 @@ jobs:
         node-version: 24
         registry-url: https://registry.npmjs.org
     - name: Install wasm-bindgen
-      # As in ci.yml: the CLI must match the wasm-bindgen crate exactly, and
-      # the prebuilt binary is checked against the release's SHA-256.
+      # As in ci.yml: the CLI must match the wasm-bindgen crate in Cargo.lock
+      # exactly, and the prebuilt binary is checked against the release's
+      # SHA-256.
       run: |
-        cargo generate-lockfile
-        version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
+        version=$(cargo pkgid --locked -p wasm-bindgen | sed 's/.*@//')
         name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
         base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
         cd "$RUNNER_TEMP"
@@ -102,7 +102,7 @@ jobs:
              "https://crates.io/api/v1/crates/common-access-token/$TAG"; then
           echo "common-access-token $TAG is already on crates.io; skipping"
         else
-          cargo publish -p common-access-token
+          cargo publish -p common-access-token --locked
         fi
 
     - name: Publish to npm

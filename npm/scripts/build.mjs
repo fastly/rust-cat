@@ -43,8 +43,10 @@ function output(cmd, args) {
 }
 
 // 1. Compile the binding crate.
+// --locked: build exactly the dependencies in the committed Cargo.lock.
 run("cargo", [
   "build",
+  "--locked",
   "-p",
   crate,
   "--target",
@@ -55,7 +57,7 @@ const wasm = join(repoDir, "target", "wasm32-unknown-unknown", profile, `${stem}
 
 // 2. wasm-bindgen's CLI must match the crate version exactly, or the generated
 //    glue doesn't fit the compiled module.
-const wanted = output("cargo", ["pkgid", "-p", "wasm-bindgen"]).replace(/.*@/, "");
+const wanted = output("cargo", ["pkgid", "--locked", "-p", "wasm-bindgen"]).replace(/.*@/, "");
 let installed;
 try {
   installed = output("wasm-bindgen", ["--version"]).split(" ")[1];

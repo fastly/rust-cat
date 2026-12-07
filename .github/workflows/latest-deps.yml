@@ -1,0 +1,73 @@
+name: Latest dependencies
+
+# CI and releases build the dependency versions in the committed Cargo.lock.
+# A new user of the crate resolves the newest versions Cargo.toml allows
+# instead, so this builds and tests those once a day, to catch an upstream
+# release that breaks the crate before Dependabot's weekly update brings it
+# in. A failed scheduled run emails whoever last changed the schedule below.
+
+on:
+  schedule:
+    - cron: "17 7 * * *" # daily at 07:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stable:
+    name: Latest versions, stable Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install the current stable toolchain
+      # The runner image's Rust can lag a stable release, and the newest
+      # dependency versions may already need it.
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+        rustc --version
+    - name: Update to the newest versions Cargo.toml allows
+      # As a new user's Cargo resolves by default: newest versions, whatever
+      # their rust-version (.cargo/config.toml prefers MSRV-compatible ones).
+      env:
+        CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
+      run: cargo update --verbose
+    - name: Add WebAssembly targets
+      run: rustup target add wasm32-wasip1 wasm32-unknown-unknown
+    - name: Test
+      run: cargo test --workspace --locked
+    - name: Build for WebAssembly
+      run: |
+        cargo build --locked --target wasm32-wasip1
+        cargo build --locked -p common-access-token-wasm --target wasm32-unknown-unknown
+    - name: Show what changed from Cargo.lock
+      if: always()
+      run: git diff --stat -- Cargo.lock
+
+  msrv:
+    name: Latest MSRV-compatible versions, Rust 1.88
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install the MSRV toolchain
+      # Keep in step with rust-version in Cargo.toml.
+      run: rustup toolchain install 1.88.0 --profile minimal
+    - name: Update to the newest MSRV-compatible versions
+      # .cargo/config.toml makes the resolver prefer versions whose
+      # rust-version 1.88 satisfies; a dependency that understates its
+      # rust-version shows up here.
+      run: cargo +1.88.0 update --verbose
+    - name: Test
+      run: cargo +1.88.0 test --workspace --locked
+    - name: Show what changed from Cargo.lock
+      if: always()
+      run: git diff --stat -- Cargo.lock

@@ -19,15 +19,14 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
-    # Caches the cargo registry and compiled dependencies. Cargo.lock isn't
-    # committed, so the key comes from the manifests and the toolchain.
+    # Caches the cargo registry and compiled dependencies, keyed on Cargo.lock
+    # and the toolchain.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Check the crate and npm package versions match
       # The crate, its WebAssembly binding and the npm package are released
       # together under one version.
       run: |
-        # cargo metadata --no-deps reads the manifests alone; cargo pkgid
-        # would need a Cargo.lock, which isn't committed.
+        # cargo metadata --no-deps reads the manifests alone.
         version() {
           cargo metadata --no-deps --format-version 1 |
             jq -r --arg name "$1" '.packages[] | select(.name == $name) | .version'
@@ -42,9 +41,9 @@ jobs:
           exit 1
         fi
     - name: Build
-      run: cargo build --verbose --workspace
+      run: cargo build --verbose --workspace --locked
     - name: Run tests
-      run: cargo test --verbose --workspace
+      run: cargo test --verbose --workspace --locked
     - name: Run examples
       # Run every example, not just build it: each exits non-zero when an
       # outcome it demonstrates doesn't happen. Discovered from cargo
@@ -57,7 +56,7 @@ jobs:
         test -n "$examples"
         for example in $examples; do
           echo "::group::example $example"
-          cargo run --example "$example"
+          cargo run --locked --example "$example"
           echo "::endgroup::"
         done
 
@@ -74,9 +73,9 @@ jobs:
       uses: dtolnay/rust-toolchain@1.88.0
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Build
-      run: cargo build --verbose --workspace
+      run: cargo build --verbose --workspace --locked
     - name: Run tests
-      run: cargo test --verbose --workspace
+      run: cargo test --verbose --workspace --locked
     - name: Run examples
       # Run every example, not just build it: each exits non-zero when an
       # outcome it demonstrates doesn't happen. Discovered from cargo
@@ -89,7 +88,7 @@ jobs:
         test -n "$examples"
         for example in $examples; do
           echo "::group::example $example"
-          cargo run --example "$example"
+          cargo run --locked --example "$example"
           echo "::endgroup::"
         done
 
@@ -116,14 +115,12 @@ jobs:
         cache-dependency-path: npm/package-lock.json
     - uses: bytecodealliance/actions/wasmtime/setup@v1
     - name: Install wasm-bindgen and wasm-bindgen-test-runner
-      # The CLI must match the wasm-bindgen crate version exactly, and
-      # Cargo.lock isn't committed, so read the version after resolving. The
-      # prebuilt release binaries are checked against the release's SHA-256
-      # (its .sha256sum names the file under another path, so compare the
-      # hash alone).
+      # The CLI must match the wasm-bindgen crate version in Cargo.lock
+      # exactly. The prebuilt release binaries are checked against the
+      # release's SHA-256 (its .sha256sum names the file under another path,
+      # so compare the hash alone).
       run: |
-        cargo generate-lockfile
-        version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
+        version=$(cargo pkgid --locked -p wasm-bindgen | sed 's/.*@//')
         name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
         base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
         cd "$RUNNER_TEMP"
@@ -134,9 +131,9 @@ jobs:
         install -m 755 "$name/wasm-bindgen" "$name/wasm-bindgen-test-runner" "$HOME/.cargo/bin/"
         wasm-bindgen --version
     - name: Test wasm32-wasip1
-      run: cargo test --verbose --target wasm32-wasip1
+      run: cargo test --verbose --locked --target wasm32-wasip1
     - name: Test wasm32-unknown-unknown (Node.js)
-      run: cargo test --verbose --target wasm32-unknown-unknown --features js --test wasm_js
+      run: cargo test --verbose --locked --target wasm32-unknown-unknown --features js --test wasm_js
     - name: Build the npm package
       working-directory: npm
       run: |
