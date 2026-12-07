@@ -1,0 +1,33 @@
+# Weekly dependency update PRs, grouped so each ecosystem opens at most one
+# PR for minor and patch updates. Major updates open their own PRs. The
+# daily "Latest dependencies" workflow catches upstream breakage between
+# these updates.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Update Cargo.lock within Cargo.toml's requirements. Raising a
+    # requirement changes what the published crate demands of its users, so
+    # that's left to a deliberate change.
+    versioning-strategy: lockfile-only
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: "/npm"
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

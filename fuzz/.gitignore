@@ -2,3 +2,6 @@ target
 corpus
 artifacts
 coverage
+# The fuzz crate builds on nightly, outside the workspace; its lockfile isn't
+# kept.
+Cargo.lock

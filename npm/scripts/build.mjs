@@ -43,8 +43,10 @@ function output(cmd, args) {
 }
 
 // 1. Compile the binding crate.
+// --locked: build exactly the dependencies in the committed Cargo.lock.
 run("cargo", [
   "build",
+  "--locked",
   "-p",
   crate,
   "--target",
