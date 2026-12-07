@@ -1,7 +1,8 @@
 name: Release
 
 # Publishes the common-access-token crate to crates.io and then the
-# @fastly/common-access-token package to npm, when a version tag is pushed.
+# @fastly/common-access-token package to npm, when a version tag is pushed,
+# then creates the GitHub release.
 # Tags are plain versions (0.8.2, no "v"), and the crate and the npm package
 # share that version.
 #
@@ -16,6 +17,12 @@ name: Release
 # nothing until someone approves it. Both publishes run in one job, so one
 # approval covers both, and they're skipped when the version is already on
 # the registry, so a failed run can be re-run.
+#
+# The GitHub release is a separate job, run once both publishes succeed, so
+# that only it holds a token that can write to the repository. Its notes are
+# the version's sections of CHANGELOG.md and npm/CHANGELOG.md
+# (.github/scripts/release-notes.sh), which the publish job checks before
+# publishing anything.
 
 on:
   push:
@@ -57,6 +64,13 @@ jobs:
           echo "::error::the tag must match the crate's and npm package's version"
           exit 1
         fi
+
+    - name: Check the release notes
+      # Before anything is published, so a missing CHANGELOG section stops
+      # the release rather than leaving it without a GitHub release.
+      env:
+        TAG: ${{ github.ref_name }}
+      run: .github/scripts/release-notes.sh "$TAG"
 
     # Build the npm package before publishing anything, so a broken build
     # doesn't leave a crate release without its npm release.
@@ -122,3 +136,30 @@ jobs:
         else
           npm publish --ignore-scripts
         fi
+
+  github-release:
+    name: Create the GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Create the GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      # A re-run leaves an existing release as it is, including any edits.
+      run: |
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          echo "The $TAG release already exists; leaving it as it is"
+          exit 0
+        fi
+        .github/scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+        gh release create "$TAG" --verify-tag --title "$TAG" \
+          --notes-file "$RUNNER_TEMP/notes.md"

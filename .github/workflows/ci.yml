@@ -40,6 +40,13 @@ jobs:
           echo "::error::versions differ; set them all to the crate's version ($crate)"
           exit 1
         fi
+    - name: Check the release notes for the current version
+      # The release workflow builds the GitHub release from both CHANGELOGs'
+      # sections for the version, so a release PR must add both.
+      run: |
+        version=$(cargo metadata --no-deps --format-version 1 |
+          jq -r '.packages[] | select(.name == "common-access-token") | .version')
+        .github/scripts/release-notes.sh "$version" > /dev/null
     - name: Build
       run: cargo build --verbose --workspace --locked
     - name: Run tests
