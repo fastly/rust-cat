@@ -70,7 +70,13 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Install MSRV toolchain
-      uses: dtolnay/rust-toolchain@1.88.0
+      # Keep in step with rust-version in Cargo.toml. Installed with rustup
+      # rather than an action whose tag names the toolchain, which Dependabot
+      # would "update" to a newer Rust.
+      run: |
+        rustup toolchain install 1.88.0 --profile minimal
+        rustup default 1.88.0
+        rustc --version
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Build
       run: cargo build --verbose --workspace --locked
