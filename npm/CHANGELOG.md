@@ -1,8 +1,8 @@
 # Changelog
 
 All notable changes to `@fastly/common-access-token` are documented in this
-file. Its versions match the `common-access-token` crate's major and minor
-version; patch releases may differ, for fixes to the JavaScript side alone.
+file. Its versions match the `common-access-token` crate's: each release of
+the crate is also released here, under the same version.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
