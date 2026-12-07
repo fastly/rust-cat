@@ -19,7 +19,9 @@
     "token",
     "wasm"
   ],
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -42,6 +44,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:dev": "node scripts/build.mjs --dev",
+    "prepublishOnly": "npm run build",
     "test": "npm run test:node && npm run test:types && npm run test:browser",
     "test:node": "node --test test/node.test.mjs test/moqt.test.mjs",
     "test:types": "tsc -p test/tsconfig.json",

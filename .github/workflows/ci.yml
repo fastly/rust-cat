@@ -16,6 +16,25 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+    - name: Check the crate and npm package versions match
+      # The crate, its WebAssembly binding and the npm package are released
+      # together under one version.
+      run: |
+        # cargo metadata --no-deps reads the manifests alone; cargo pkgid
+        # would need a Cargo.lock, which isn't committed.
+        version() {
+          cargo metadata --no-deps --format-version 1 |
+            jq -r --arg name "$1" '.packages[] | select(.name == $name) | .version'
+        }
+        crate=$(version common-access-token)
+        wasm=$(version common-access-token-wasm)
+        npm=$(jq -r .version npm/package.json)
+        lock=$(jq -r .version npm/package-lock.json)
+        echo "crate $crate, wasm binding $wasm, npm package $npm, npm lockfile $lock"
+        if [ "$wasm" != "$crate" ] || [ "$npm" != "$crate" ] || [ "$lock" != "$crate" ]; then
+          echo "::error::versions differ; set them all to the crate's version ($crate)"
+          exit 1
+        fi
     - name: Build
       run: cargo build --verbose --workspace
     - name: Run tests
