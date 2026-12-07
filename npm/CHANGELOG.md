@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Documented that `catu` and `cath` regexes accept the POSIX.1-2024
+  shortest-match quantifiers (`*?`, `+?`, `??`), which match exactly what
+  their greedy forms do.
+
 ## [0.8.1] - 2026-12-07
 
 Built from `common-access-token` 0.8.1. The first version published to npm.

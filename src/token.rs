@@ -4010,6 +4010,13 @@ fn compile_catu_regex(
 /// `[^0-9]`, a leading `]` as a literal) with the POSIX character classes
 /// such as `[[:digit:]]`.
 ///
+/// Also accepted: the shortest-match quantifiers `*?` `+?` `??` and
+/// `{m,n}?`, which POSIX.1-2024 added and the Rust engine reads the same
+/// way. Preferring the shortest match changes only which text a capture
+/// group holds, never whether the pattern matches, and a claim that
+/// constrains a group's text is rejected (see [`prepare_regex`]), so these
+/// match exactly what their greedy forms do.
+///
 /// Rejected, although the Rust engine would compile them:
 /// - a backslash inside a bracket expression, which POSIX reads literally
 ///   (`[\d]` is a backslash or a `d`) and Rust as an escape;

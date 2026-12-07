@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The crate is `#![forbid(unsafe_code)]`. It had no unsafe code; now it
+  can't gain any.
+- Documented that CATU and CATH regexes accept the POSIX.1-2024
+  shortest-match quantifiers `*?`, `+?`, `??` and `{m,n}?`, which they
+  already did. With capture-group values rejected, each matches exactly
+  what its greedy form does. A test pins this.
+
 ## [0.8.1] - 2026-12-06
 
 0.8.1 makes `verify_claims` faster for tokens with `catu` or `cath` regexes,

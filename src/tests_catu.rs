@@ -671,6 +671,35 @@ fn posix_ere_syntax_is_accepted() {
 }
 
 #[test]
+fn shortest_match_quantifiers_match_like_greedy_ones() {
+    // POSIX.1-2024 added *? +? ?? and {m,n}?. They change only what a group
+    // captures; with group values rejected, each lazy pattern accepts and
+    // rejects exactly the URIs its greedy form does.
+    let uris = [
+        "https://example.com/v5/a.m3u8",
+        "https://example.com/v55/a.m3u8",
+        "https://example.com/v/a.m3u8",
+        "https://example.com/v6/b.ts",
+    ];
+    for (lazy, greedy) in [
+        ("^/v.*?/a", "^/v.*/a"),
+        ("^/v5+?/", "^/v5+/"),
+        ("^/v5??/a", "^/v5?/a"),
+        ("^/v5{1,2}?/", "^/v5{1,2}/"),
+        ("^/(v[0-9]*?)/[a-z]+?\\.m3u8$", "^/(v[0-9]*)/[a-z]+\\.m3u8$"),
+    ] {
+        for uri in uris {
+            let lazy_ok = verify(path_regex(lazy, &[]), uri).is_ok();
+            let greedy_ok = verify(path_regex(greedy, &[]), uri).is_ok();
+            assert_eq!(lazy_ok, greedy_ok, "{lazy} vs {greedy} on {uri}");
+        }
+    }
+    // A matching and a non-matching case, so the loop isn't vacuous.
+    verify(path_regex("^/v.*?/a", &[]), uris[0]).unwrap();
+    assert!(verify(path_regex("^/v5+?/", &[]), uris[2]).is_err());
+}
+
+#[test]
 fn regex_resource_limits_are_enforced() {
     use crate::token::{MAX_CATU_REGEX_LEN, MAX_CATU_REGEX_NEST};
     let uri = "https://example.com/v5/a.m3u8";

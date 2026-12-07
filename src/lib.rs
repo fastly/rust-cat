@@ -137,6 +137,9 @@
 //! decoded_token.verify_claims(&options).expect("Failed to verify all claims");
 //! ```
 
+// The crate has no unsafe code, and keeps it that way.
+#![forbid(unsafe_code)]
+
 pub mod cat_claims;
 pub mod catu_claim;
 pub mod claims;
