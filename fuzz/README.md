@@ -22,6 +22,12 @@ keys and values come mostly from the labels the crate acts on (claim keys,
 URI components, match types, tags), so inputs reach the claim checks rather
 than stopping in the CBOR decoder.
 
-CI builds every target and runs each for 30 seconds. A crash leaves the input
-in `artifacts/<target>/`; reproduce it with
-`cargo +nightly fuzz run <target> artifacts/<target>/<file>`.
+CI builds every target on each change. The fuzzing runs daily in
+`.github/workflows/fuzz.yml`: each target for 15 minutes, in parallel, with
+its corpus kept in the Actions cache between runs and minimized after each.
+Run it by hand from the Actions tab (Fuzz, Run workflow), with the number of
+seconds per target, for example before tagging a release.
+
+A crash fails that target's job and uploads the input as the artifact
+`fuzz-crash-<target>`. Locally, a crash leaves it in `artifacts/<target>/`.
+Reproduce it with `cargo +nightly fuzz run <target> <file>`.

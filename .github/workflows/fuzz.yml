@@ -1,0 +1,84 @@
+name: Fuzz
+
+# Runs every fuzz target for 15 minutes, daily and on demand (Actions, Fuzz,
+# Run workflow), for example before tagging a release. CI only builds the
+# targets. Each target's corpus is kept in the Actions cache, so each run
+# carries on where the last one stopped. A crash fails the run and uploads
+# the input that caused it; reproduce it with
+# `cargo +nightly fuzz run <target> <file>` (see fuzz/README.md).
+
+on:
+  schedule:
+    # Daily, off the hour, when scheduled runs are less likely to be delayed
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to fuzz each target
+        default: "900"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with the fuzz job in ci.yml
+  TOOLCHAIN: nightly-2026-10-15
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    # Building takes about 5 minutes, fuzzing 15 and minimizing a few
+    timeout-minutes: 45
+    strategy:
+      # One target's crash shouldn't stop the others
+      fail-fast: false
+      matrix:
+        target: [decode_token, verify_claims, catu_uri, moqt_claim]
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install nightly
+      run: rustup toolchain install "$TOOLCHAIN" --profile minimal
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: fuzz
+    - name: Install cargo-fuzz
+      run: cargo install cargo-fuzz --version 0.13.2 --locked
+    - name: Restore the corpus
+      # The newest corpus saved for this target, by any earlier run
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+        restore-keys: fuzz-corpus-${{ matrix.target }}-
+    - name: Fuzz
+      working-directory: fuzz
+      env:
+        TARGET: ${{ matrix.target }}
+        DURATION: ${{ inputs.seconds || '900' }}
+      run: |
+        case "$DURATION" in
+          ''|*[!0-9]*) echo "::error::seconds must be a whole number"; exit 1 ;;
+        esac
+        cargo +"$TOOLCHAIN" fuzz run "$TARGET" -- -max_total_time="$DURATION"
+    - name: Minimize the corpus
+      # Drops inputs that add no coverage, so the cached corpus stays small.
+      # Skipped after a crash, which minimizing would hit again.
+      working-directory: fuzz
+      env:
+        TARGET: ${{ matrix.target }}
+      run: cargo +"$TOOLCHAIN" fuzz cmin "$TARGET"
+    - name: Save the corpus
+      if: ${{ !cancelled() }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+    - name: Upload the crashing input
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fuzz-crash-${{ matrix.target }}
+        path: fuzz/artifacts/${{ matrix.target }}/
+        if-no-files-found: ignore
