@@ -120,7 +120,7 @@ jobs:
       # release's SHA-256 (its .sha256sum names the file under another path,
       # so compare the hash alone).
       run: |
-        version=$(cargo pkgid -p wasm-bindgen | sed 's/.*@//')
+        version=$(cargo pkgid --locked -p wasm-bindgen | sed 's/.*@//')
         name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
         base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
         cd "$RUNNER_TEMP"
