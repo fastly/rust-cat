@@ -2,7 +2,7 @@
 
 use crate::{
     claims::RegisteredClaims,
-    header::{Algorithm, KeyId},
+    header::{Algorithm, KeyId, VerifyingKey},
     token::{Token, TokenBuilder},
     Error,
 };
@@ -146,5 +146,101 @@ fn test_unexpected_leading_tags_are_rejected() {
             Token::from_bytes(&with_tags(alg, &[61, other])),
             Err(Error::StructureTagMismatch { .. })
         ));
+    }
+}
+
+/// The ES256 public key (SPKI DER) of `ES256_PRIVATE_KEY_B64`
+fn es256_public_key() -> Vec<u8> {
+    use p256::pkcs8::{DecodePrivateKey, EncodePublicKey};
+    let private = Base64::decode_to_vec(ES256_PRIVATE_KEY_B64, None).unwrap();
+    p256::SecretKey::from_pkcs8_der(&private)
+        .unwrap()
+        .public_key()
+        .to_public_key_der()
+        .unwrap()
+        .as_bytes()
+        .to_vec()
+}
+
+/// Sign a token with `alg`, leaving out the CWT tag when `cwt_tag` is false
+fn sign_with_cwt_tag(alg: Algorithm, cwt_tag: bool) -> Token {
+    let key = match alg {
+        Algorithm::HmacSha256 => b"cose-tag-test-key".to_vec(),
+        _ => Base64::decode_to_vec(ES256_PRIVATE_KEY_B64, None).unwrap(),
+    };
+    TokenBuilder::new()
+        .algorithm(alg)
+        .protected_key_id(KeyId::string("k"))
+        .registered_claims(RegisteredClaims::new().with_issuer("issuer"))
+        .cwt_tag(cwt_tag)
+        .sign(&key)
+        .unwrap()
+}
+
+fn verify(alg: Algorithm, bytes: &[u8]) {
+    let token = Token::from_bytes(bytes).unwrap();
+    let public = es256_public_key();
+    let key = match alg {
+        Algorithm::HmacSha256 => VerifyingKey::HmacSha256(b"cose-tag-test-key"),
+        _ => VerifyingKey::Es256(&public),
+    };
+    token.verify_with_key(key).unwrap();
+}
+
+#[test]
+fn test_builder_writes_cwt_tag_by_default() {
+    for (alg, structure) in [(Algorithm::HmacSha256, MAC0), (Algorithm::Es256, SIGN1)] {
+        let token = sign_with_cwt_tag(alg, true);
+        assert!(token.cwt_tag());
+        let bytes = token.to_bytes().unwrap();
+        assert_eq!(&bytes[..3], &[0xd8, CWT, structure], "{alg:?}");
+        // The default is the same as cwt_tag(true)
+        assert_eq!(bytes, token_bytes(alg), "{alg:?}");
+        verify(alg, &bytes);
+    }
+}
+
+#[test]
+fn test_builder_can_omit_cwt_tag() {
+    for (alg, structure) in [(Algorithm::HmacSha256, MAC0), (Algorithm::Es256, SIGN1)] {
+        let token = sign_with_cwt_tag(alg, false);
+        assert!(!token.cwt_tag());
+        let bytes = token.to_bytes().unwrap();
+        // The COSE structure tag comes first, then the 4-element array
+        assert_eq!(&bytes[..2], &[structure, 0x84], "{alg:?}");
+        verify(alg, &bytes);
+        if alg == Algorithm::HmacSha256 {
+            // Leaving the tag out changes nothing else
+            assert_eq!(bytes, token_bytes(alg)[2..].to_vec());
+        }
+    }
+}
+
+#[test]
+fn test_with_cwt_tag_on_decoded_token() {
+    for (alg, structure) in [(Algorithm::HmacSha256, MAC0), (Algorithm::Es256, SIGN1)] {
+        let tagged = token_bytes(alg);
+        let untagged = Token::from_bytes(&tagged)
+            .unwrap()
+            .with_cwt_tag(false)
+            .to_bytes()
+            .unwrap();
+        assert_eq!(untagged, tagged[2..].to_vec(), "{alg:?}");
+        assert_eq!(untagged[0], structure);
+        verify(alg, &untagged);
+
+        // A decoded token re-encodes with the tag, whether or not it had one,
+        // and adding it back restores the original bytes
+        let decoded = Token::from_bytes(&untagged).unwrap();
+        assert!(decoded.cwt_tag());
+        assert_eq!(decoded.to_bytes().unwrap(), tagged);
+        assert_eq!(
+            decoded
+                .with_cwt_tag(false)
+                .with_cwt_tag(true)
+                .to_bytes()
+                .unwrap(),
+            tagged
+        );
     }
 }

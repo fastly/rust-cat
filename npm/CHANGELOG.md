@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `signToken` takes `cwtTag: false` to leave out the CWT tag (61), so the
+  token starts with the COSE_Mac0 or COSE_Sign1 tag, as the CTA-5007-B
+  Annex A example tokens do. The default is unchanged.
+
 ### Changed
 
 - A `catu` or `cath` regex with a repetition operator straight after
