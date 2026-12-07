@@ -1580,7 +1580,10 @@ test("cattpk is checked against clientCertificateKeys", () => {
   verify({ clientCertificateKeys: [other, ES256.pub] });
   throwsCat(() => verify({ clientCertificateKeys: [other] }), "InvalidTlsKeyClaim");
   throwsCat(() => verify({ clientCertificateKeys: [] }), "InvalidTlsKeyClaim");
-  assert.throws(() => verify({ clientCertificateKeys: [new Uint8Array([1, 2])] }), TypeError);
+  assert.throws(
+    () => verify({ clientCertificateKeys: [new Uint8Array([1, 2])] }),
+    (e) => e instanceof TypeError && /^options: clientCertificateKeys: key 0 /.test(e.message),
+  );
   assert.throws(() => verify({ clientCertificateKeys: ES256.pub }), TypeError);
   assert.throws(() => verify({ clientCertificateKeys: ["key"] }), TypeError);
   // A malformed claim is malformed once the keys are given
