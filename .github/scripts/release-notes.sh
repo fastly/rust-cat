@@ -8,7 +8,8 @@
 #   .github/scripts/release-notes.sh 0.8.2 --pull-requests
 #
 # --pull-requests also lists the pull requests merged since the previous
-# version (from the compare link), as GitHub generates them. That needs the
+# version (from the compare link), as GitHub generates them, ahead of the
+# CHANGELOG sections. That needs the
 # version's tag pushed, and gh authenticated (GH_TOKEN); GH_REPO defaults to
 # fastly/rust-cat. Without it the script reads only local files.
 #
@@ -16,7 +17,11 @@
 set -euo pipefail
 
 usage="usage: release-notes.sh VERSION [--pull-requests]"
-version=${1:?$usage}
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  echo "$usage" >&2
+  exit 2
+fi
+version=$1
 pull_requests=false
 case ${2-} in
   "") ;;
@@ -74,7 +79,9 @@ fi
 
 cat <<EOF
 Published to [crates.io](https://crates.io/crates/common-access-token/$version) and [npm](https://www.npmjs.com/package/@fastly/common-access-token/v/$version).
-
+${prs:+
+$prs
+}
 ## common-access-token (Rust crate)
 
 $crate
@@ -82,8 +89,6 @@ $crate
 ## @fastly/common-access-token (npm package)
 
 $npm
-${prs:+
-$prs
-}
+
 **Full Changelog**: $compare
 EOF

@@ -22,8 +22,8 @@ name: Release
 #
 # The GitHub release is a separate job, run once both publishes succeed, so
 # that only it holds a token that can write to the repository. Its notes are
-# the version's sections of CHANGELOG.md and npm/CHANGELOG.md, then the pull
-# requests merged since the previous version, as GitHub lists them
+# the pull requests merged since the previous version, as GitHub lists them,
+# then the version's sections of CHANGELOG.md and npm/CHANGELOG.md
 # (.github/scripts/release-notes.sh). The publish job checks the CHANGELOG
 # sections before publishing anything.
 
