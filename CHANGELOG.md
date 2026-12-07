@@ -32,6 +32,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the other claims recipients MAY support, `cattpk` is ignored without
   the option. A key that isn't an SPKI is `Error::InvalidOptions`. The crate
   doesn't parse certificates or validate the chain.
+- `VerificationOptions::client_location(latitude, longitude)` checks the
+  `catgeocoord` claim (CTA-5007-B 4.6.15): the client must be within one of
+  its circles, measured along the WGS84 geodesic (Vincenty's formula), or
+  the token is rejected with `Error::InvalidGeoClaim`. For nearly antipodal
+  points, where the formula doesn't converge, the check fails closed. As
+  4.6.15 requires `catgeocoord` to be encrypted and this crate's tokens
+  aren't, a token carrying one is `Error::MalformedClaim` unless
+  `allow_unencrypted_catgeocoord` is set (not conformant), which now also
+  applies here, not only to `supported_claims`.
+- `VerificationOptions::client_altitude(meters)` checks the `catgeoalt`
+  claim (4.6.17): the altitude must be within the claim's altitude plus or
+  minus its deviation, inclusive.
+- Both claims are ignored without their option, as for the other claims
+  recipients MAY support, and claims in a coordinate system other than WGS84
+  (a CRS wrapper) are `Error::MalformedClaim`.
 
 ## [0.8.2] - 2026-12-07
 

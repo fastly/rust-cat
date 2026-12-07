@@ -77,6 +77,18 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| type_error(&format!("{}: must be a boolean", self.path(key))))
     }
 
+    /// A JavaScript number, any value (range checks are the caller's)
+    pub(crate) fn number(&self, key: &str) -> Result<Option<f64>> {
+        let value = self.get(key)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| type_error(&format!("{}: must be a number", self.path(key))))
+    }
+
     pub(crate) fn uint(&self, key: &str) -> Result<Option<u64>> {
         let value = self.get(key)?;
         if value.is_undefined() {

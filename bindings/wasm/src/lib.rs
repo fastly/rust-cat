@@ -489,14 +489,32 @@ export interface VerifyOptions {
    */
   clientGeohash?: string;
   /**
+   * The client's WGS84 latitude and longitude, in decimal degrees, to check
+   * the catgeocoord claim against; ignored without it. The client must be
+   * within one of the claim's circles, measured along the WGS84 geodesic,
+   * or the token throws `InvalidGeoClaim`. An unencrypted catgeocoord, as
+   * every token from this library is, throws `MalformedClaim` unless
+   * `allowUnencryptedCatgeocoord` is set, as does one in another coordinate
+   * system. Out-of-range coordinates throw a `TypeError`.
+   */
+  clientLocation?: { latitude: number; longitude: number };
+  /**
+   * The client's altitude in meters above the WGS84 datum, to check the
+   * catgeoalt claim against; ignored without it. Outside the claim's
+   * altitude plus or minus its deviation (inclusive), the token throws
+   * `InvalidGeoClaim`.
+   */
+  clientAltitude?: number;
+  /**
    * Accept geohash claims with geohashes longer than 4 characters. **Not
    * CTA-5007-B conformant**: 4.6.16 requires them to be encrypted.
    */
   allowUnencryptedPreciseGeohash?: boolean;
   /**
-   * Accept a catgeocoord claim that isn't encrypted, when catgeocoord is in
-   * `supportedClaims`. **Not CTA-5007-B conformant**: 4.6.15 has recipients
-   * treat such a request as invalid, and these tokens aren't encrypted.
+   * Accept a catgeocoord claim that isn't encrypted, when it's checked: with
+   * `clientLocation`, or when catgeocoord is in `supportedClaims`. **Not
+   * CTA-5007-B conformant**: 4.6.15 has recipients treat such a request as
+   * invalid, and these tokens aren't encrypted.
    */
   allowUnencryptedCatgeocoord?: boolean;
   /**
@@ -1318,6 +1336,8 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "clientCountry",
             "clientRegion",
             "clientGeohash",
+            "clientLocation",
+            "clientAltitude",
             "allowUnencryptedPreciseGeohash",
             "allowUnencryptedCatgeocoord",
             "notRelevant",
@@ -1490,6 +1510,23 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     }
     if let Some(geohash) = fields.string("clientGeohash")? {
         options = options.client_geohash(geohash);
+    }
+    if let Some(location) = Fields::optional(
+        &fields.get("clientLocation")?,
+        "options.clientLocation",
+        &["latitude", "longitude"],
+    )? {
+        let coordinate = |key: &str| {
+            location.number(key)?.ok_or_else(|| {
+                type_error(&format!(
+                    "options.clientLocation.{key}: a number is required"
+                ))
+            })
+        };
+        options = options.client_location(coordinate("latitude")?, coordinate("longitude")?);
+    }
+    if let Some(altitude) = fields.number("clientAltitude")? {
+        options = options.client_altitude(altitude);
     }
     if let Some(v) = fields.boolean("allowUnencryptedPreciseGeohash")? {
         options = options.allow_unencrypted_precise_geohash(v);

@@ -1597,6 +1597,37 @@ test("cattpk is checked against clientCertificateKeys", () => {
   throwsCat(() => decodeToken(bad).checkWellFormed({ clientCertificateKeys: [other] }), "MalformedClaim", "cattpk");
 });
 
+test("catgeocoord and catgeoalt are checked against clientLocation and clientAltitude", () => {
+  const sign = (claims) =>
+    signToken({ alg: "HS256", claims: new Map(claims), allowUnencryptedCatgeocoord: true }, HMAC_KEY);
+  const verify = (token, options) => verifyToken(token, "HS256", HMAC_KEY, options);
+
+  // 50 km around central San Francisco
+  const coord = sign([[ClaimKey.Catgeocoord, [[37.7749, -122.4194, 50000]]]]);
+  const at = (latitude, longitude) => ({ clientLocation: { latitude, longitude }, allowUnencryptedCatgeocoord: true });
+  verify(coord); // ignored without the location
+  verify(coord, at(37.8044, -122.2712)); // Oakland
+  throwsCat(() => verify(coord, at(37.3382, -121.8863)), "InvalidGeoClaim"); // San Jose
+  // Unencrypted, so malformed without the opt-out
+  throwsCat(() => verify(coord, { clientLocation: { latitude: 37.8, longitude: -122.3 } }), "MalformedClaim", "catgeocoord");
+  assert.throws(
+    () => verify(coord, at(91, 0)),
+    (e) => e instanceof TypeError && /^options: clientLocation: /.test(e.message),
+  );
+  assert.throws(() => verify(coord, { clientLocation: { latitude: 1 } }), TypeError);
+  assert.throws(() => verify(coord, { clientLocation: { latitude: "1", longitude: 2 } }), TypeError);
+  assert.throws(() => verify(coord, { clientLocation: [37, -122] }), TypeError);
+
+  // 0 m to 400 m
+  const alt = sign([[ClaimKey.Catgeoalt, [200, 200]]]);
+  verify(alt);
+  verify(alt, { clientAltitude: 0 });
+  verify(alt, { clientAltitude: 400 });
+  throwsCat(() => verify(alt, { clientAltitude: 400.5 }), "InvalidGeoClaim");
+  assert.throws(() => verify(alt, { clientAltitude: NaN }), TypeError);
+  assert.throws(() => verify(alt, { clientAltitude: "10" }), TypeError);
+});
+
 test("catalpn, catgeoiso3166 and geohash are checked only when their context is given", () => {
   const enc = (s) => new TextEncoder().encode(s);
   const sign = (claims, extra = {}) => signToken({ alg: "HS256", claims: new Map(claims), ...extra }, HMAC_KEY);
