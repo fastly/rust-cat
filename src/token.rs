@@ -638,6 +638,26 @@ impl Token {
             check_cnf_shape(cnf)?;
         }
         self.dpop_settings()?;
+        // Counted before any regex is compiled
+        let mut regexes = RegexBudget {
+            used: 0,
+            max: options.max_regexes,
+        };
+        const VERIFIER_LIMIT: &str = "this verification accepts (VerificationOptions::max_regexes)";
+        if options.supported_claims.contains(&cat_keys::CATIF) {
+            if let Some(catif) = claim(cat_keys::CATIF) {
+                regexes.spend(regexes_in_catif(catif), "catif", VERIFIER_LIMIT)?;
+            }
+        }
+        for restrictive in options.restrictive_claims() {
+            let read = restrictive.checked
+                || !(restrictive.exempt || options.not_relevant.contains(&restrictive.key));
+            if let (true, cat_keys::CATU | cat_keys::CATH, Some(value)) =
+                (read, restrictive.key, claim(restrictive.label))
+            {
+                regexes.spend(regexes_in_claim(value), restrictive.name, VERIFIER_LIMIT)?;
+            }
+        }
         self.check_supported_claims(options)?;
 
         for restrictive in options.restrictive_claims() {
@@ -1842,6 +1862,9 @@ pub struct VerificationOptions {
     /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
     /// this is `true`: see [`VerificationOptions::dpop_verified`].
     pub dpop_verified: bool,
+    /// The most `catu` and `cath` regexes a token may hold: see
+    /// [`VerificationOptions::max_regexes`]
+    pub max_regexes: usize,
 }
 
 impl Default for VerificationOptions {
@@ -2043,6 +2066,7 @@ impl VerificationOptions {
             moqt_revalidation: MoqtRevalidation::Unsupported,
             moqt_claim_labels: MoqtClaimLabels::default(),
             dpop_verified: false,
+            max_regexes: DEFAULT_MAX_REGEXES,
         }
     }
 
@@ -2630,6 +2654,48 @@ impl VerificationOptions {
         self.dpop_verified = verified;
         self
     }
+
+    /// Set the most regexes (match type 4) a token's `catu` and `cath`
+    /// claims may hold between them, counting those in `catif` token
+    /// templates when `catif` is in
+    /// [`VerificationOptions::supported_claims`] (default
+    /// [`DEFAULT_MAX_REGEXES`])
+    ///
+    /// CTA-5007-B 4.6.10 has recipients limit the computation a regex claim
+    /// can consume. Each pattern is already limited in length and compiled
+    /// size, but a `cath` claim can list any number of headers, each with its
+    /// own regex, and every one is compiled when the token is checked. A
+    /// token holding more than this is rejected with `Error::MalformedClaim`,
+    /// by [`Token::check_well_formed`] too, before any of its regexes is
+    /// compiled. Only the claims this verification reads are counted: not a
+    /// claim in [`VerificationOptions::not_relevant`], for example.
+    ///
+    /// ```
+    /// use common_access_token::{cath, catu, Algorithm, Error, TokenBuilder, VerificationOptions};
+    ///
+    /// // Two headers, each matched with a regex
+    /// let claim = cath::create([
+    ///     ("x-a", catu::regex_match("^a+$", vec![])),
+    ///     ("x-b", catu::regex_match("^b+$", vec![])),
+    /// ])
+    /// .unwrap();
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(common_access_token::cat_keys::CATH, claim)
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// let options = VerificationOptions::new().request_headers([("x-a", "a"), ("x-b", "b")]);
+    /// token.verify_claims(&options).unwrap();
+    /// assert!(matches!(
+    ///     token.verify_claims(&options.max_regexes(1)),
+    ///     Err(Error::MalformedClaim { claim, .. }) if claim == "cath"
+    /// ));
+    /// ```
+    pub fn max_regexes(mut self, max: usize) -> Self {
+        self.max_regexes = max;
+        self
+    }
 }
 
 /// The name of a [`cat_keys`] constant. Called in const blocks, so a key
@@ -2990,7 +3056,11 @@ impl TokenBuilder {
     ///   and that claim doesn't parse, the `moqt-reval` claim doesn't parse,
     ///   or `catreplay` is 1 without both `cti` and `exp`:
     ///   draft-ietf-moq-c4m-02 §3 makes such a token single-connection, and
-    ///   MoQ verifiers reject it.
+    ///   MoQ verifiers reject it;
+    /// - the `catu` and `cath` claims, with those in `catif` token templates,
+    ///   hold more than [`DEFAULT_MAX_REGEXES`] regexes between them, which
+    ///   verifiers with the default
+    ///   [`VerificationOptions::max_regexes`] reject.
     ///
     /// Other claims are signed as given. The registered claims are always
     /// checked (see [`TokenBuilder::sign`]).
@@ -3189,6 +3259,32 @@ impl TokenBuilder {
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
         if self.validate_claims {
+            // Verifiers with the default options reject a token holding more
+            // regexes than this, counting catif's templates for one that
+            // supports catif. Counted first, as validating compiles them.
+            use crate::constants::cat_keys;
+            let mut regexes = RegexBudget {
+                used: 0,
+                max: DEFAULT_MAX_REGEXES,
+            };
+            for (key, name) in [
+                (cat_keys::CATU, "catu"),
+                (cat_keys::CATH, "cath"),
+                (cat_keys::CATIF, "catif"),
+            ] {
+                if let Some(value) = claims.custom.get(&MapKey::from(key)) {
+                    let count = if key == cat_keys::CATIF {
+                        regexes_in_catif(value)
+                    } else {
+                        regexes_in_claim(value)
+                    };
+                    regexes.spend(
+                        count,
+                        name,
+                        "verifiers accept by default (DEFAULT_MAX_REGEXES)",
+                    )?;
+                }
+            }
             let mut moqt_labels = self.moqt_labels;
             moqt_labels.push(crate::constants::moqt_keys::MOQT);
             claims.validate(&crate::claims::ValidateOptions {
@@ -4048,6 +4144,97 @@ pub const MAX_CATU_REGEX_SIZE: usize = 64 * 1024;
 
 /// The deepest nesting of groups and repetitions in a CATU regular expression
 pub const MAX_CATU_REGEX_NEST: u32 = 32;
+
+/// The default for [`VerificationOptions::max_regexes`]: the most regexes a
+/// token's `catu` and `cath` claims may hold between them
+///
+/// [`TokenBuilder::validate_claims`] refuses to sign a token holding more, as
+/// verifiers with the default options would reject it.
+pub const DEFAULT_MAX_REGEXES: usize = 32;
+
+/// How many regexes a `catu` or `cath` claim value holds: the entries under
+/// match type 4 in each component's or header's match map
+///
+/// A value of the wrong shape counts what it can; parsing reports the shape.
+fn regexes_in_claim(value: &CborValue) -> usize {
+    let regex = MapKey::from(crate::constants::match_types::REGEX);
+    match value {
+        CborValue::Map(map) => map
+            .values()
+            .filter(|conditions| matches!(conditions, CborValue::Map(m) if m.contains_key(&regex)))
+            .count(),
+        _ => 0,
+    }
+}
+
+/// How many regexes the token templates of a `catif` claim hold: the
+/// `catu` and `cath` claims of each claim set (a `Part::Token`) in an
+/// action's header values, and of the `catif` claims those carry in turn
+///
+/// Only that structure is followed, so other claims' payloads, even ones
+/// that happen to use the `catu` or `cath` keys inside, aren't counted. A
+/// value of the wrong shape counts what it can; parsing reports the shape.
+fn regexes_in_catif(value: &CborValue) -> usize {
+    let CborValue::Map(actions) = value else {
+        return 0;
+    };
+    actions
+        .values()
+        .map(|action| match action {
+            // [status, ? {header name: value}, ? kid]
+            CborValue::Array(action) => match action.get(1) {
+                Some(CborValue::Map(headers)) => headers
+                    .values()
+                    .map(|header| match header {
+                        CborValue::Array(parts) => parts
+                            .iter()
+                            .map(|part| match part {
+                                CborValue::Map(claims) => regexes_in_claim_set(claims),
+                                _ => 0,
+                            })
+                            .sum(),
+                        _ => 0,
+                    })
+                    .sum(),
+                _ => 0,
+            },
+            _ => 0,
+        })
+        .sum()
+}
+
+/// How many regexes a claim set's `catu` and `cath` claims hold, with those
+/// in its `catif` claim's templates
+fn regexes_in_claim_set(claims: &HeaderMap) -> usize {
+    use crate::constants::cat_keys;
+    let claim = |key: i32| claims.get(&MapKey::from(key));
+    claim(cat_keys::CATU).map_or(0, regexes_in_claim)
+        + claim(cat_keys::CATH).map_or(0, regexes_in_claim)
+        + claim(cat_keys::CATIF).map_or(0, regexes_in_catif)
+}
+
+/// The regexes a check may compile, counted claim by claim against a limit
+struct RegexBudget {
+    used: usize,
+    max: usize,
+}
+
+impl RegexBudget {
+    /// Count `regexes` from `claim`, failing once the total exceeds the limit
+    fn spend(&mut self, regexes: usize, claim: &str, limit: &str) -> Result<(), Error> {
+        self.used = self.used.saturating_add(regexes);
+        if self.used > self.max {
+            return Err(Error::malformed(
+                claim,
+                format!(
+                    "the token holds at least {} catu and cath regexes, more than the {} {limit}",
+                    self.used, self.max
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 thread_local! {

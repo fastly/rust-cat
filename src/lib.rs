@@ -231,6 +231,8 @@ mod tests_moqt;
 #[cfg(test)]
 mod tests_names;
 #[cfg(test)]
+mod tests_regex_limit;
+#[cfg(test)]
 mod tests_restrictive;
 #[cfg(test)]
 mod tests_supported_claims;

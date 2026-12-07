@@ -531,6 +531,23 @@ test("a typed catu claim is checked against the uri", () => {
   );
 });
 
+test("maxRegexes limits the catu and cath regexes in a token", () => {
+  const cathOf = (n) => Object.fromEntries([...Array(n).keys()].map((i) => [`x-${i}`, { regex: "^v$" }]));
+  const headersOf = (n) => Object.fromEntries([...Array(n).keys()].map((i) => [`x-${i}`, "v"]));
+  // 32 is the default, so signToken accepts 32 and refuses 33
+  const bytes = signToken({ alg: "HS256", cath: cathOf(32) }, HMAC_KEY);
+  verifyToken(bytes, "HS256", HMAC_KEY, { headers: headersOf(32) });
+  throwsCat(() => signToken({ alg: "HS256", cath: cathOf(33) }, HMAC_KEY), "MalformedClaim", "cath");
+  // A lower limit rejects the token, before compiling its regexes
+  assert.throws(
+    () => verifyToken(bytes, "HS256", HMAC_KEY, { headers: headersOf(32), maxRegexes: 31 }),
+    (e) => e.code === "MalformedClaim" && e.claim === "cath" && /more than the 31 .*\(maxRegexes\)/.test(e.message),
+  );
+  const token = decodeToken(bytes);
+  throwsCat(() => token.checkWellFormed({ headers: headersOf(32), maxRegexes: 0 }), "MalformedClaim", "cath");
+  assert.throws(() => token.verifyClaims({ maxRegexes: -1 }), TypeError);
+});
+
 test("regexes with undefined repetition are rejected", () => {
   // CTA-5007-B cites IEEE Std 1003.1-2017 ERE, which leaves a repetition
   // operator straight after another, or with nothing to repeat, undefined.

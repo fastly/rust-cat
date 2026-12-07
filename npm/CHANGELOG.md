@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A token whose `catu` and `cath` claims hold more than 32 regexes between
+  them, counting `catif` token templates when `catif` is in
+  `supportedClaims`, throws `MalformedClaim` from `verifyToken`,
+  `verifyClaims` and `checkWellFormed`, and `signToken` refuses it. A
+  `cath` claim can list any number of headers, each with a regex compiled
+  on every check.
+
+### Added
+
+- The `maxRegexes` verify option sets that limit.
+
 ## [0.8.2] - 2026-12-07
 
 Built from `common-access-token` 0.8.2, and the first version published
