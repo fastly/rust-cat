@@ -156,8 +156,8 @@ pub enum Error {
     InvalidTlsKeyClaim(String),
 
     /// The client's location doesn't satisfy the token's geographic claim
-    /// (`catgeoiso3166` or `geohash`, CTA-5007-B 4.6.14, 4.6.16). A
-    /// malformed claim is [`Error::MalformedClaim`].
+    /// (`catgeoiso3166`, `catgeocoord`, `geohash` or `catgeoalt`, CTA-5007-B
+    /// 4.6.14-4.6.17). A malformed claim is [`Error::MalformedClaim`].
     #[error("Invalid geographic claim: {0}")]
     InvalidGeoClaim(String),
 

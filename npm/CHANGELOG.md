@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the public keys (DER SPKI) of the client's certificate chain. A
   token whose `cattpk` isn't one of them, or any `cattpk` token with `[]`,
   throws the new `InvalidTlsKeyClaim`.
+- The `clientLocation` (`{ latitude, longitude }`) and `clientAltitude`
+  verify options check the `catgeocoord` and `catgeoalt` claims. Unencrypted
+  `catgeocoord` needs `allowUnencryptedCatgeocoord` (not conformant), which
+  now applies to `clientLocation` too.
 
 ## [0.8.2] - 2026-12-07
 

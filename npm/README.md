@@ -107,6 +107,8 @@ Options:
 | `alpn` | the TLS ALPN, checked against `catalpn` (which is ignored without it): a string or `Uint8Array`, `null` if over TLS but unknown, `false` if not over TLS. Unknown and no-TLS reject a `catalpn` token (`InvalidAlpnClaim`) |
 | `clientCountry`, `clientRegion` | the client's ISO 3166 country (`"US"`) and region (`"CA"`), checked against `catgeoiso3166` (ignored without them). A country code matches any of its regions; a region code needs that region (`InvalidGeoClaim`) |
 | `clientCertificateKeys` | the public keys (DER SubjectPublicKeyInfo, `Uint8Array`s) of the certificates in the client's TLS chain, checked against `cattpk` (ignored without it) byte for byte; `[]` for no certificate or no TLS. A mismatch throws `InvalidTlsKeyClaim` |
+| `clientLocation` | `{ latitude, longitude }`, the client's WGS84 location, checked against `catgeocoord` (ignored without it): the client must be within one of its circles (`InvalidGeoClaim`). Unencrypted `catgeocoord` throws `MalformedClaim` unless `allowUnencryptedCatgeocoord` |
+| `clientAltitude` | the client's altitude in meters, checked against `catgeoalt` (ignored without it): within altitude ± deviation (`InvalidGeoClaim`) |
 | `clientGeohash` | the client's geohash, checked against `geohash` (ignored without it) by prefix. Claim geohashes longer than 4 characters, or CRS-wrapped, are rejected (`MalformedClaim`); a client outside the claim with `InvalidGeoClaim` |
 | `allowUnencryptedPreciseGeohash` | accept `geohash` claims longer than 4 characters — **not CTA-5007-B conformant** |
 | `clientIp`, `clientAsn` | the client's IP address and ASN, checked against `catnip` |

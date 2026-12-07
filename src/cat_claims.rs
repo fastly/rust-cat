@@ -2741,6 +2741,120 @@ pub mod catgeocoord {
         }
         Err(Error::malformed("catgeocoord", message))
     }
+
+    /// Checks a CATGEOCOORD claim (CTA-5007-B 4.6.15) against the client's
+    /// WGS84 latitude and longitude, failing with `Error::InvalidGeoClaim`
+    /// when the client is in none of its circles
+    ///
+    /// The claim's shape, CRS and encryption are checked first, by the
+    /// caller.
+    pub(crate) fn verify(value: &CborValue, latitude: f64, longitude: f64) -> Result<(), Error> {
+        validate_shape(value)?;
+        let CborValue::Array(locations) = value else {
+            unreachable!("validate_shape accepts only an array");
+        };
+        let within = locations.iter().any(|location| {
+            let CborValue::Array(parts) = location else {
+                return false;
+            };
+            let [lat, lon, radius] = parts.as_slice() else {
+                return false;
+            };
+            match (read_number(lat), read_number(lon), read_number(radius)) {
+                (Some(lat), Some(lon), Some(radius)) => {
+                    match geodesic_distance(latitude, longitude, lat, lon) {
+                        Some(distance) => distance <= radius,
+                        // Nearly antipodal: farther than any radius short of
+                        // the longest possible geodesic
+                        None => radius >= MAX_GEODESIC,
+                    }
+                }
+                _ => false,
+            }
+        });
+        if within {
+            Ok(())
+        } else {
+            Err(Error::InvalidGeoClaim(
+                "catgeocoord: the client isn't within any of the token's locations".to_string(),
+            ))
+        }
+    }
+
+    /// The WGS84 ellipsoid's semi-major axis, in meters
+    const WGS84_A: f64 = 6_378_137.0;
+    /// The WGS84 ellipsoid's flattening
+    const WGS84_F: f64 = 1.0 / 298.257_223_563;
+    /// No geodesic on WGS84 is longer than half the equator, in meters
+    const MAX_GEODESIC: f64 = std::f64::consts::PI * WGS84_A;
+
+    /// The distance in meters between two points on the WGS84 ellipsoid,
+    /// along the geodesic (Vincenty's inverse formula, accurate to well
+    /// under a millimeter), or `None` for nearly antipodal points, where the
+    /// formula doesn't converge
+    pub(crate) fn geodesic_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> Option<f64> {
+        let (a, f) = (WGS84_A, WGS84_F);
+        let b = a * (1.0 - f);
+        // The longitude difference, wrapped into -180 to 180 degrees so a
+        // short way across the antimeridian stays short
+        let l = ((lon2 - lon1 + 180.0).rem_euclid(360.0) - 180.0).to_radians();
+        // Reduced latitudes
+        let u1 = ((1.0 - f) * lat1.to_radians().tan()).atan();
+        let u2 = ((1.0 - f) * lat2.to_radians().tan()).atan();
+        let (sin_u1, cos_u1) = u1.sin_cos();
+        let (sin_u2, cos_u2) = u2.sin_cos();
+
+        let mut lambda = l;
+        for _ in 0..200 {
+            let (sin_lambda, cos_lambda) = lambda.sin_cos();
+            let sin_sigma = ((cos_u2 * sin_lambda).powi(2)
+                + (cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lambda).powi(2))
+            .sqrt();
+            if sin_sigma == 0.0 {
+                return Some(0.0); // the same point
+            }
+            let cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lambda;
+            let sigma = sin_sigma.atan2(cos_sigma);
+            let sin_alpha = cos_u1 * cos_u2 * sin_lambda / sin_sigma;
+            let cos_sq_alpha = 1.0 - sin_alpha * sin_alpha;
+            // On the equator, cos²α is 0 and the term isn't used
+            let cos_2sigma_m = if cos_sq_alpha == 0.0 {
+                0.0
+            } else {
+                cos_sigma - 2.0 * sin_u1 * sin_u2 / cos_sq_alpha
+            };
+            let c = f / 16.0 * cos_sq_alpha * (4.0 + f * (4.0 - 3.0 * cos_sq_alpha));
+            let previous = lambda;
+            lambda = l
+                + (1.0 - c)
+                    * f
+                    * sin_alpha
+                    * (sigma
+                        + c * sin_sigma
+                            * (cos_2sigma_m
+                                + c * cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m)));
+            if (lambda - previous).abs() < 1e-12 {
+                let u_sq = cos_sq_alpha * (a * a - b * b) / (b * b);
+                let big_a = 1.0
+                    + u_sq / 16384.0 * (4096.0 + u_sq * (-768.0 + u_sq * (320.0 - 175.0 * u_sq)));
+                let big_b = u_sq / 1024.0 * (256.0 + u_sq * (-128.0 + u_sq * (74.0 - 47.0 * u_sq)));
+                let delta_sigma = big_b
+                    * sin_sigma
+                    * (cos_2sigma_m
+                        + big_b / 4.0
+                            * (cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m)
+                                - big_b / 6.0
+                                    * cos_2sigma_m
+                                    * (-3.0 + 4.0 * sin_sigma * sin_sigma)
+                                    * (-3.0 + 4.0 * cos_2sigma_m * cos_2sigma_m)));
+                return Some(b * big_a * (sigma - delta_sigma));
+            }
+            if !lambda.is_finite() || lambda.abs() > std::f64::consts::PI {
+                return None;
+            }
+        }
+        None
+    }
 }
 
 /// Helpers for creating CATGEOALT (Common Access Token Altitude) claims
@@ -2791,6 +2905,27 @@ pub mod catgeoalt {
             other => Err(invalid(format!(
                 "expected [altitude, deviation], got {other:?}"
             ))),
+        }
+    }
+
+    /// Checks a CATGEOALT claim (CTA-5007-B 4.6.17) against the client's
+    /// altitude in meters, failing with `Error::InvalidGeoClaim` outside
+    /// altitude ± deviation (inclusive)
+    pub(crate) fn verify(value: &CborValue, client_altitude: f64) -> Result<(), Error> {
+        validate(value)?;
+        let CborValue::Array(parts) = value else {
+            unreachable!("validate accepts only an array once unwrapped, and the caller refuses CRS wrappers");
+        };
+        let (Some(altitude), Some(deviation)) = (read_number(&parts[0]), read_number(&parts[1]))
+        else {
+            unreachable!("validate checks both are numbers");
+        };
+        if (altitude - deviation..=altitude + deviation).contains(&client_altitude) {
+            Ok(())
+        } else {
+            Err(Error::InvalidGeoClaim(format!(
+                "catgeoalt: the client's altitude isn't within {deviation} m of {altitude} m"
+            )))
         }
     }
 }

@@ -525,6 +525,19 @@ impl Token {
                 options.allow_unencrypted_precise_geohash,
             )?;
         }
+        if let (Some((latitude, longitude)), Some(claim)) = (
+            options.client_location,
+            self.claims.custom.get(&MapKey::from(cat_keys::CATGEOCOORD)),
+        ) {
+            // Its format, CRS and encryption were checked above
+            crate::cat_claims::catgeocoord::verify(claim, latitude, longitude)?;
+        }
+        if let (Some(altitude), Some(claim)) = (
+            options.client_altitude,
+            self.claims.custom.get(&MapKey::from(cat_keys::CATGEOALT)),
+        ) {
+            crate::cat_claims::catgeoalt::verify(claim, altitude)?;
+        }
 
         if options.verify_catreplay {
             self.verify_catreplay_claim(options)?;
@@ -697,6 +710,12 @@ impl Token {
         if let (Some(_), Some(value)) = (&options.client_geohash, claim(cat_keys::GEOHASH)) {
             geohash::check(value, options.allow_unencrypted_precise_geohash)?;
         }
+        if let (Some(_), Some(value)) = (&options.client_location, claim(cat_keys::CATGEOCOORD)) {
+            check_catgeocoord_as_recipient(value, options)?;
+        }
+        if let (Some(_), Some(value)) = (&options.client_altitude, claim(cat_keys::CATGEOALT)) {
+            check_catgeoalt_as_recipient(value)?;
+        }
         if options.verify_catreplay {
             if let Some(value) = claim(cat_keys::CATREPLAY) {
                 crate::cat_claims::catreplay::validate(value)?;
@@ -738,21 +757,7 @@ impl Token {
                 // valid.
                 crate::cat_claims::catr::check(value)?;
             } else if key == cat_keys::CATGEOCOORD {
-                // Its format, then 4.6.15's rules for recipients: only WGS84,
-                // and the claim must be encrypted. The message names the
-                // verifier's opt-out rather than the signer's.
-                crate::cat_claims::catgeocoord::validate(value, true, false)?;
-                refuse_crs_wrapper(value, "catgeocoord", "4.6.15")?;
-                if !options.allow_unencrypted_catgeocoord {
-                    return Err(Error::malformed(
-                        "catgeocoord",
-                        "CTA-5007-B 4.6.15 has a recipient treat a catgeocoord claim that \
-                         isn't conveyed in an encrypted claim as invalid, and this crate's \
-                         tokens aren't encrypted; \
-                         VerificationOptions::allow_unencrypted_catgeocoord is the \
-                         non-conformant opt-out",
-                    ));
-                }
+                check_catgeocoord_as_recipient(value, options)?;
             } else {
                 if key == cat_keys::CATGEOALT {
                     refuse_crs_wrapper(value, "catgeoalt", "4.6.17")?;
@@ -1815,12 +1820,19 @@ pub struct VerificationOptions {
     /// The client's geohash, for the `geohash` check; `None` skips it (see
     /// [`VerificationOptions::client_geohash`])
     pub client_geohash: Option<String>,
+    /// The client's WGS84 latitude and longitude, in decimal degrees, for
+    /// the `catgeocoord` check; `None` skips it (see
+    /// [`VerificationOptions::client_location`])
+    pub client_location: Option<(f64, f64)>,
+    /// The client's altitude in meters, for the `catgeoalt` check; `None`
+    /// skips it (see [`VerificationOptions::client_altitude`])
+    pub client_altitude: Option<f64>,
     /// Accept `geohash` members longer than 4 characters. **Not CTA-5007-B
     /// conformant**: see
     /// [`VerificationOptions::allow_unencrypted_precise_geohash`].
     pub allow_unencrypted_precise_geohash: bool,
-    /// Accept an unencrypted `catgeocoord` claim when it's listed in
-    /// `supported_claims`. **Not CTA-5007-B conformant**: see
+    /// Accept an unencrypted `catgeocoord` claim when it's checked. **Not
+    /// CTA-5007-B conformant**: see
     /// [`VerificationOptions::allow_unencrypted_catgeocoord`].
     pub allow_unencrypted_catgeocoord: bool,
     /// Verify CAT-specific HTTP methods claim (CATM) against provided method
@@ -1982,6 +1994,21 @@ impl VerificationOptions {
                 ))
             })?;
         }
+        if let Some((latitude, longitude)) = self.client_location {
+            if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+                return Err(Error::InvalidOptions(format!(
+                    "client_location: ({latitude}, {longitude}) isn't a latitude from -90 to 90 \
+                     and a longitude from -180 to 180"
+                )));
+            }
+        }
+        if let Some(altitude) = self.client_altitude {
+            if !altitude.is_finite() {
+                return Err(Error::InvalidOptions(format!(
+                    "client_altitude: {altitude} isn't a finite number of meters"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2074,6 +2101,8 @@ impl VerificationOptions {
             client_country: None,
             client_region: None,
             client_geohash: None,
+            client_location: None,
+            client_altitude: None,
             allow_unencrypted_precise_geohash: false,
             allow_unencrypted_catgeocoord: false,
             verify_catm: false,
@@ -2601,7 +2630,68 @@ impl VerificationOptions {
         self
     }
 
-    /// Accept a `catgeocoord` claim that isn't encrypted, when `catgeocoord`
+    /// Check the CATGEOCOORD claim (CTA-5007-B 4.6.15) against the client's
+    /// WGS84 latitude and longitude, in decimal degrees
+    ///
+    /// Recipients MAY support `catgeocoord`, so it's checked only when this
+    /// is given; otherwise it's ignored. Once given, the client must be
+    /// within one of the claim's circles: no farther from its center, along
+    /// the WGS84 geodesic, than its radius in meters. Otherwise the token is
+    /// rejected with `Error::InvalidGeoClaim`.
+    ///
+    /// 4.6.15 also has a recipient treat an unencrypted `catgeocoord` claim
+    /// as invalid, and this crate's tokens aren't encrypted, so a token
+    /// carrying one is rejected with `Error::MalformedClaim` unless
+    /// [`VerificationOptions::allow_unencrypted_catgeocoord`] is set, as is
+    /// one in a coordinate system other than WGS84 (a CRS wrapper, tag 279).
+    /// A latitude outside -90 to 90 or a longitude outside -180 to 180 is
+    /// `Error::InvalidOptions`. How the recipient locates the client is up
+    /// to it.
+    ///
+    /// ```
+    /// use common_access_token::{cat_keys, catgeocoord, Algorithm, Error, TokenBuilder, VerificationOptions};
+    ///
+    /// // Within 50 km of central San Francisco
+    /// let claim = catgeocoord::create([catgeocoord::Location::new(37.7749, -122.4194, 50_000)]).unwrap();
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .allow_unencrypted_catgeocoord(true)
+    ///     .custom_cbor(cat_keys::CATGEOCOORD, claim)
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// let at = |lat, lon| {
+    ///     token.verify_claims(
+    ///         &VerificationOptions::new()
+    ///             .allow_unencrypted_catgeocoord(true)
+    ///             .client_location(lat, lon),
+    ///     )
+    /// };
+    /// at(37.8044, -122.2712).unwrap(); // Oakland, about 13 km away
+    /// assert!(matches!(at(37.3382, -121.8863), Err(Error::InvalidGeoClaim(_)))); // San Jose, about 67 km
+    /// ```
+    pub fn client_location(mut self, latitude: f64, longitude: f64) -> Self {
+        self.client_location = Some((latitude, longitude));
+        self
+    }
+
+    /// Check the CATGEOALT claim (CTA-5007-B 4.6.17) against the client's
+    /// altitude, in meters above the WGS84 datum (negative below it)
+    ///
+    /// Recipients MAY support `catgeoalt`, so it's checked only when this is
+    /// given; otherwise it's ignored. Once given, the altitude must be
+    /// within the claim's altitude plus or minus its deviation, inclusive,
+    /// or the token is rejected with `Error::InvalidGeoClaim`. A claim in a
+    /// coordinate system other than WGS84 (a CRS wrapper, tag 279) is
+    /// `Error::MalformedClaim`, and an altitude that isn't finite
+    /// `Error::InvalidOptions`.
+    pub fn client_altitude(mut self, meters: f64) -> Self {
+        self.client_altitude = Some(meters);
+        self
+    }
+
+    /// Accept a `catgeocoord` claim that isn't encrypted, when it's checked:
+    /// with [`VerificationOptions::client_location`], or when `catgeocoord`
     /// is listed in [`VerificationOptions::supported_claims`]
     ///
     /// **Not CTA-5007-B conformant.** 4.6.15: "Recipients MUST consider a
@@ -2609,8 +2699,8 @@ impl VerificationOptions {
     /// an encrypted claim to be invalid", and this crate's tokens aren't
     /// encrypted, so a recipient that supports `catgeocoord` rejects every
     /// token carrying one (`Error::MalformedClaim`) unless this is set. It
-    /// has no effect unless `catgeocoord` is listed: a recipient that doesn't
-    /// support the claim ignores it (4.5). The verifying side of
+    /// has no effect when `catgeocoord` isn't checked: a recipient that
+    /// doesn't support the claim ignores it (4.5). The verifying side of
     /// [`TokenBuilder::allow_unencrypted_catgeocoord`].
     pub fn allow_unencrypted_catgeocoord(mut self, allow: bool) -> Self {
         self.allow_unencrypted_catgeocoord = allow;
@@ -2802,6 +2892,34 @@ struct RestrictiveClaim {
 /// is in, and CTA-5007-B (`section`) has a recipient reject a claim that
 /// indicates a coordinate system it doesn't support. An issuer mustn't wrap
 /// WGS84 itself, and a recipient may reject such an unnecessary wrapper.
+/// Check a `catgeocoord` claim as a recipient that supports it: its format,
+/// then 4.6.15's rules for recipients: only WGS84, and the claim must be
+/// encrypted. The message names the verifier's opt-out rather than the
+/// signer's.
+fn check_catgeocoord_as_recipient(
+    value: &CborValue,
+    options: &VerificationOptions,
+) -> Result<(), Error> {
+    crate::cat_claims::catgeocoord::validate(value, true, false)?;
+    refuse_crs_wrapper(value, "catgeocoord", "4.6.15")?;
+    if !options.allow_unencrypted_catgeocoord {
+        return Err(Error::malformed(
+            "catgeocoord",
+            "CTA-5007-B 4.6.15 has a recipient treat a catgeocoord claim that isn't conveyed \
+             in an encrypted claim as invalid, and this crate's tokens aren't encrypted; \
+             VerificationOptions::allow_unencrypted_catgeocoord is the non-conformant opt-out",
+        ));
+    }
+    Ok(())
+}
+
+/// Check a `catgeoalt` claim as a recipient that supports it: its format,
+/// in WGS84 only (4.6.17)
+fn check_catgeoalt_as_recipient(value: &CborValue) -> Result<(), Error> {
+    refuse_crs_wrapper(value, "catgeoalt", "4.6.17")?;
+    crate::cat_claims::catgeoalt::validate(value)
+}
+
 fn refuse_crs_wrapper(value: &CborValue, claim: &str, section: &str) -> Result<(), Error> {
     let wrapped = |v: &CborValue| matches!(v, CborValue::Tag(279, _));
     let members_wrapped = matches!(value, CborValue::Array(items) if items.iter().any(wrapped));
