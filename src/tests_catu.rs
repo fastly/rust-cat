@@ -629,6 +629,12 @@ fn regex_syntax_outside_posix_ere_is_rejected() {
         ("^/(?:v5)/", "(? groups"),
         ("^/(?P<v>v5)/", "(? groups"),
         ("^/v{,2}5", "{,n}"),
+        // The Rust engine reads `{1, 2}` as an interval, and `{1,2 }?` as a
+        // shortest-match one; POSIX leaves both undefined.
+        ("^/v5{1, 2}/", "doesn't begin an interval"),
+        ("^/ba{1,2 }?c$", "doesn't begin an interval"),
+        ("^/v5{x}", "doesn't begin an interval"),
+        ("^/v5{", "doesn't begin an interval"),
         ("^/v[[5]]/", "a [ in a bracket"),
         ("^/v[0-9&&5]/", "set operation"),
         ("^/v[0-9--4]/", "set operation"),

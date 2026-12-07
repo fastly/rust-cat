@@ -4021,7 +4021,9 @@ fn compile_catu_regex(
 ///   `\d` `\w` `\s` `\b` `\p{..}` `\x..` `\A` `\z` `\Q` and the like,
 ///   which aren't POSIX ERE, and back-references;
 /// - `(?` groups and flags (`(?i)`, `(?:..)`, named groups);
-/// - `{,n}`;
+/// - `{,n}`, and any other `{` that doesn't begin an interval `{m}` `{m,}`
+///   `{m,n}` (the Rust engine also reads `{1, 2}`, with spaces, as one);
+///   `\{` is a literal `{`;
 /// - a repetition operator (`*` `+` `?` or an interval) straight after
 ///   another (`*?` `+?` `??` `**` `a{2}*` `{m,n}?`), or with nothing to
 ///   repeat: first in the pattern, or right after `(`, `|` or `^`.
@@ -4079,17 +4081,19 @@ fn check_posix_ere(pattern: &str) -> Result<(), String> {
                 prev = Prev::Repetition;
             }
             '{' if chars.get(i + 1) == Some(&',') => return Err("{,n} isn't POSIX ERE".to_string()),
-            '{' => match interval_end(&chars, i) {
-                Some(end) => {
-                    repetition(&prev)?;
-                    i = end;
-                    prev = Prev::Repetition;
-                }
-                None => {
-                    i += 1;
-                    prev = Prev::Operand;
-                }
-            },
+            // A `{` that doesn't begin an interval is undefined in POSIX ERE,
+            // and the Rust engine reads more as one (`{1, 2}`, with spaces),
+            // so it has to be escaped (`\{`) to be a literal.
+            '{' => {
+                let end = interval_end(&chars, i).ok_or_else(|| {
+                    "a { that doesn't begin an interval ({m}, {m,} or {m,n}) isn't \
+                     POSIX ERE; escape it as \\{ for a literal"
+                        .to_string()
+                })?;
+                repetition(&prev)?;
+                i = end;
+                prev = Prev::Repetition;
+            }
             '[' => {
                 i = check_posix_bracket(&chars, i)?;
                 prev = Prev::Operand;

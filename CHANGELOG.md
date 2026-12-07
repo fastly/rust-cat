@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   specifies the ERE syntax of IEEE Std 1003.1-2017, whose section 9.4.6
   leaves these undefined. 0.8.1 accepted them with the Rust engine's
   meanings, such as `a+?` for a shortest match of one or more `a`, where
-  other recipients could read `(a+)?`. They're now `Error::MalformedClaim`
+  other recipients could read `(a+)?`. Also rejected: a `{` that doesn't
+  begin an interval `{m}`, `{m,}` or `{m,n}`, which POSIX leaves undefined
+  too, and which the Rust engine read as one when spaced (`{1, 2}`); a
+  literal brace is `\{`. They're now `Error::MalformedClaim`
   ("Unsupported CATU regex syntax") from `verify_claims`,
   `check_well_formed`, the claim builders and `TokenBuilder::sign` with
   `validate_claims`.
