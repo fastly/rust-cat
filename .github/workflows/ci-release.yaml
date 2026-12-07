@@ -4,7 +4,9 @@ name: Release
 # @fastly/common-access-token package to npm, when a version tag is pushed,
 # then creates the GitHub release.
 # Tags are plain versions (0.8.2, no "v"), and the crate and the npm package
-# share that version.
+# share that version. Tag the release PR's merge commit on main, so the
+# release's list of pull requests includes the release PR and starts after
+# the previous one.
 #
 # Both registries use trusted publishing: the job exchanges GitHub's OIDC
 # token for a short-lived publish token, so no registry token is stored in
@@ -20,9 +22,10 @@ name: Release
 #
 # The GitHub release is a separate job, run once both publishes succeed, so
 # that only it holds a token that can write to the repository. Its notes are
-# the version's sections of CHANGELOG.md and npm/CHANGELOG.md
-# (.github/scripts/release-notes.sh), which the publish job checks before
-# publishing anything.
+# the pull requests merged since the previous version, as GitHub lists them,
+# then the version's sections of CHANGELOG.md and npm/CHANGELOG.md
+# (.github/scripts/release-notes.sh). The publish job checks the CHANGELOG
+# sections before publishing anything.
 
 on:
   push:
@@ -160,6 +163,6 @@ jobs:
           echo "The $TAG release already exists; leaving it as it is"
           exit 0
         fi
-        .github/scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+        .github/scripts/release-notes.sh "$TAG" --pull-requests > "$RUNNER_TEMP/notes.md"
         gh release create "$TAG" --verify-tag --title "$TAG" \
           --notes-file "$RUNNER_TEMP/notes.md"
