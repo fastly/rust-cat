@@ -646,7 +646,7 @@ impl Token {
         const VERIFIER_LIMIT: &str = "this verification accepts (VerificationOptions::max_regexes)";
         if options.supported_claims.contains(&cat_keys::CATIF) {
             if let Some(catif) = claim(cat_keys::CATIF) {
-                regexes.spend(regexes_within(catif), "catif", VERIFIER_LIMIT)?;
+                regexes.spend(regexes_in_catif(catif), "catif", VERIFIER_LIMIT)?;
             }
         }
         for restrictive in options.restrictive_claims() {
@@ -3259,20 +3259,9 @@ impl TokenBuilder {
         let map = self.claims.to_map();
         let claims = Claims::try_from_map(&map)?;
         if self.validate_claims {
-            let mut moqt_labels = self.moqt_labels;
-            moqt_labels.push(crate::constants::moqt_keys::MOQT);
-            claims.validate(&crate::claims::ValidateOptions {
-                moqt_labels: &moqt_labels,
-                moqt_reval_labels: &self.moqt_reval_labels,
-                allow_precise_catnip: self.allow_precise_catnip,
-                allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
-                allow_precise_geohash: self.allow_precise_geohash,
-                in_catif_template: false,
-                catif_response: self.catif_response,
-            })?;
             // Verifiers with the default options reject a token holding more
             // regexes than this, counting catif's templates for one that
-            // supports catif.
+            // supports catif. Counted first, as validating compiles them.
             use crate::constants::cat_keys;
             let mut regexes = RegexBudget {
                 used: 0,
@@ -3285,7 +3274,7 @@ impl TokenBuilder {
             ] {
                 if let Some(value) = claims.custom.get(&MapKey::from(key)) {
                     let count = if key == cat_keys::CATIF {
-                        regexes_within(value)
+                        regexes_in_catif(value)
                     } else {
                         regexes_in_claim(value)
                     };
@@ -3296,6 +3285,17 @@ impl TokenBuilder {
                     )?;
                 }
             }
+            let mut moqt_labels = self.moqt_labels;
+            moqt_labels.push(crate::constants::moqt_keys::MOQT);
+            claims.validate(&crate::claims::ValidateOptions {
+                moqt_labels: &moqt_labels,
+                moqt_reval_labels: &self.moqt_reval_labels,
+                allow_precise_catnip: self.allow_precise_catnip,
+                allow_unencrypted_catgeocoord: self.allow_unencrypted_catgeocoord,
+                allow_precise_geohash: self.allow_precise_geohash,
+                in_catif_template: false,
+                catif_response: self.catif_response,
+            })?;
         }
         let payload_bytes = encode_map(&map)?;
         let baseline_payload_projection = claims.to_map();
@@ -4167,33 +4167,50 @@ fn regexes_in_claim(value: &CborValue) -> usize {
     }
 }
 
-/// How many regexes the `catu` and `cath` claims anywhere inside `value`
-/// hold, such as those in a `catif` claim's token templates
+/// How many regexes the token templates of a `catif` claim hold: the
+/// `catu` and `cath` claims of each claim set (a `Part::Token`) in an
+/// action's header values, and of the `catif` claims those carry in turn
 ///
-/// It counts every map entry under the `catu` or `cath` key at any depth.
-/// A `catif` claim's own keys are claim keys too (a `catu` key holds the
-/// action for a failed `catu`), but such an action isn't a map, so it counts
-/// nothing.
-fn regexes_within(value: &CborValue) -> usize {
+/// Only that structure is followed, so other claims' payloads, even ones
+/// that happen to use the `catu` or `cath` keys inside, aren't counted. A
+/// value of the wrong shape counts what it can; parsing reports the shape.
+fn regexes_in_catif(value: &CborValue) -> usize {
+    let CborValue::Map(actions) = value else {
+        return 0;
+    };
+    actions
+        .values()
+        .map(|action| match action {
+            // [status, ? {header name: value}, ? kid]
+            CborValue::Array(action) => match action.get(1) {
+                Some(CborValue::Map(headers)) => headers
+                    .values()
+                    .map(|header| match header {
+                        CborValue::Array(parts) => parts
+                            .iter()
+                            .map(|part| match part {
+                                CborValue::Map(claims) => regexes_in_claim_set(claims),
+                                _ => 0,
+                            })
+                            .sum(),
+                        _ => 0,
+                    })
+                    .sum(),
+                _ => 0,
+            },
+            _ => 0,
+        })
+        .sum()
+}
+
+/// How many regexes a claim set's `catu` and `cath` claims hold, with those
+/// in its `catif` claim's templates
+fn regexes_in_claim_set(claims: &HeaderMap) -> usize {
     use crate::constants::cat_keys;
-    match value {
-        CborValue::Map(map) => map
-            .iter()
-            .map(|(key, inner)| {
-                let own = if *key == MapKey::from(cat_keys::CATU)
-                    || *key == MapKey::from(cat_keys::CATH)
-                {
-                    regexes_in_claim(inner)
-                } else {
-                    0
-                };
-                own + regexes_within(inner)
-            })
-            .sum(),
-        CborValue::Array(items) => items.iter().map(regexes_within).sum(),
-        CborValue::Tag(_, inner) => regexes_within(inner),
-        _ => 0,
-    }
+    let claim = |key: i32| claims.get(&MapKey::from(key));
+    claim(cat_keys::CATU).map_or(0, regexes_in_claim)
+        + claim(cat_keys::CATH).map_or(0, regexes_in_claim)
+        + claim(cat_keys::CATIF).map_or(0, regexes_in_catif)
 }
 
 /// The regexes a check may compile, counted claim by claim against a limit

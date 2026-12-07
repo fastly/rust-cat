@@ -179,3 +179,48 @@ fn validate_claims_refuses_more_than_the_default_limit() {
         .map(drop);
     malformed(result, "catif");
 }
+
+#[test]
+fn validate_claims_counts_before_compiling() {
+    // Built outside the count: cath::create compiles its regexes to check them
+    let claim = cath_regexes(40);
+    let compiles = regex_compiles(|| {
+        let result = TokenBuilder::new()
+            .algorithm(Algorithm::HmacSha256)
+            .custom_cbor(cat_keys::CATH, claim)
+            .validate_claims()
+            .sign(KEY);
+        assert!(matches!(result, Err(Error::MalformedClaim { .. })));
+    });
+    assert_eq!(compiles, 0);
+}
+
+#[test]
+fn only_template_claim_sets_are_counted_in_catif() {
+    // A private claim in a template whose payload happens to use the cath key
+    // and match type 4 holds no regex
+    let lookalike = CborValue::map([(
+        cat_keys::CATH,
+        CborValue::map([("row", CborValue::map([(4, CborValue::Integer(0))]))]),
+    )]);
+    let claim = catif::create([(
+        cwt_keys::EXP,
+        Action::new(307).header("Location", vec![Part::token([(-70000, lookalike)])]),
+    )])
+    .unwrap();
+    let t = sign(&[(cat_keys::CATIF, claim)]);
+    let options = VerificationOptions::new()
+        .supported_claims([cat_keys::CATIF])
+        .max_regexes(0);
+    t.check_well_formed(&options).unwrap();
+
+    // Templates nested in a template's own catif claim are counted
+    let inner = catif_with_template(2);
+    let outer = catif::create([(
+        cwt_keys::EXP,
+        Action::new(307).header("Location", vec![Part::token([(cat_keys::CATIF, inner)])]),
+    )])
+    .unwrap();
+    let t = sign(&[(cat_keys::CATIF, outer)]);
+    malformed(t.check_well_formed(&options.max_regexes(1)), "catif");
+}
