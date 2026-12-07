@@ -49,6 +49,9 @@ pub struct Token {
     /// information, so an unmutated token still matches and keeps its
     /// byte-faithful signed bytes.
     baseline_payload_projection: Option<ClaimsMap>,
+    /// Whether `to_bytes` writes the CWT tag (61) before the COSE structure
+    /// tag. See [`Token::with_cwt_tag`].
+    cwt_tag: bool,
 }
 
 impl Token {
@@ -61,7 +64,47 @@ impl Token {
             original_payload_bytes: None,
             original_protected_bytes: None,
             baseline_payload_projection: None,
+            cwt_tag: true,
         }
+    }
+
+    /// Whether [`Token::to_bytes`] writes the CWT tag (61), which it does
+    /// unless [`TokenBuilder::cwt_tag`] or [`Token::with_cwt_tag`] turned it
+    /// off
+    ///
+    /// A decoded token reports `true` whether or not its encoding had the tag.
+    pub fn cwt_tag(&self) -> bool {
+        self.cwt_tag
+    }
+
+    /// Set whether [`Token::to_bytes`] writes the CWT tag (61) before the
+    /// COSE_Mac0 (17) or COSE_Sign1 (18) tag
+    ///
+    /// The tag is optional (RFC 8392 §6) and isn't covered by the signature or
+    /// MAC, so this works on a decoded token too: the token stays verifiable
+    /// either way. For tokens signed by [`TokenBuilder`], prefer
+    /// [`TokenBuilder::cwt_tag`].
+    ///
+    /// ```
+    /// use common_access_token::{Algorithm, RegisteredClaims, Token, TokenBuilder};
+    ///
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .registered_claims(RegisteredClaims::new().with_issuer("issuer"))
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    /// assert_eq!(&token.to_bytes().unwrap()[..3], &[0xd8, 0x3d, 0xd1]);
+    ///
+    /// let untagged = Token::from_bytes(&token.to_bytes().unwrap())
+    ///     .unwrap()
+    ///     .with_cwt_tag(false)
+    ///     .to_bytes()
+    ///     .unwrap();
+    /// assert_eq!(untagged[0], 0xd1); // COSE_Mac0
+    /// ```
+    pub fn with_cwt_tag(mut self, include: bool) -> Self {
+        self.cwt_tag = include;
+        self
     }
 
     /// Encode the token to CBOR bytes
@@ -69,7 +112,8 @@ impl Token {
         let mut buf = Vec::new();
         let mut enc = Encoder::new(&mut buf);
 
-        // Apply the CWT tag (61) followed by the COSE structure tag. The tag is
+        // Apply the CWT tag (61), unless turned off, followed by the COSE
+        // structure tag. The structure tag is
         // selected by the algorithm's COSE class (RFC 9052 §8.1, §8.2): MAC
         // algorithms use COSE_Mac0 (tag 17); signature algorithms use COSE_Sign1
         // (tag 18).
@@ -83,8 +127,9 @@ impl Token {
         let alg = self.header.algorithm().ok_or_else(|| {
             Error::InvalidFormat("Missing algorithm in protected header".to_string())
         })?;
-        // Apply CWT tag (61)
-        enc.tag(minicbor::data::Tag::new(CWT_TAG))?;
+        if self.cwt_tag {
+            enc.tag(minicbor::data::Tag::new(CWT_TAG))?;
+        }
         // The COSE structure tag is owned by the algorithm's class (see
         // `AlgorithmClass::cbor_tag`), keeping it in sync with the matching
         // context string used in the signed input.
@@ -230,6 +275,9 @@ impl Token {
             original_payload_bytes: Some(claims_bytes.to_vec()),
             original_protected_bytes: Some(original_protected_bytes),
             baseline_payload_projection: Some(baseline_payload_projection),
+            // Re-encoding writes the tag whether or not the input had it, as
+            // it always has.
+            cwt_tag: true,
         })
     }
 
@@ -2671,6 +2719,8 @@ pub struct TokenBuilder {
     allow_precise_geohash: bool,
     /// Set by `catif_response`
     catif_response: bool,
+    /// Set by `cwt_tag(false)`
+    omit_cwt_tag: bool,
 }
 
 impl TokenBuilder {
@@ -2867,6 +2917,35 @@ impl TokenBuilder {
     /// [`list`](crate::cat_claims::catifdata::list) build). Off by default.
     pub fn catif_response(mut self, is_response: bool) -> Self {
         self.catif_response = is_response;
+        self
+    }
+
+    /// Set whether the signed token's encoding starts with the CWT tag (61)
+    /// (default `true`)
+    ///
+    /// The tag is optional (RFC 8392 §6), and the CTA-5007-B Annex A example
+    /// tokens don't carry it: they start with the COSE_Mac0 (17) or
+    /// COSE_Sign1 (18) tag. Some recipients accept only that form, so
+    /// `cwt_tag(false)` leaves the CWT tag out. The COSE structure tag is
+    /// always written. The tag isn't covered by the signature or MAC, and
+    /// [`Token::from_bytes`] accepts either form.
+    ///
+    /// ```
+    /// use common_access_token::{Algorithm, RegisteredClaims, Token, TokenBuilder};
+    ///
+    /// let bytes = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .registered_claims(RegisteredClaims::new().with_issuer("issuer"))
+    ///     .cwt_tag(false)
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap()
+    ///     .to_bytes()
+    ///     .unwrap();
+    /// assert_eq!(bytes[0], 0xd1); // COSE_Mac0, with no tag 61 before it
+    /// assert!(Token::from_bytes(&bytes).is_ok());
+    /// ```
+    pub fn cwt_tag(mut self, include: bool) -> Self {
+        self.omit_cwt_tag = !include;
         self
     }
 
@@ -3134,6 +3213,7 @@ impl TokenBuilder {
             original_payload_bytes: Some(payload_bytes),
             original_protected_bytes: None,
             baseline_payload_projection: Some(baseline_payload_projection),
+            cwt_tag: !self.omit_cwt_tag,
         };
 
         // Compute signature input based on algorithm.

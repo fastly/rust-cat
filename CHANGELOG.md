@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_well_formed`, the claim builders and `TokenBuilder::sign` with
   `validate_claims`.
 
+### Added
+
+- `TokenBuilder::cwt_tag(false)` signs a token whose encoding leaves out the
+  CWT tag (61), so it starts with the COSE_Mac0 (17) or COSE_Sign1 (18) tag,
+  as the CTA-5007-B Annex A example tokens do. The tag is optional
+  (RFC 8392 §6), and some recipients reject tokens that carry it.
+  `Token::with_cwt_tag` does the same for a decoded token, and
+  `Token::cwt_tag` reports the setting. The default is unchanged: tokens
+  start with the CWT tag, and decoding accepts either form.
+
 ### Changed
 
 - The crate is `#![forbid(unsafe_code)]`. It had no unsafe code; now it

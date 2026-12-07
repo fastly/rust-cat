@@ -201,6 +201,8 @@ COSE_Mac0 = [
 
 Asymmetric signature algorithms (ES256, PS256) instead use the COSE_Sign1 structure with CWT (tag 61) and COSE_Sign1 (tag 18) CBOR tags. The array layout is identical; only the final element is a signature rather than a MAC.
 
+The CWT tag is optional (RFC 8392 §6), and the CTA-5007-B Annex A example tokens don't carry it. For recipients that accept only tokens starting with the COSE tag, `TokenBuilder::cwt_tag(false)` leaves it out (`Token::with_cwt_tag(false)` does the same for a decoded token). The tag isn't signed, and `Token::from_bytes` accepts tokens with or without it.
+
 An HMAC token's MAC is verified over the COSE_Mac0 `MAC_structure` (context `"MAC0"`, RFC 9052 §6.3) only. For tokens from an issuer that MACs over the COSE_Sign1 structure (context `"Signature1"`) instead, `token.verify_hmac_allowing_legacy_sign1(key)` also accepts that form; it isn't RFC 9052 or CTA-5007-B conformant.
 
 ### Signing Algorithms

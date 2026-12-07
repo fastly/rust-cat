@@ -63,6 +63,7 @@ WebAssembly module before its exports are used.
 | `cath` | object | the request header restriction, by header name (see [Header restrictions](#header-restrictions-cath)) |
 | `catif` | `Map` or object | how a recipient responds when it rejects the token (see [Responses to rejection](#responses-to-rejection-catif)) |
 | `catifResponse` | `boolean` | this token is one issued in response to a `catif` claim, so it may carry `catifdata`, which is otherwise refused (CTA-5007-B §4.7.3) |
+| `cwtTag` | `boolean` | `false` leaves out the CWT tag (61) at the start of the token, which is optional (RFC 8392 §6), for recipients that accept only tokens starting with the COSE_Mac0 or COSE_Sign1 tag, like the CTA-5007-B Annex A examples. Default `true` |
 | `allowUnencryptedCatgeocoord` | `boolean` | sign a `catgeocoord` claim — **not CTA-5007-B conformant**, as it must be encrypted (§4.6.15) |
 | `allowUnencryptedPreciseGeohash` | `boolean` | sign `geohash` claims with geohashes longer than 4 characters — **not CTA-5007-B conformant**, as they must be encrypted (§4.6.16) |
 | `allowUnencryptedPreciseCatnip` | `boolean` | sign `catnip` full addresses and prefixes longer than /24 or /56 — **not CTA-5007-B conformant** in an unencrypted token; only verifiers with the same option accept it |

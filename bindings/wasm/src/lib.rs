@@ -184,6 +184,14 @@ export interface TokenSpec {
    * it.
    */
   catifResponse?: boolean;
+  /**
+   * Start the token with the CWT tag (61), as it does by default. The tag is
+   * optional (RFC 8392 §6) and the CTA-5007-B Annex A example tokens don't
+   * carry it; with `false` the token starts with the COSE_Mac0 (17) or
+   * COSE_Sign1 (18) tag, for recipients that accept only that form. The tag
+   * isn't signed, and `decodeToken` and `verifyToken` accept either form.
+   */
+  cwtTag?: boolean;
 }
 
 /** A URI component a `catu` claim can restrict (see `UriComponent` for the codes). */
@@ -627,6 +635,7 @@ pub fn sign_token(
             "allowUnencryptedCatgeocoord",
             "allowUnencryptedPreciseGeohash",
             "catifResponse",
+            "cwtTag",
         ],
     )?;
 
@@ -755,6 +764,9 @@ pub fn sign_token(
     }
     if let Some(is_response) = spec.boolean("catifResponse")? {
         builder = builder.catif_response(is_response);
+    }
+    if let Some(include) = spec.boolean("cwtTag")? {
+        builder = builder.cwt_tag(include);
     }
     builder
         .validate_claims()

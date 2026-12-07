@@ -201,6 +201,26 @@ test("HS256 round trip with registered and custom claims", () => {
   assert.equal(token.signature.length, 32);
 });
 
+test("cwtTag: false leaves out the CWT tag (61)", () => {
+  for (const [alg, priv, pub, structure] of [
+    ["HS256", HMAC_KEY, HMAC_KEY, 0xd1],
+    ["ES256", ES256.priv, ES256.pub, 0xd2],
+  ]) {
+    const tagged = signToken({ alg, iss: "i" }, priv);
+    assert.deepEqual([...tagged.subarray(0, 3)], [0xd8, 0x3d, structure]);
+    assert.deepEqual(signToken({ alg, iss: "i", cwtTag: true }, priv), tagged);
+
+    const untagged = signToken({ alg, iss: "i", cwtTag: false }, priv);
+    assert.deepEqual([...untagged.subarray(0, 2)], [structure, 0x84]);
+    if (alg === "HS256") assert.deepEqual(untagged, tagged.subarray(2));
+    const token = verifyToken(untagged, alg, pub);
+    assert.equal(token.issuer, "i");
+    // Re-encoding a decoded token writes the tag
+    assert.deepEqual(token.toBytes(), verifyToken(tagged, alg, pub).toBytes());
+  }
+  assert.throws(() => signToken({ alg: "HS256", cwtTag: 0 }, HMAC_KEY), TypeError);
+});
+
 test("ES256 and PS256 round trips with PEM keys", () => {
   for (const [alg, keys] of [["ES256", ES256], ["PS256", PS256]]) {
     const priv = pemToDer(pem("PRIVATE KEY", Buffer.from(keys.priv).toString("base64")));
