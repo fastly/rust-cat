@@ -1,8 +1,8 @@
 // Loads the browser build (dist/index.mjs) in headless Chromium and signs and
 // verifies with each algorithm. Run `npm run build` first.
 //
-// CI uses Playwright's bundled Chromium (`npx playwright install chromium`).
-// Set CAT_BROWSER_CHANNEL=chrome to use a locally installed Chrome instead.
+// It uses Playwright's bundled Chromium (`npx playwright install chromium`),
+// or an installed Chrome with CAT_BROWSER_CHANNEL=chrome, as CI does.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
