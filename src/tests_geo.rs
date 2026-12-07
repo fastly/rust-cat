@@ -102,10 +102,40 @@ fn the_radius_is_inclusive() {
 #[test]
 fn nearly_antipodal_clients_fail_closed() {
     geo_message(circles(&[(0.0, 0.0, 19_000_000)]).verify_claims(&at(0.5, 179.7)));
-    // A circle bigger than any geodesic covers everything
-    circles(&[(0.0, 0.0, 20_100_000)])
-        .verify_claims(&at(0.5, 179.7))
-        .unwrap();
+    // A circle bigger than any geodesic covers everything: the longest is
+    // half a meridian (20,003,931.46 m), not half the equator
+    for radius in [20_003_932, 20_010_000] {
+        circles(&[(0.0, 0.0, radius)])
+            .verify_claims(&at(0.5, 179.7))
+            .unwrap();
+    }
+    let half_meridian = geodesic_distance(90.0, 0.0, -90.0, 0.0).unwrap();
+    assert!(
+        (half_meridian - 20_003_931.459).abs() < 0.001,
+        "{half_meridian}"
+    );
+}
+
+#[test]
+fn every_longitude_at_a_pole_is_the_same_point() {
+    for pole in [90.0, -90.0] {
+        for lon in [0.0, 90.0, -180.0, 180.0, 37.5] {
+            assert_eq!(
+                geodesic_distance(pole, 0.0, pole, lon),
+                Some(0.0),
+                "({pole}, {lon})"
+            );
+            circles(&[(pole, 0.0, 0)])
+                .verify_claims(&at(pole, lon))
+                .unwrap();
+        }
+    }
+    // From a pole, the longitude is the other point's: a quarter meridian to
+    // anywhere on the equator
+    for lon in [0.0, 123.0] {
+        let d = geodesic_distance(90.0, -45.0, 0.0, lon).unwrap();
+        assert!((d - 10_001_965.729).abs() < 0.001, "{d}");
+    }
 }
 
 #[test]

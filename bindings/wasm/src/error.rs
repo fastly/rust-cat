@@ -74,7 +74,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 21] = [
+    const NAMES: [(&str, &str); 23] = [
         // Longest first, so the combined forms win.
         (
             "VerificationOptions::allow_unencrypted_catgeocoord",
@@ -107,6 +107,8 @@ fn js_names(message: &str) -> String {
         ("client_region", "clientRegion"),
         ("client_geohash", "clientGeohash"),
         ("client_certificate_keys", "clientCertificateKeys"),
+        ("client_location", "clientLocation"),
+        ("client_altitude", "clientAltitude"),
         ("client_ip", "clientIp"),
         ("client_asn", "clientAsn"),
     ];
@@ -149,6 +151,10 @@ mod tests {
         assert_eq!(
             js_names("client_certificate_keys: key 1 isn't a DER SubjectPublicKeyInfo"),
             "clientCertificateKeys: key 1 isn't a DER SubjectPublicKeyInfo"
+        );
+        assert_eq!(
+            js_names("client_location: (91, 0) isn't a latitude from -90 to 90"),
+            "clientLocation: (91, 0) isn't a latitude from -90 to 90"
         );
         assert_eq!(js_names("no uri was given"), "no uri was given");
     }

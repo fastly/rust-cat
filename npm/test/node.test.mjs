@@ -1610,7 +1610,10 @@ test("catgeocoord and catgeoalt are checked against clientLocation and clientAlt
   throwsCat(() => verify(coord, at(37.3382, -121.8863)), "InvalidGeoClaim"); // San Jose
   // Unencrypted, so malformed without the opt-out
   throwsCat(() => verify(coord, { clientLocation: { latitude: 37.8, longitude: -122.3 } }), "MalformedClaim", "catgeocoord");
-  assert.throws(() => verify(coord, at(91, 0)), TypeError);
+  assert.throws(
+    () => verify(coord, at(91, 0)),
+    (e) => e instanceof TypeError && /^options: clientLocation: /.test(e.message),
+  );
   assert.throws(() => verify(coord, { clientLocation: { latitude: 1 } }), TypeError);
   assert.throws(() => verify(coord, { clientLocation: { latitude: "1", longitude: 2 } }), TypeError);
   assert.throws(() => verify(coord, { clientLocation: [37, -122] }), TypeError);

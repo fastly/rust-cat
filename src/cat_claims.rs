@@ -2785,8 +2785,10 @@ pub mod catgeocoord {
     const WGS84_A: f64 = 6_378_137.0;
     /// The WGS84 ellipsoid's flattening
     const WGS84_F: f64 = 1.0 / 298.257_223_563;
-    /// No geodesic on WGS84 is longer than half the equator, in meters
-    const MAX_GEODESIC: f64 = std::f64::consts::PI * WGS84_A;
+    /// No shortest geodesic on WGS84 is longer than half a meridian, pole to
+    /// pole (20,003,931.4586 m), rounded up: even between antipodal points on
+    /// the equator, the shortest way is over a pole
+    const MAX_GEODESIC: f64 = 20_003_931.46;
 
     /// The distance in meters between two points on the WGS84 ellipsoid,
     /// along the geodesic (Vincenty's inverse formula, accurate to well
@@ -2795,6 +2797,13 @@ pub mod catgeocoord {
     pub(crate) fn geodesic_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> Option<f64> {
         let (a, f) = (WGS84_A, WGS84_F);
         let b = a * (1.0 - f);
+        // At a pole every longitude is the same point, but the formula would
+        // leave a tiny distance between them, so take the other point's
+        let (lon1, lon2) = match (lat1.abs() == 90.0, lat2.abs() == 90.0) {
+            (true, _) => (lon2, lon2),
+            (false, true) => (lon1, lon1),
+            (false, false) => (lon1, lon2),
+        };
         // The longitude difference, wrapped into -180 to 180 degrees so a
         // short way across the antimeridian stays short
         let l = ((lon2 - lon1 + 180.0).rem_euclid(360.0) - 180.0).to_radians();
