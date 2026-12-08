@@ -17,7 +17,7 @@ use common_access_token::{
     Algorithm, Error, FingerprintType, MoqtAction, MoqtRequest, MoqtRevalidation, Token,
     TokenBuilder, VerificationOptions,
 };
-use common_access_token_fuzz::{claims, CLAIM_KEYS};
+use common_access_token_fuzz::{claims, number, spki, CLAIM_KEYS};
 use libfuzzer_sys::fuzz_target;
 use std::net::IpAddr;
 
@@ -77,6 +77,21 @@ fn options(u: &mut Unstructured<'_>) -> Result<VerificationOptions> {
     }
     if bool::arbitrary(u)? {
         o = o.client_geohash(*u.choose(&["9q8yyk", "9q8y", "u09t", "zzzz"])?);
+    }
+    if bool::arbitrary(u)? {
+        let keys: Vec<Vec<u8>> = (0..u.int_in_range(0..=3)?)
+            .map(|_| spki(u))
+            .collect::<Result<_>>()?;
+        o = o.client_certificate_keys(keys);
+    }
+    if bool::arbitrary(u)? {
+        o = o.client_location(number(u)?, number(u)?);
+    }
+    if bool::arbitrary(u)? {
+        o = o.client_altitude(number(u)?);
+    }
+    if bool::arbitrary(u)? {
+        o = o.max_regexes(u.int_in_range(0..=4)?);
     }
     o = o
         .allow_unencrypted_precise_catnip(bool::arbitrary(u)?)
