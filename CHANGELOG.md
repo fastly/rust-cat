@@ -41,6 +41,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aren't, a token carrying one is `Error::MalformedClaim` unless
   `allow_unencrypted_catgeocoord` is set (not conformant), which now also
   applies here, not only to `supported_claims`.
+- Without `client_geohash`, `client_location` checks the `geohash` claim
+  too (4.6.16, CTA-5009-A 14), so one location serves both claims and they
+  can't disagree: the location is encoded as a geohash as long as the
+  claim's longest one, and the client must be in one of its cells, or the
+  token is rejected with `Error::InvalidGeoClaim`. A point on an edge
+  between cells is in the one to its north or east, and latitude 90 and
+  longitude 180 in the top and rightmost cells. The encoding is exact up to
+  18 characters, and a longer geohash (only with
+  `allow_unencrypted_precise_geohash`) matches no location. An explicit
+  `client_geohash` wins, the rules for precise and CRS-wrapped geohashes
+  are unchanged, and `check_well_formed` reads `geohash` with either
+  option.
 - `VerificationOptions::client_altitude(meters)` checks the `catgeoalt`
   claim (4.6.17): the altitude must be within the claim's altitude plus or
   minus its deviation, inclusive.

@@ -373,7 +373,7 @@ one isn't rejected.
 |---|---|---|
 | `catalpn` (§4.6.12) | `tls_alpn(id)`, `tls_alpn_unknown()` or `not_over_tls()` | the ALPN isn't listed (compared byte for byte), isn't known, or the request isn't over TLS (`InvalidAlpnClaim`) |
 | `catgeoiso3166` (§4.6.14) | `client_country("US")`, and `client_region("CA")` if known | no listed code matches: a country code matches any of its regions, a region code needs that region (`InvalidGeoClaim`) |
-| `geohash` (§4.6.16) | `client_geohash("9q8yyk")` | the client's geohash doesn't start with a listed one (`InvalidGeoClaim`) |
+| `geohash` (§4.6.16) | `client_geohash("9q8yyk")`, or without it `client_location(37.77, -122.42)` | the client's geohash doesn't start with a listed one; from a location, the point isn't in a listed geohash's cell (`InvalidGeoClaim`) |
 | `cattpk` (§4.6.18) | `client_certificate_keys(keys)`: the DER SubjectPublicKeyInfo of each certificate in the client's chain, none for no certificate or no TLS | no key is the claim's, compared byte for byte (`InvalidTlsKeyClaim`) |
 | `catgeocoord` (§4.6.15) | `client_location(37.77, -122.42)`, and `allow_unencrypted_catgeocoord(true)` (not conformant: the claim must be encrypted) | the client isn't within any listed circle, along the WGS84 geodesic (`InvalidGeoClaim`); without the opt-out, any `catgeocoord` (`MalformedClaim`) |
 | `catgeoalt` (§4.6.17) | `client_altitude(meters)` | the altitude is outside altitude ± deviation (`InvalidGeoClaim`) |
@@ -383,6 +383,17 @@ code that isn't an ISO 3166 code, and a `geohash` longer than 4 characters
 (it must be encrypted, §4.6.16) or wrapped in a CRS tag (279), as only WGS84
 is supported. Codes and geohashes compare case-insensitively. How the
 recipient locates the client is up to it.
+
+`client_location` serves both location claims, so they can't disagree about
+where the client is: without `client_geohash`, the location is encoded as a
+geohash as long as the claim's longest one (longitude bit first, base 32), and
+the client matches a listed geohash whose cell holds its point. A point on the
+edge between cells is in the one to its north or east, and latitude 90 and
+longitude 180 are in the top and rightmost cells. The encoding is exact up to
+18 characters; a longer geohash, possible only with
+`allow_unencrypted_precise_geohash`, matches no location. An explicit
+`client_geohash` wins over the location for `geohash`, and
+`allow_unencrypted_catgeocoord` isn't needed for it.
 
 #### Audience
 
@@ -632,7 +643,7 @@ keys.
 | `catdpop` | 321 | `catdpop::create` | yes | parsed: a critical setting it doesn't understand rejects the token; `Token::dpop_settings` for the rest |
 | `catif` | 322 | `catif::create` | yes | not acted on: a recipient that supports it reads it after rejecting a token |
 | `catr` | 323 | `catr::*` | yes | not acted on: a renewal service reads it |
-| `geohash` | 282 | `geohash::create` | yes; longer than 4 characters only with `allow_unencrypted_precise_geohash` | opt-in: `client_geohash` |
+| `geohash` | 282 | `geohash::create` | yes; longer than 4 characters only with `allow_unencrypted_precise_geohash` | opt-in: `client_geohash`, or `client_location` |
 | `catnetprint` | -66000 (provisional) | `catnetprint::create` | yes, at the default label | restrictive: `client_fingerprints`, or `fingerprint_type` and `fingerprint_value` |
 | `cnf` | 8 | `custom_cbor` | yes | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
 | `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | yes; `catreplay` 1 needs `cti` and `exp` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |

@@ -515,15 +515,24 @@ impl Token {
                 options.client_region.as_deref(),
             )?;
         }
-        if let (Some(geohash), Some(claim)) = (
-            &options.client_geohash,
-            self.claims.custom.get(&MapKey::from(cat_keys::GEOHASH)),
-        ) {
-            crate::cat_claims::geohash::verify(
-                claim,
-                geohash,
-                options.allow_unencrypted_precise_geohash,
-            )?;
+        if let Some(claim) = self.claims.custom.get(&MapKey::from(cat_keys::GEOHASH)) {
+            let allow_precise = options.allow_unencrypted_precise_geohash;
+            // An explicit geohash wins; otherwise the location's, so one
+            // location serves both geohash and catgeocoord
+            match (&options.client_geohash, options.client_location) {
+                (Some(geohash), _) => {
+                    crate::cat_claims::geohash::verify(claim, geohash, allow_precise)?;
+                }
+                (None, Some((latitude, longitude))) => {
+                    crate::cat_claims::geohash::verify_location(
+                        claim,
+                        latitude,
+                        longitude,
+                        allow_precise,
+                    )?;
+                }
+                (None, None) => {}
+            }
         }
         if let (Some((latitude, longitude)), Some(claim)) = (
             options.client_location,
@@ -578,8 +587,10 @@ impl Token {
     ///   the values CTA-5007-B allows, and for `catu` and `cath` that every
     ///   regex compiles within this crate's limits and every hash has its
     ///   algorithm's length;
-    /// - `catalpn`, `catgeoiso3166` and `geohash` when their context is
-    ///   given, since `verify_claims` ignores them otherwise;
+    /// - `catalpn`, `catgeoiso3166`, `geohash`, `cattpk`, `catgeocoord` and
+    ///   `catgeoalt` when their context is given, since `verify_claims`
+    ///   ignores them otherwise: `geohash` with `client_geohash` or
+    ///   `client_location`;
     /// - `catreplay` with `verify_catreplay`;
     /// - with `verify_moqt`, the `moqt` and `moqt-reval` claims and the MoQ
     ///   single-connection rule (`catreplay` 1 needs `cti` and `exp`);
@@ -707,8 +718,10 @@ impl Token {
         if let (Some(_), Some(value)) = (&options.client_country, claim(cat_keys::CATGEOISO3166)) {
             catgeoiso3166::validate(value)?;
         }
-        if let (Some(_), Some(value)) = (&options.client_geohash, claim(cat_keys::GEOHASH)) {
-            geohash::check(value, options.allow_unencrypted_precise_geohash)?;
+        if options.client_geohash.is_some() || options.client_location.is_some() {
+            if let Some(value) = claim(cat_keys::GEOHASH) {
+                geohash::check(value, options.allow_unencrypted_precise_geohash)?;
+            }
         }
         if let (Some(_), Some(value)) = (&options.client_location, claim(cat_keys::CATGEOCOORD)) {
             check_catgeocoord_as_recipient(value, options)?;
@@ -1817,11 +1830,13 @@ pub struct VerificationOptions {
     /// The client's ISO 3166-2 region code within `client_country`, if
     /// known
     pub client_region: Option<String>,
-    /// The client's geohash, for the `geohash` check; `None` skips it (see
+    /// The client's geohash, for the `geohash` check; `None` derives it
+    /// from `client_location`, or without that skips it (see
     /// [`VerificationOptions::client_geohash`])
     pub client_geohash: Option<String>,
     /// The client's WGS84 latitude and longitude, in decimal degrees, for
-    /// the `catgeocoord` check; `None` skips it (see
+    /// the `catgeocoord` check, and the `geohash` check without
+    /// `client_geohash`; `None` skips them (see
     /// [`VerificationOptions::client_location`])
     pub client_location: Option<(f64, f64)>,
     /// The client's altitude in meters, for the `catgeoalt` check; `None`
@@ -2637,6 +2652,10 @@ impl VerificationOptions {
     /// one in a coordinate system other than WGS84 (a CRS wrapper, tag 279),
     /// with `Error::MalformedClaim`. A client outside the claim fails with
     /// `Error::InvalidGeoClaim`.
+    ///
+    /// Without this, [`VerificationOptions::client_location`] checks the
+    /// claim with the location's geohash instead. When both are given, this
+    /// one is used for `geohash`.
     pub fn client_geohash(mut self, geohash: impl Into<String>) -> Self {
         self.client_geohash = Some(geohash.into());
         self
@@ -2654,14 +2673,26 @@ impl VerificationOptions {
         self
     }
 
-    /// Check the CATGEOCOORD claim (CTA-5007-B 4.6.15) against the client's
-    /// WGS84 latitude and longitude, in decimal degrees
+    /// Check the CATGEOCOORD claim (CTA-5007-B 4.6.15), and the `geohash`
+    /// claim (4.6.16, CTA-5009-A 14) unless
+    /// [`VerificationOptions::client_geohash`] is given, against the
+    /// client's WGS84 latitude and longitude, in decimal degrees
     ///
     /// Recipients MAY support `catgeocoord`, so it's checked only when this
     /// is given; otherwise it's ignored. Once given, the client must be
     /// within one of the claim's circles: no farther from its center, along
     /// the WGS84 geodesic, than its radius in meters. Otherwise the token is
     /// rejected with `Error::InvalidGeoClaim`.
+    ///
+    /// The same location checks `geohash`, so the two claims can't disagree
+    /// about where the client is: the location is encoded as a geohash as
+    /// long as the claim's longest one, and the client must be in one of the
+    /// claim's cells, or the token is rejected with `Error::InvalidGeoClaim`.
+    /// A point on the edge between cells is in the one to its north or east
+    /// (see [`geohash`](crate::cat_claims::geohash) for the encoding). The
+    /// `geohash` rules of [`VerificationOptions::client_geohash`] apply as
+    /// they are, and the `catgeocoord` encryption rule below doesn't apply
+    /// to `geohash`.
     ///
     /// 4.6.15 also has a recipient treat an unencrypted `catgeocoord` claim
     /// as invalid, and this crate's tokens aren't encrypted, so a token

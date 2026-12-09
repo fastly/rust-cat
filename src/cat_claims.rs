@@ -3124,6 +3124,27 @@ pub mod catifdata {
 /// [`create_allowing_precise`](geohash::create_allowing_precise) is the
 /// non-conformant way to build it.
 ///
+/// A recipient checks the claim against the client's geohash
+/// ([`VerificationOptions::client_geohash`](crate::VerificationOptions::client_geohash)),
+/// or, without one, against the geohash of the client's location
+/// ([`VerificationOptions::client_location`](crate::VerificationOptions::client_location)),
+/// encoded as long as the claim's longest geohash. The client is then
+/// within a geohash in the claim when its point lies in that geohash's
+/// cell, and one location serves both `geohash` and `catgeocoord`, so the
+/// two can't disagree about where the client is.
+///
+/// The encoding is the standard one: longitude and latitude bits
+/// interleaved, longitude first, in base 32. Each bit halves an interval
+/// that includes its lower bound and excludes its upper one, so a point on
+/// the edge between two cells is in the cell to its north or east; latitude
+/// 90 and longitude 180, where there's no cell beyond, are in the top and
+/// rightmost cells (so longitude -180 and 180, the same meridian, are in
+/// cells at opposite edges). The encoding is exact, with no rounding, for
+/// geohashes of up to 18 characters, cells under 2 micrometers across; a
+/// longer geohash, which only
+/// [`VerificationOptions::allow_unencrypted_precise_geohash`](crate::VerificationOptions::allow_unencrypted_precise_geohash)
+/// admits, never matches a location.
+///
 /// ```
 /// use common_access_token::{cat_keys, geohash, TokenBuilder};
 ///
@@ -3140,6 +3161,49 @@ pub mod geohash {
 
     /// The geohash alphabet: base 32 without `a`, `i`, `l` and `o`
     const ALPHABET: &[u8] = b"0123456789bcdefghjkmnpqrstuvwxyz";
+
+    /// The longest geohash [`encode`] computes exactly. With at most 45
+    /// bits for each coordinate, every interval end and midpoint is a whole
+    /// multiple of 180 / 2^45 degrees, no more than 360 in magnitude, which
+    /// an `f64` holds exactly, so no step rounds.
+    pub(crate) const MAX_ENCODED_LEN: usize = 18;
+
+    /// The geohash, `len` characters long, of the cell holding a WGS84
+    /// point (`latitude` from -90 to 90, `longitude` from -180 to 180)
+    ///
+    /// Each bit halves the remaining interval, longitude first, keeping the
+    /// upper half when the coordinate is at or above the midpoint, so cells
+    /// include their south and west edges, and latitude 90 and longitude 180
+    /// fall in the top and rightmost cells. Exact up to
+    /// [`MAX_ENCODED_LEN`] characters.
+    pub(crate) fn encode(latitude: f64, longitude: f64, len: usize) -> String {
+        debug_assert!(len <= MAX_ENCODED_LEN);
+        let mut latitudes = (-90.0_f64, 90.0_f64);
+        let mut longitudes = (-180.0_f64, 180.0_f64);
+        let mut is_longitude = true;
+        let mut hash = String::with_capacity(len);
+        for _ in 0..len {
+            let mut index = 0;
+            for _ in 0..5 {
+                let (value, range) = if is_longitude {
+                    (longitude, &mut longitudes)
+                } else {
+                    (latitude, &mut latitudes)
+                };
+                let mid = (range.0 + range.1) / 2.0;
+                index <<= 1;
+                if value >= mid {
+                    index |= 1;
+                    range.0 = mid;
+                } else {
+                    range.1 = mid;
+                }
+                is_longitude = !is_longitude;
+            }
+            hash.push(char::from(ALPHABET[index]));
+        }
+        hash
+    }
 
     /// Creates a `geohash` claim listing geohashes of up to
     /// [`MAX_UNENCRYPTED_LEN`] characters
@@ -3277,16 +3341,50 @@ pub mod geohash {
         allow_precise: bool,
     ) -> Result<(), Error> {
         let members = check_members(value, allow_precise)?;
-        let client = client.to_ascii_lowercase();
-        if members
-            .iter()
-            .any(|m| client.starts_with(&m.to_ascii_lowercase()))
-        {
+        if within(&members, client) {
             Ok(())
         } else {
             Err(Error::InvalidGeoClaim(
                 "geohash: the client's geohash isn't within one the token lists".to_string(),
             ))
         }
+    }
+
+    /// Checks a `geohash` claim as [`verify`] does, against the geohash of
+    /// the client's WGS84 location (validated by the caller), encoded as
+    /// long as the claim's longest member: the client matches a member
+    /// whose cell holds its point
+    ///
+    /// A member longer than [`MAX_ENCODED_LEN`] characters, which needs
+    /// `allow_precise`, matches no location.
+    pub(crate) fn verify_location(
+        value: &CborValue,
+        latitude: f64,
+        longitude: f64,
+        allow_precise: bool,
+    ) -> Result<(), Error> {
+        let members = check_members(value, allow_precise)?;
+        let len = members
+            .iter()
+            .map(|m| m.len())
+            .max()
+            .unwrap_or(0)
+            .min(MAX_ENCODED_LEN);
+        if within(&members, &encode(latitude, longitude, len)) {
+            Ok(())
+        } else {
+            Err(Error::InvalidGeoClaim(
+                "geohash: the client's location isn't within a geohash the token lists".to_string(),
+            ))
+        }
+    }
+
+    /// Whether the client's geohash starts with one of the members,
+    /// ignoring case
+    fn within(members: &[&str], client: &str) -> bool {
+        let client = client.to_ascii_lowercase();
+        members
+            .iter()
+            .any(|m| client.starts_with(&m.to_ascii_lowercase()))
     }
 }
