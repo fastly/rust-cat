@@ -424,7 +424,10 @@ A claim listed in `not_relevant` isn't refused, as for `catu`; these claims can
 be listed there only under `refuse_unchecked_claims`, and not while their
 context is passed (`InvalidOptions`). A claim listed in `supported_claims`
 counts as handled by the recipient, so it isn't refused either, and its format
-is checked. `catr`, `catifdata` and `catif` are still ignored: they carry
+is checked. A claim in both lists is `InvalidOptions`, since one the recipient
+handles applies to it. Without `verify_moqt`, `moqt` and `moqt-reval` are
+looked for under `moqt_claim_labels`, which must then differ, as under
+`verify_moqt`. `catr`, `catifdata` and `catif` are still ignored: they carry
 information for renewing a token or answering a rejection, so ignoring them
 never lets a request through. So are `catm` under `verify_moqt` and claim keys
 this library doesn't know. The claims with checks of their own (`aud`, `catv`,

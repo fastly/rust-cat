@@ -1960,7 +1960,7 @@ pub struct VerificationOptions {
     /// This recipient's ability to honor the moqt-reval claim
     pub moqt_revalidation: MoqtRevalidation,
     /// Labels under which the moqt and moqt-reval claims are read; they must
-    /// differ when `verify_moqt` is set
+    /// differ when `verify_moqt` or `refuse_unchecked_claims` is set
     pub moqt_claim_labels: MoqtClaimLabels,
     /// Whether the caller has verified the proof of possession that the
     /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
@@ -2003,9 +2003,12 @@ impl VerificationOptions {
                 "require_exp needs verify_exp, which checks exp".to_string(),
             ));
         }
-        // The labels are read only under verify_moqt. At one label, moqt-reval
-        // would be read from the moqt claim and fail as malformed.
-        if self.verify_moqt && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval {
+        // The labels are read only under verify_moqt, or by
+        // refuse_unchecked_claims without it. At one label, moqt-reval would
+        // be read from the moqt claim and fail as malformed.
+        if (self.verify_moqt || self.refuse_unchecked_claims)
+            && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval
+        {
             return Err(Error::InvalidOptions(format!(
                 "moqt_claim_labels: moqt and reval must be different labels (both {})",
                 self.moqt_claim_labels.moqt
@@ -2040,6 +2043,15 @@ impl VerificationOptions {
                     if let (true, Some(given)) = (claim.checked, claim.check.given()) {
                         return Err(Error::InvalidOptions(format!(
                             "not_relevant lists {}, but {given}",
+                            claim.name
+                        )));
+                    }
+                    // A claim the recipient handles applies to it, so the
+                    // two lists would contradict each other.
+                    if self.supported_claims.contains(key) {
+                        return Err(Error::InvalidOptions(format!(
+                            "not_relevant lists {}, but supported_claims does too; list a \
+                             claim this recipient handles only in supported_claims",
                             claim.name
                         )));
                     }
@@ -2540,7 +2552,8 @@ impl VerificationOptions {
     /// given: either is rejected with `Error::InvalidOptions`. With
     /// [`VerificationOptions::refuse_unchecked_claims`], the claims it
     /// refuses (`catalpn`, `catpor` and the others) can be listed too, on
-    /// the same terms.
+    /// the same terms, but not one also listed in
+    /// [`VerificationOptions::supported_claims`].
     pub fn not_relevant(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
         self.not_relevant.extend(claim_keys);
         self
@@ -2641,13 +2654,22 @@ impl VerificationOptions {
     /// Two options exempt a claim, by key:
     ///
     /// - [`not_relevant`](VerificationOptions::not_relevant), for a claim
-    ///   that can't apply to this recipient, as for `catu`. Listing one
-    ///   whose context is given is `Error::InvalidOptions`, as is listing
-    ///   one of these claims without this option, which ignores them anyway.
+    ///   that can't apply to this recipient, as for `catu`: it isn't read or
+    ///   refused. Listing one whose context is given is
+    ///   `Error::InvalidOptions`, as is listing one of these claims without
+    ///   this option, which ignores them anyway.
     /// - [`supported_claims`](VerificationOptions::supported_claims), for a
     ///   claim the recipient handles itself, such as `catpor`: it isn't
     ///   refused, and its format is checked. `moqt` and `moqt-reval` can't
     ///   be listed there.
+    ///
+    /// A claim in both lists is `Error::InvalidOptions`: one the recipient
+    /// handles applies to it.
+    ///
+    /// Without `verify_moqt`, `moqt` and `moqt-reval` are looked for under
+    /// [`moqt_claim_labels`](VerificationOptions::moqt_claim_labels) too, so
+    /// equal labels are `Error::InvalidOptions` under this option, as under
+    /// `verify_moqt`.
     ///
     /// These are still ignored, as by default:
     ///
@@ -3196,8 +3218,10 @@ impl VerificationOptions {
     /// Set the labels under which the moqt and moqt-reval claims are read
     ///
     /// Defaults to the provisional labels -65537 and -65538 (see
-    /// [`MoqtClaimLabels`]). The two must differ: with `verify_moqt` on,
-    /// verification fails with [`Error::InvalidOptions`] if they're equal.
+    /// [`MoqtClaimLabels`]). They're read under `verify_moqt`, and by
+    /// [`VerificationOptions::refuse_unchecked_claims`] without it. The two
+    /// must differ: with either option on, verification fails with
+    /// [`Error::InvalidOptions`] if they're equal.
     pub fn moqt_claim_labels(mut self, labels: MoqtClaimLabels) -> Self {
         self.moqt_claim_labels = labels;
         self

@@ -578,3 +578,79 @@ fn every_named_claim_key_is_classified() {
     assert_eq!(claim_handling(1_000), None);
     assert_eq!(claim_handling(-70_000), None);
 }
+
+#[test]
+fn a_claim_both_supported_and_not_relevant_is_contradictory() {
+    // Unencrypted, so supported it would be malformed: the contradiction is
+    // reported instead, whatever the token holds
+    let token = with(
+        cat_keys::CATGEOCOORD,
+        catgeocoord::create([catgeocoord::Location::new(37.7749, -122.4194, 50_000)]).unwrap(),
+    );
+    let both = VerificationOptions::new()
+        .refuse_unchecked_claims(true)
+        .supported_claims([cat_keys::CATGEOCOORD])
+        .not_relevant([cat_keys::CATGEOCOORD]);
+    for result in [
+        token.verify_claims(&both),
+        token.check_well_formed(&both),
+        decoded(TokenBuilder::new()).verify_claims(&both),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(Error::InvalidOptions(m))
+                    if m == "not_relevant lists catgeocoord, but supported_claims does too; list \
+                             a claim this recipient handles only in supported_claims"
+            ),
+            "{result:?}"
+        );
+    }
+    // Either list alone is fine
+    token
+        .verify_claims(&strict().supported_claims([cat_keys::CATGEOCOORD]))
+        .unwrap();
+    token
+        .verify_claims(&strict().not_relevant([cat_keys::CATGEOCOORD]))
+        .unwrap();
+    // Without strict mode not_relevant can't list it, as before
+    assert!(matches!(
+        token.verify_claims(&both.refuse_unchecked_claims(false)),
+        Err(Error::InvalidOptions(m)) if m.starts_with("not_relevant can list only")
+    ));
+}
+
+#[test]
+fn moqt_labels_must_differ_in_strict_mode_too() {
+    let same = MoqtClaimLabels {
+        moqt: 327,
+        reval: 327,
+    };
+    let token = decoded(TokenBuilder::new().moqt_at(327, scope()));
+    let empty = decoded(TokenBuilder::new());
+    let options = strict().moqt_claim_labels(same);
+    for result in [
+        token.verify_claims(&options),
+        token.check_well_formed(&options),
+        empty.verify_claims(&options),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(Error::InvalidOptions(m)) if m.starts_with("moqt_claim_labels: ")
+            ),
+            "{result:?}"
+        );
+    }
+    // Without either option the labels aren't read, as before
+    token
+        .verify_claims(&base().moqt_claim_labels(same))
+        .unwrap();
+    // Different labels: the claim is refused at its label
+    let labels = MoqtClaimLabels {
+        moqt: 327,
+        reval: 328,
+    };
+    let message = unverified(token.verify_claims(&strict().moqt_claim_labels(labels)));
+    assert!(message.starts_with("moqt: "), "{message}");
+}

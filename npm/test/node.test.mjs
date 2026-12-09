@@ -1793,6 +1793,28 @@ test("refuseUncheckedClaims refuses claims that restrict the request but aren't 
   unverified(() => verify(moqt, strict()), /^Unverified claim: moqt: .* no moqt was given .*; pass it, or list the claim in notRelevant/);
   verify(moqt, strict({ moqt: { action: MoqtAction.Setup } }));
   verify(moqt, strict({ notRelevant: [ClaimKey.Moqt] }));
+  // moqtLabels says where strict mode looks, without a moqt request
+  const moved = signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtLabels: { moqt: -70001 } }, HMAC_KEY);
+  verify(moved, strict()); // unknown under the default labels
+  unverified(() => verify(moved, strict({ moqtLabels: { moqt: -70001 } })), /^Unverified claim: moqt: /);
+  assert.throws(
+    () => verify(moved, { moqtLabels: { moqt: -70001 } }),
+    (e) => e instanceof TypeError && /moqtLabels needs options.moqt or refuseUncheckedClaims/.test(e.message),
+  );
+  assert.throws(
+    () => verify(moved, strict({ moqtLabels: { moqt: 327, reval: 327 } })),
+    (e) => e instanceof TypeError && /moqt and reval must be different labels/.test(e.message),
+  );
+  assert.throws(
+    () => verify(moved, strict({ moqtRevalidation: 60 })),
+    (e) => e instanceof TypeError && /moqtRevalidation needs options.moqt/.test(e.message),
+  );
+
+  // Supported and not relevant at once is a contradiction
+  assert.throws(
+    () => verify(alpn, strict({ supportedClaims: [ClaimKey.Catalpn], notRelevant: [ClaimKey.Catalpn] })),
+    (e) => e instanceof TypeError && /notRelevant lists catalpn, but supportedClaims does too/.test(e.message),
+  );
 
   // catpor is never checked here: only notRelevant or supportedClaims exempt it
   const por = sign([[ClaimKey.Catpor, [0.5, Uint8Array.of(1, 2, 3, 4)]]]);

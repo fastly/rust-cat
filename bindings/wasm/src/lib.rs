@@ -531,9 +531,9 @@ export interface VerifyOptions {
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
    * rejected for want of context. With `refuseUncheckedClaims`, the claims
-   * it refuses can be listed too. Listing one that does apply is **not
-   * CTA-5007-B conformant**. Any other claim, or one whose context you also
-   * pass, throws a `TypeError`. Under `moqt`, catm is treated as not
+   * it refuses can be listed too, but not one also in `supportedClaims`.
+   * Listing one that does apply is **not CTA-5007-B conformant**. Any other
+   * claim, or one whose context you also pass, throws a `TypeError`. Under `moqt`, catm is treated as not
    * relevant; cath isn't (pass the headers of the request that opened a
    * WebTransport session, or list cath over native QUIC).
    */
@@ -610,7 +610,11 @@ export interface VerifyOptions {
    * rejected. Requires `moqt`.
    */
   moqtRevalidation?: number;
-  /** Where to read `moqt` and `moqt-reval`, if not the defaults. Requires `moqt`. */
+  /**
+   * Where to read `moqt` and `moqt-reval`, if not the defaults. Requires
+   * `moqt`, or `refuseUncheckedClaims`, which then refuses the claims at
+   * these labels when `moqt` isn't given.
+   */
   moqtLabels?: MoqtClaimLabels;
   /**
    * Set once you've verified the proof of possession a `cnf`-bound token
@@ -1660,11 +1664,18 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     let labels = fields.get("moqtLabels")?;
     if request.is_undefined() {
         // These only apply to the moqt check, so without a request they'd be
-        // silently ignored.
-        if revalidation.is_some() || !labels.is_undefined() {
-            return Err(type_error(
-                "options: moqtRevalidation and moqtLabels need options.moqt",
-            ));
+        // silently ignored. The labels also say where refuseUncheckedClaims
+        // looks for the claims it refuses.
+        if revalidation.is_some() {
+            return Err(type_error("options: moqtRevalidation needs options.moqt"));
+        }
+        if !labels.is_undefined() {
+            if !options.refuse_unchecked_claims {
+                return Err(type_error(
+                    "options: moqtLabels needs options.moqt or refuseUncheckedClaims",
+                ));
+            }
+            options = options.moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
         }
     } else {
         options = options
