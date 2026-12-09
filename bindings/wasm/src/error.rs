@@ -61,6 +61,7 @@ pub fn code(error: &Error) -> &'static str {
 pub fn category(error: &Error) -> &'static str {
     match error.category() {
         ErrorCategory::Malformed => "Malformed",
+        ErrorCategory::Untrusted => "Untrusted",
         ErrorCategory::Unauthorized => "Unauthorized",
         ErrorCategory::Expired => "Expired",
         ErrorCategory::NotYetValid => "NotYetValid",

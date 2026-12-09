@@ -531,14 +531,20 @@ listing every code (the `CatErrorCategory` type lists them):
 | `category` | Meaning | Typical response |
 | --- | --- | --- |
 | `"Malformed"` | the token or a claim is invalid, whatever the request: the issuer's error | bad token |
-| `"Unauthorized"` | a well-formed token that excludes this request or recipient, including a signature that doesn't verify | refuse |
+| `"Untrusted"` | not signed with a key and algorithm this recipient accepts (`SignatureVerification`, `InvalidAlgorithm`): forged, or for another key | refuse as unauthorized, but log it apart from a garbled token |
+| `"Unauthorized"` | a valid token that excludes this request or recipient | refuse |
 | `"Expired"` | `exp` is in the past | refuse, or have the client renew |
 | `"NotYetValid"` | `nbf` is in the future | refuse |
-| `"Unverifiable"` | the token may be fine, but this recipient can't check or honour it, such as a claim checked without its context | refuse as unauthorized, but log it apart from a real mismatch |
+| `"Unverifiable"` | the token may be fine, but this recipient can't check or honour it, such as a claim checked without its context or a proof of possession not confirmed | refuse as unauthorized, but log it apart from a real mismatch |
 | `"Recipient"` | the recipient's own key or configuration, or a bug | internal error, not the client's fault; don't cache it |
 
-A new code comes with one of these categories, so a `switch` on `category`
-keeps working when codes are added.
+`"Malformed"` and `"Untrusted"` tokens are not valid (CTA-5007-B §4.3.1.2),
+so a `catif` claim (§4.9.1) never applies to them. `"Unauthorized"`,
+`"Expired"`, `"NotYetValid"` and `"Unverifiable"` tokens are valid but
+unacceptable, and their `catif` may apply. `"Recipient"` is neither: it's
+the recipient's own configuration or a bug. A new code comes with one of
+these categories, so a `switch` on `category` keeps working when codes are
+added.
 
 ```js
 // CTA-5007-B §4.6.10: if the token came in the URL, remove it without

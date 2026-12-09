@@ -116,7 +116,7 @@ try {
     console.log(err.message);
   }
   // Errors also carry a category, for choosing a response
-  if (err.category === "Malformed" || err.category === "Recipient") {
+  if (err.category === "Malformed" || err.category === "Untrusted" || err.category === "Recipient") {
     console.log(err.category);
   }
   // 0.8: a malformed claim has its own code, naming the claim
@@ -155,10 +155,11 @@ signToken({ alg, claims: new Map([[900, undefined]]) }, key);
 // @ts-expect-error codes are a closed set
 const badCode: CatError["code"] = "Nope";
 const unverifiable: CatErrorCategory = "Unverifiable";
+const untrusted: CatErrorCategory = "Untrusted";
 // @ts-expect-error categories are a closed set
 const badCategory: CatError["category"] = "Forbidden";
 
-export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText, removedMoqt, removedRenewal, numericClaim, unverifiable, badCategory };
+export { unverified, issuer, aud, exp, kid, tokenAlg, claim, claims, badCode, reval, deliverable, asBytes, notAString, payload, kidText, removedMoqt, removedRenewal, numericClaim, unverifiable, untrusted, badCategory };
 
 // Map types are keyed number | string, so text keys can be added later.
 const textKeyed: CborMap = new Map<MapKey, CborValue>([[1, "a"], ["Location", "b"], [[1, "a"], 2n]]);

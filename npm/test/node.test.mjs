@@ -283,7 +283,8 @@ test("CatErrors carry a category for choosing a response", () => {
 
   throwsCategory(() => decodeToken(Uint8Array.of(1, 2, 3)), "CborDecode", "Malformed");
   throwsCategory(() => verifyToken(macClaims({ 310: "1" }), "HS256", HMAC_KEY), "MalformedClaim", "Malformed");
-  throwsCategory(() => verifyToken(bytes, "HS256", otherKey), "SignatureVerification", "Unauthorized");
+  throwsCategory(() => verifyToken(bytes, "HS256", otherKey), "SignatureVerification", "Untrusted");
+  throwsCategory(() => verifyToken(bytes, "ES256", ES256.pub), "InvalidAlgorithm", "Untrusted");
   throwsCategory(() => verifyToken(bytes, "HS256", HMAC_KEY, { issuer: "other" }), "InvalidIssuer", "Unauthorized");
   throwsCategory(() => verifyToken(bytes, "HS256", HMAC_KEY, { now: now + 61 }), "Expired", "Expired");
   const later = signToken({ alg: "HS256", nbf: now + 100 }, HMAC_KEY);

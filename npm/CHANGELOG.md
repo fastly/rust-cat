@@ -29,12 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verify options check the `catgeocoord` and `catgeoalt` claims. Unencrypted
   `catgeocoord` needs `allowUnencryptedCatgeocoord` (not conformant), which
   now applies to `clientLocation` too.
-- A `CatError` has a `category`: `"Malformed"`, `"Unauthorized"`,
-  `"Expired"`, `"NotYetValid"`, `"Unverifiable"` or `"Recipient"` (the new
-  `CatErrorCategory` type). A recipient choosing a response, such as a bad
-  token, a refusal or an internal error, can switch on it instead of
-  listing codes, and a code added later comes with a category rather than
-  falling into a catch-all.
+- A `CatError` has a `category`: `"Malformed"`, `"Untrusted"`,
+  `"Unauthorized"`, `"Expired"`, `"NotYetValid"`, `"Unverifiable"` or
+  `"Recipient"` (the new `CatErrorCategory` type). A recipient choosing a
+  response, such as a bad token, a refusal or an internal error, can switch
+  on it instead of listing codes, and a code added later comes with a
+  category rather than falling into a catch-all. The first two are tokens
+  that aren't valid, to which `catif` never applies; the next four are valid
+  but unacceptable, and their `catif` may apply.
 
 ## [0.8.2] - 2026-12-07
 

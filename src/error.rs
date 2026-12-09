@@ -226,11 +226,24 @@ pub enum Error {
 ///
 /// CTA-5007-B 4.3.1.2 tells a valid token (well-formed, with every claim's
 /// syntax met and a valid signature) from an acceptable one, whose claims
-/// all hold for this request or don't concern this recipient. A recipient
-/// that maps errors to its protocol's responses usually answers each kind
-/// differently: a malformed token is the issuer's bug, an excluded request
-/// is refused, an expired token can be renewed, and a recipient's own
-/// misconfiguration is an internal error. [`Error::category`] gives the
+/// all hold for this request or don't concern this recipient. The
+/// categories follow that split:
+///
+/// - [`Malformed`](ErrorCategory::Malformed) and
+///   [`Untrusted`](ErrorCategory::Untrusted) tokens are not valid, and a
+///   `catif` claim (4.9.1) never applies to them.
+/// - [`Unauthorized`](ErrorCategory::Unauthorized),
+///   [`Expired`](ErrorCategory::Expired),
+///   [`NotYetValid`](ErrorCategory::NotYetValid) and
+///   [`Unverifiable`](ErrorCategory::Unverifiable) tokens are valid but
+///   unacceptable, and their `catif` claim may apply.
+/// - [`Recipient`](ErrorCategory::Recipient) is neither: it's the
+///   recipient's own configuration or a bug.
+///
+/// A recipient that maps errors to its protocol's responses usually answers
+/// each kind differently: a malformed token is the issuer's bug, an excluded
+/// request is refused, an expired token can be renewed, and a recipient's
+/// own misconfiguration is an internal error. [`Error::category`] gives the
 /// kind, so a new [`Error`](enum@Error) variant comes with one rather than
 /// falling into a caller's catch-all arm.
 ///
@@ -245,49 +258,69 @@ pub enum ErrorCategory {
     /// being built or signed that would be invalid is this too.
     ///
     /// A recipient typically answers "bad token". It's the issuer's error,
-    /// not the client's, and the same token fails for every request.
+    /// not the client's, and the same token fails for every request. The
+    /// token isn't valid (CTA-5007-B 4.3.1.2), so its `catif` claim doesn't
+    /// apply (4.9.1).
     Malformed,
 
-    /// The token is well-formed, but it excludes this request or this
-    /// recipient: its signature doesn't verify with the recipient's key, its
-    /// issuer or audience isn't this recipient's, a claim the recipient
+    /// The token isn't signed with a key and algorithm this recipient
+    /// accepts: its signature doesn't verify with the recipient's key
+    /// ([`Error::SignatureVerification`]), or its `alg` isn't the key's
+    /// ([`Error::InvalidAlgorithm`]). It may be forged, or meant for a
+    /// recipient with another key.
+    ///
+    /// The token isn't valid (CTA-5007-B 4.3.1.2), so its `catif` claim
+    /// doesn't apply (4.9.1). A recipient may answer it as unauthorized on
+    /// the wire, as it may a [`Malformed`](ErrorCategory::Malformed) token,
+    /// but it's a category of its own so that logs and metrics can tell a
+    /// forged or wrong-key token apart from a garbled one.
+    Untrusted,
+
+    /// The token is valid, but it excludes this request or this recipient:
+    /// its issuer or audience isn't this recipient's, a claim the recipient
     /// requires is missing, or a restrictive claim (`catu`, `cath`, `catnip`,
     /// `moqt` and so on) doesn't hold for the request.
     ///
-    /// A recipient typically refuses the request as unauthorized. A token
-    /// whose signature doesn't verify isn't valid in 4.3.1.2's sense, so
-    /// 4.9.1 doesn't let its `catif` claim shape the response.
+    /// A recipient typically refuses the request as unauthorized. The token
+    /// is valid but unacceptable (CTA-5007-B 4.3.1.2), so its `catif` claim
+    /// may apply (4.9.1).
     Unauthorized,
 
     /// The token's `exp` is in the past ([`Error::Expired`])
     ///
     /// A recipient typically refuses the request, or has the client renew
-    /// the token.
+    /// the token. The token is valid but unacceptable, so its `catif` claim
+    /// may apply.
     Expired,
 
     /// The token's `nbf` is in the future ([`Error::NotYetValid`])
     ///
     /// A recipient typically refuses the request; the same token may be
-    /// accepted later.
+    /// accepted later. The token is valid but unacceptable, so its `catif`
+    /// claim may apply.
     NotYetValid,
 
     /// The token may be fine, but this recipient can't check or honour it:
     /// a claim the recipient wasn't given the context for
-    /// ([`Error::UnverifiedClaim`]), a `moqt-reval` interval it can't keep,
-    /// or a request URI that doesn't parse ([`Error::InvalidClaimValue`]).
-    /// Part of the request URI can come from the client, so the client can
-    /// cause the last.
+    /// ([`Error::UnverifiedClaim`]), a proof of possession for a `cnf`
+    /// claim that wasn't confirmed ([`Error::UnverifiedClaim`], or
+    /// [`Error::MoqtDpopRequired`] under `moqt`), a `moqt-reval` interval it
+    /// can't keep, or a request URI that doesn't parse
+    /// ([`Error::InvalidClaimValue`]). Part of the request URI can come from
+    /// the client, so the client can cause the last.
     ///
     /// A recipient usually refuses the request as unauthorized, since a
-    /// claim it can't check isn't shown to hold (4.3.1.2), but logs it apart
-    /// from a real mismatch: it often means the recipient's integration is
-    /// missing a detail rather than that the client was excluded.
+    /// claim it can't check isn't shown to hold (CTA-5007-B 4.3.1.2), but
+    /// logs it apart from a real mismatch: it often means the recipient's
+    /// integration is missing a detail rather than that the client was
+    /// excluded. The token is valid but unacceptable, so its `catif` claim
+    /// may apply (4.9.1).
     Unverifiable,
 
     /// The recipient's own configuration, or a bug: contradictory
     /// verification options, an unusable key it supplied, or a failure to
     /// encode or sign. For an issuer signing a token, this is the issuer's
-    /// own configuration.
+    /// own configuration. It says nothing about whether the token is valid.
     ///
     /// A recipient typically treats this as an internal error, not the
     /// client's fault, and doesn't cache the response.
@@ -317,8 +350,8 @@ impl Error {
     /// let status = match error.category() {
     ///     ErrorCategory::Malformed => 400,
     ///     ErrorCategory::Recipient => 500,
-    ///     // Unauthorized, Expired, NotYetValid, Unverifiable, and any
-    ///     // category added later
+    ///     // Untrusted, Unauthorized, Expired, NotYetValid, Unverifiable,
+    ///     // and any category added later
     ///     _ => 401,
     /// };
     /// assert_eq!(error.category(), ErrorCategory::Expired);
@@ -331,15 +364,15 @@ impl Error {
         match self {
             Error::CborDecode(_)
             | Error::InvalidFormat(_)
-            | Error::InvalidAlgorithm(_)
             | Error::UnsupportedCriticalHeader(_)
             | Error::StructureTagMismatch { .. }
             | Error::InvalidRegisteredClaim(_)
             | Error::MalformedClaim { .. }
             | Error::UnsupportedVersion(_) => ErrorCategory::Malformed,
 
-            Error::SignatureVerification
-            | Error::InvalidIssuer
+            Error::SignatureVerification | Error::InvalidAlgorithm(_) => ErrorCategory::Untrusted,
+
+            Error::InvalidIssuer
             | Error::InvalidAudience
             | Error::MissingClaim(_)
             | Error::InvalidUriClaim(_)
@@ -351,14 +384,14 @@ impl Error {
             | Error::ReplayViolation(_)
             | Error::InvalidNetworkFingerprintClaim(_)
             | Error::InvalidNetworkClaim(_)
-            | Error::MoqtNotAuthorized(_)
-            | Error::MoqtDpopRequired(_) => ErrorCategory::Unauthorized,
+            | Error::MoqtNotAuthorized(_) => ErrorCategory::Unauthorized,
 
             Error::Expired => ErrorCategory::Expired,
 
             Error::NotYetValid => ErrorCategory::NotYetValid,
 
             Error::UnverifiedClaim(_)
+            | Error::MoqtDpopRequired(_)
             | Error::MoqtRevalidationUnsupported(_)
             | Error::InvalidClaimValue(_) => ErrorCategory::Unverifiable,
 

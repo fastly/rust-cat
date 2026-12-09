@@ -1,12 +1,14 @@
 //! `Error::category` sorts every variant into the kind of failure a
-//! recipient answers differently: a malformed token, a request the token
-//! excludes, expiry, missing context, or the recipient's own configuration.
+//! recipient answers differently: a malformed token, one not signed with a
+//! key it accepts, a request the token excludes, expiry, missing context, or
+//! the recipient's own configuration.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    cat_keys, catu, current_timestamp, header::Algorithm, token::TokenBuilder, uri_components,
-    CborValue, Error, ErrorCategory, RegisteredClaims, Token, VerificationOptions, VerifyingKey,
+    cat_keys, catu, cnf_methods, current_timestamp, cwt_keys, header::Algorithm,
+    token::TokenBuilder, uri_components, CborValue, Error, ErrorCategory, MoqtAction, MoqtClaim,
+    MoqtRequest, MoqtScope, RegisteredClaims, Token, VerificationOptions, VerifyingKey,
 };
 
 const KEY: &[u8] = b"test-key-for-hmac-sha256-algorithm";
@@ -24,7 +26,6 @@ fn every_variant_has_its_category() {
             Malformed,
         ),
         (Error::InvalidFormat(text("x")), Malformed),
-        (Error::InvalidAlgorithm(text("x")), Malformed),
         (Error::UnsupportedCriticalHeader(text("x")), Malformed),
         (
             Error::StructureTagMismatch {
@@ -37,7 +38,8 @@ fn every_variant_has_its_category() {
         (Error::InvalidRegisteredClaim(text("x")), Malformed),
         (Error::malformed("catu", "x"), Malformed),
         (Error::UnsupportedVersion(2), Malformed),
-        (Error::SignatureVerification, Unauthorized),
+        (Error::SignatureVerification, Untrusted),
+        (Error::InvalidAlgorithm(text("x")), Untrusted),
         (Error::InvalidIssuer, Unauthorized),
         (Error::InvalidAudience, Unauthorized),
         (Error::MissingClaim(text("exp")), Unauthorized),
@@ -54,10 +56,10 @@ fn every_variant_has_its_category() {
         ),
         (Error::InvalidNetworkClaim(text("x")), Unauthorized),
         (Error::MoqtNotAuthorized(text("x")), Unauthorized),
-        (Error::MoqtDpopRequired(text("x")), Unauthorized),
         (Error::Expired, Expired),
         (Error::NotYetValid, NotYetValid),
         (Error::UnverifiedClaim(text("x")), Unverifiable),
+        (Error::MoqtDpopRequired(text("x")), Unverifiable),
         (Error::MoqtRevalidationUnsupported(text("x")), Unverifiable),
         (Error::InvalidClaimValue(text("x")), Unverifiable),
         (Error::InvalidOptions(text("x")), Recipient),
@@ -124,14 +126,24 @@ fn a_token_not_yet_valid_is_not_yet_valid() {
 }
 
 #[test]
-fn a_bad_signature_is_unauthorized() {
+fn a_bad_signature_is_untrusted() {
     let token = decoded(RegisteredClaims::new(), None);
     let other_key = b"another-key-for-hmac-sha256-algorithm";
     let error = token
         .verify_with_key(VerifyingKey::HmacSha256(other_key))
         .unwrap_err();
     assert!(matches!(error, Error::SignatureVerification), "{error:?}");
-    assert_eq!(error.category(), ErrorCategory::Unauthorized);
+    assert_eq!(error.category(), ErrorCategory::Untrusted);
+}
+
+#[test]
+fn an_algorithm_other_than_the_keys_is_untrusted() {
+    let token = decoded(RegisteredClaims::new(), None);
+    let error = token
+        .verify_with_key(VerifyingKey::Es256(b"not checked: alg is compared first"))
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidAlgorithm(_)), "{error:?}");
+    assert_eq!(error.category(), ErrorCategory::Untrusted);
 }
 
 #[test]
@@ -177,6 +189,38 @@ fn missing_context_is_unverifiable() {
         .verify_claims(&VerificationOptions::new())
         .unwrap_err();
     assert!(matches!(error, Error::UnverifiedClaim(_)), "{error:?}");
+    assert_eq!(error.category(), ErrorCategory::Unverifiable);
+}
+
+#[test]
+fn an_unconfirmed_proof_of_possession_is_unverifiable_with_or_without_moqt() {
+    // The crate knows only that no proof was confirmed, not that the client
+    // failed one, so it's the same category under MoQ as elsewhere.
+    let cnf = CborValue::map(BTreeMap::from([(
+        cnf_methods::JKT,
+        CborValue::Bytes(vec![0xab; 32]),
+    )]));
+    let token = TokenBuilder::new()
+        .algorithm(Algorithm::HmacSha256)
+        .moqt(MoqtClaim::new(vec![MoqtScope::new([
+            MoqtAction::Subscribe,
+        ])]))
+        .custom_cbor(cwt_keys::CNF, cnf)
+        .sign(KEY)
+        .unwrap();
+    let token = Token::from_bytes(&token.to_bytes().unwrap()).unwrap();
+
+    let error = token
+        .verify_claims(&VerificationOptions::new())
+        .unwrap_err();
+    assert!(matches!(error, Error::UnverifiedClaim(_)), "{error:?}");
+    assert_eq!(error.category(), ErrorCategory::Unverifiable);
+
+    let moqt = VerificationOptions::new()
+        .verify_moqt(true)
+        .moqt_request(MoqtRequest::track(MoqtAction::Subscribe, ["a"], "t"));
+    let error = token.verify_claims(&moqt).unwrap_err();
+    assert!(matches!(error, Error::MoqtDpopRequired(_)), "{error:?}");
     assert_eq!(error.category(), ErrorCategory::Unverifiable);
 }
 

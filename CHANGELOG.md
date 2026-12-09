@@ -47,12 +47,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both claims are ignored without their option, as for the other claims
   recipients MAY support, and claims in a coordinate system other than WGS84
   (a CRS wrapper) are `Error::MalformedClaim`.
-- `Error::category()` returns an `ErrorCategory`: `Malformed`,
+- `Error::category()` returns an `ErrorCategory`: `Malformed`, `Untrusted`,
   `Unauthorized`, `Expired`, `NotYetValid`, `Unverifiable` or `Recipient`.
-  CTA-5007-B 4.3.1.2 tells a valid token from an acceptable one, and a
-  recipient mapping errors to its protocol's responses usually answers a
+  A recipient mapping errors to its protocol's responses usually answers a
   malformed token, an excluded request, an expired token and its own
-  misconfiguration differently. A `match` on `Error` needs a wildcard arm,
+  misconfiguration differently. The categories follow CTA-5007-B 4.3.1.2's
+  split between valid and acceptable tokens: `Malformed` and `Untrusted`
+  (not signed with a key and algorithm the recipient accepts) are not
+  valid, so a `catif` claim (4.9.1) never applies to them; `Unauthorized`,
+  `Expired`, `NotYetValid` and `Unverifiable` are valid but unacceptable,
+  and their `catif` may apply; `Recipient` is the recipient's own
+  configuration or a bug. `Untrusted` is kept apart from `Malformed` so
+  logs and metrics can tell a forged or wrong-key token from a garbled
+  one. A `match` on `Error` needs a wildcard arm,
   where a variant added later would land unnoticed; matching on its
   category instead, a new variant comes with the right one. `ErrorCategory`
   is `#[non_exhaustive]` too.
