@@ -51,18 +51,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Unauthorized`, `Expired`, `NotYetValid`, `Unverifiable` or `Recipient`.
   A recipient mapping errors to its protocol's responses usually answers a
   malformed token, an excluded request, an expired token and its own
-  misconfiguration differently. The categories follow CTA-5007-B 4.3.1.2's
-  split between valid and acceptable tokens: `Malformed` and `Untrusted`
-  (not signed with a key and algorithm the recipient accepts) are not
-  valid, so a `catif` claim (4.9.1) never applies to them; `Unauthorized`,
-  `Expired`, `NotYetValid` and `Unverifiable` are valid but unacceptable,
-  and their `catif` may apply; `Recipient` is the recipient's own
-  configuration or a bug. `Untrusted` is kept apart from `Malformed` so
-  logs and metrics can tell a forged or wrong-key token from a garbled
-  one. A `match` on `Error` needs a wildcard arm,
-  where a variant added later would land unnoticed; matching on its
-  category instead, a new variant comes with the right one. `ErrorCategory`
-  is `#[non_exhaustive]` too.
+  misconfiguration differently. A category describes the error, not the
+  token, and follows CTA-5007-B 4.3.1.2's split between valid and
+  acceptable tokens: `Malformed` and `Untrusted` (not signed with a key and
+  algorithm the recipient accepts) errors mean the token is not valid, so a
+  `catif` claim (4.9.1) never applies to it; `Unauthorized`, `Expired`,
+  `NotYetValid` and `Unverifiable` are for a token that is valid but
+  unacceptable, if it's valid at all; `Recipient` is the recipient's own
+  configuration or a bug. The split tells a recipient whether `catif` may
+  apply only once `verify_with_key` has succeeded and `check_well_formed`
+  has passed with the same options, including `supported_claims`:
+  `verify_claims` alone doesn't check the signature, and reports `exp`,
+  `nbf`, `iss` and `aud` before claim shapes. `Untrusted` is kept apart
+  from `Malformed` so logs and metrics can tell a forged or wrong-key token
+  from a garbled one. A `match` on `Error` needs a wildcard arm, where a
+  variant added later would land unnoticed; matching on its category
+  instead, a new variant comes with the right one. `ErrorCategory` is
+  `#[non_exhaustive]` too.
 
 ## [0.8.2] - 2026-12-07
 

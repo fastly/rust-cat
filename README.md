@@ -504,20 +504,27 @@ category is a kind of failure a recipient usually answers differently:
 | --- | --- | --- |
 | `Malformed` | the token or a claim is invalid, whatever the request: the issuer's error (`MalformedClaim`, `CborDecode`, `InvalidFormat` ...) | bad token |
 | `Untrusted` | not signed with a key and algorithm this recipient accepts (`SignatureVerification`, `InvalidAlgorithm`): forged, or meant for another key | refuse as unauthorized, but log it apart from a garbled token |
-| `Unauthorized` | a valid token that excludes this request or recipient: the wrong issuer or audience, a missing required claim, a restrictive claim that doesn't hold | refuse |
+| `Unauthorized` | the token excludes this request or recipient: the wrong issuer or audience, a missing required claim, a restrictive claim that doesn't hold | refuse |
 | `Expired` | `exp` is in the past | refuse, or have the client renew |
 | `NotYetValid` | `nbf` is in the future | refuse |
 | `Unverifiable` | the token may be fine, but this recipient can't check or honour it (`UnverifiedClaim`, a proof of possession not confirmed, `MoqtRevalidationUnsupported`, or a request URI that doesn't parse) | refuse as unauthorized, but log it apart from a real mismatch |
 | `Recipient` | the recipient's own configuration or a bug (`InvalidOptions`, `InvalidKey` for a key it supplied, an encoding failure) | internal error, not the client's fault; don't cache it |
 
-The categories follow CTA-5007-B §4.3.1.2, which tells a valid token from an
-acceptable one:
+A category describes the error, not the token. The categories follow
+CTA-5007-B §4.3.1.2, which tells a valid token from an acceptable one:
 
-- `Malformed` and `Untrusted` tokens are not valid, and a `catif` claim
-  (§4.9.1) never applies to them.
-- `Unauthorized`, `Expired`, `NotYetValid` and `Unverifiable` tokens are
-  valid but unacceptable, and their `catif` claim may apply.
+- `Malformed` and `Untrusted` errors mean the token is not valid, and a
+  `catif` claim (§4.9.1) never applies to it.
+- `Unauthorized`, `Expired`, `NotYetValid` and `Unverifiable` errors are for
+  a token that is valid but unacceptable, if it's valid at all.
 - `Recipient` is neither: it's the recipient's own configuration or a bug.
+
+So the split tells you whether `catif` may apply only once you know the
+token is valid: `verify_with_key` succeeded, and `check_well_formed` passed
+with the same options, including their `supported_claims`. `verify_claims`
+alone doesn't check the signature, and it reports `exp`, `nbf`, `iss` and
+`aud` before claim shapes, so an `Expired` or `Unauthorized` from it doesn't
+by itself show the token is well-formed.
 
 `Error` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm,
 where a variant added later would land unnoticed. Every variant has a
@@ -529,6 +536,7 @@ use common_access_token::ErrorCategory;
 
 let result = token
     .verify_with_key(key)
+    .and_then(|()| token.check_well_formed(&options))
     .and_then(|()| token.verify_claims(&options));
 match result {
     Ok(()) => { /* serve the request */ }
@@ -536,8 +544,10 @@ match result {
         ErrorCategory::Malformed => { /* 400: the issuer minted a bad token */ }
         ErrorCategory::Untrusted => { /* 401, logged apart: forged, or the wrong key */ }
         ErrorCategory::Recipient => { /* 500: our configuration; don't cache */ }
-        ErrorCategory::Unverifiable => { /* 401, logged apart: context we didn't pass */ }
-        _ => { /* 401 or 403, or as the token's catif says */ }
+        // Unauthorized, Expired, NotYetValid or Unverifiable (logged apart):
+        // the signature verified and the token is well-formed, so it's
+        // valid, and its catif claim may shape the response
+        _ => { /* catif's response, or 401 or 403 */ }
     },
 }
 ```

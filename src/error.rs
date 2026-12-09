@@ -226,19 +226,31 @@ pub enum Error {
 ///
 /// CTA-5007-B 4.3.1.2 tells a valid token (well-formed, with every claim's
 /// syntax met and a valid signature) from an acceptable one, whose claims
-/// all hold for this request or don't concern this recipient. The
-/// categories follow that split:
+/// all hold for this request or don't concern this recipient. A category
+/// describes the error, not the token, and follows that split:
 ///
 /// - [`Malformed`](ErrorCategory::Malformed) and
-///   [`Untrusted`](ErrorCategory::Untrusted) tokens are not valid, and a
-///   `catif` claim (4.9.1) never applies to them.
+///   [`Untrusted`](ErrorCategory::Untrusted) errors mean the token is not
+///   valid, and a `catif` claim (4.9.1) never applies to it.
 /// - [`Unauthorized`](ErrorCategory::Unauthorized),
 ///   [`Expired`](ErrorCategory::Expired),
 ///   [`NotYetValid`](ErrorCategory::NotYetValid) and
-///   [`Unverifiable`](ErrorCategory::Unverifiable) tokens are valid but
-///   unacceptable, and their `catif` claim may apply.
+///   [`Unverifiable`](ErrorCategory::Unverifiable) errors are for a token
+///   that is valid but unacceptable, if it's valid at all.
 /// - [`Recipient`](ErrorCategory::Recipient) is neither: it's the
 ///   recipient's own configuration or a bug.
+///
+/// So the split tells a recipient whether `catif` may apply only once it
+/// knows the token is valid: [`Token::verify_with_key`] succeeded, and
+/// [`Token::check_well_formed`] passed with the same options, including
+/// their `supported_claims`. [`Token::verify_claims`] alone doesn't check
+/// the signature, and it reports `exp`, `nbf`, `iss` and `aud` before claim
+/// shapes, so an `Expired` or `Unauthorized` error from it doesn't by itself
+/// show the token is well-formed.
+///
+/// [`Token::verify_with_key`]: crate::Token::verify_with_key
+/// [`Token::check_well_formed`]: crate::Token::check_well_formed
+/// [`Token::verify_claims`]: crate::Token::verify_claims
 ///
 /// A recipient that maps errors to its protocol's responses usually answers
 /// each kind differently: a malformed token is the issuer's bug, an excluded
@@ -276,27 +288,27 @@ pub enum ErrorCategory {
     /// forged or wrong-key token apart from a garbled one.
     Untrusted,
 
-    /// The token is valid, but it excludes this request or this recipient:
-    /// its issuer or audience isn't this recipient's, a claim the recipient
+    /// The token excludes this request or this recipient: its issuer or
+    /// audience isn't this recipient's, a claim the recipient
     /// requires is missing, or a restrictive claim (`catu`, `cath`, `catnip`,
     /// `moqt` and so on) doesn't hold for the request.
     ///
-    /// A recipient typically refuses the request as unauthorized. The token
-    /// is valid but unacceptable (CTA-5007-B 4.3.1.2), so its `catif` claim
-    /// may apply (4.9.1).
+    /// A recipient typically refuses the request as unauthorized. Once the
+    /// token is known to be valid (see [`ErrorCategory`]), its `catif` claim
+    /// may apply (CTA-5007-B 4.9.1).
     Unauthorized,
 
     /// The token's `exp` is in the past ([`Error::Expired`])
     ///
     /// A recipient typically refuses the request, or has the client renew
-    /// the token. The token is valid but unacceptable, so its `catif` claim
-    /// may apply.
+    /// the token. Once the token is known to be valid, its `catif` claim may
+    /// apply.
     Expired,
 
     /// The token's `nbf` is in the future ([`Error::NotYetValid`])
     ///
     /// A recipient typically refuses the request; the same token may be
-    /// accepted later. The token is valid but unacceptable, so its `catif`
+    /// accepted later. Once the token is known to be valid, its `catif`
     /// claim may apply.
     NotYetValid,
 
@@ -313,8 +325,8 @@ pub enum ErrorCategory {
     /// claim it can't check isn't shown to hold (CTA-5007-B 4.3.1.2), but
     /// logs it apart from a real mismatch: it often means the recipient's
     /// integration is missing a detail rather than that the client was
-    /// excluded. The token is valid but unacceptable, so its `catif` claim
-    /// may apply (4.9.1).
+    /// excluded. Once the token is known to be valid, its `catif` claim may
+    /// apply (4.9.1).
     Unverifiable,
 
     /// The recipient's own configuration, or a bug: contradictory

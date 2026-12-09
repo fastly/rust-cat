@@ -34,9 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"Recipient"` (the new `CatErrorCategory` type). A recipient choosing a
   response, such as a bad token, a refusal or an internal error, can switch
   on it instead of listing codes, and a code added later comes with a
-  category rather than falling into a catch-all. The first two are tokens
-  that aren't valid, to which `catif` never applies; the next four are valid
-  but unacceptable, and their `catif` may apply.
+  category rather than falling into a catch-all. A category describes the
+  error, not the token: the first two mean the token isn't valid, so
+  `catif` never applies; the next four are for a token that is valid but
+  unacceptable, if it's valid at all. So `catif` may apply only once
+  `verifySignature` has succeeded and `checkWellFormed` has passed with the
+  same options, including `supportedClaims`: `verifyClaims` alone doesn't
+  check the signature, and reports `exp`, `nbf`, `iss` and `aud` before
+  claim shapes.
 
 ## [0.8.2] - 2026-12-07
 

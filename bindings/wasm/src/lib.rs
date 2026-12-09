@@ -619,19 +619,24 @@ export type CatErrorCode =
 
 /**
  * `CatError.category` values: the Rust `ErrorCategory` names, for choosing a
- * response. `"Malformed"` and `"Untrusted"` tokens are not valid
- * (CTA-5007-B 4.3.1.2), and a `catif` claim (4.9.1) never applies to them;
+ * response. A category describes the error, not the token. `"Malformed"`
+ * and `"Untrusted"` errors mean the token is not valid (CTA-5007-B
+ * 4.3.1.2), and a `catif` claim (4.9.1) never applies to it;
  * `"Unauthorized"`, `"Expired"`, `"NotYetValid"` and `"Unverifiable"` ones
- * are valid but unacceptable, and their `catif` may apply. `"Recipient"` is
- * neither.
+ * are for a token that is valid but unacceptable, if it's valid at all.
+ * `"Recipient"` is neither. So `catif` may apply only once the token is
+ * known to be valid: `verifySignature` succeeded and `checkWellFormed`
+ * passed with the same options, including `supportedClaims`. `verifyClaims`
+ * alone doesn't check the signature, and reports `exp`, `nbf`, `iss` and
+ * `aud` before claim shapes.
  *
  * - `"Malformed"`: the token or a claim is invalid, whatever the request.
  *   The issuer's error; typically answered as a bad token.
  * - `"Untrusted"`: not signed with a key and algorithm this recipient
  *   accepts (`SignatureVerification`, `InvalidAlgorithm`). May be answered
  *   as unauthorized, but logged apart from a garbled token.
- * - `"Unauthorized"`: a valid token that excludes this request or
- *   recipient. Refuse it.
+ * - `"Unauthorized"`: the token excludes this request or recipient.
+ *   Refuse it.
  * - `"Expired"`: `exp` is in the past. Refuse, or have the client renew.
  * - `"NotYetValid"`: `nbf` is in the future.
  * - `"Unverifiable"`: the token may be fine, but this recipient can't check
