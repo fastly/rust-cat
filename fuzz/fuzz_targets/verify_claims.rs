@@ -76,15 +76,19 @@ fn options(u: &mut Unstructured<'_>) -> Result<VerificationOptions> {
         }
     }
     if bool::arbitrary(u)? {
-        o = o.client_geohash(*u.choose(&["9q8yyk", "9q8y", "u09t", "zzzz"])?);
-    }
-    if bool::arbitrary(u)? {
         let keys: Vec<Vec<u8>> = (0..u.int_in_range(0..=3)?)
             .map(|_| spki(u))
             .collect::<Result<_>>()?;
         o = o.client_certificate_keys(keys);
     }
-    if bool::arbitrary(u)? {
+    // Independently, so all four cases happen: neither, a geohash only, a
+    // location only (the geohash derived from it) and both (the geohash
+    // wins)
+    let (geohash, location) = <(bool, bool)>::arbitrary(u)?;
+    if geohash {
+        o = o.client_geohash(*u.choose(&["9q8yyk", "9q8y", "u09t", "zzzz"])?);
+    }
+    if location {
         o = o.client_location(number(u)?, number(u)?);
     }
     if bool::arbitrary(u)? {

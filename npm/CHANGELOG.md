@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the one of the type it names. A claim naming a type that isn't
   there throws `UnverifiedClaim`. Passing it with `fingerprint` is a
   `TypeError`.
+- Without `clientGeohash`, `clientLocation` checks the `geohash` claim
+  too: the client must be in the cell of one of its geohashes, or the token
+  throws `InvalidGeoClaim`. An explicit `clientGeohash` wins.
 
 ## [0.8.2] - 2026-12-07
 

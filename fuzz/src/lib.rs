@@ -258,6 +258,31 @@ pub fn fingerprint(u: &mut Unstructured<'_>) -> Result<(FingerprintType, String)
     Ok((kind, value))
 }
 
+/// A geohash for the `geohash` claim: mostly one holding a location made of
+/// [`INTERESTING_FLOATS`] (the corners of the world, the cells around the
+/// origin, (51.5, 0), (-37.6, 0) and (-37.6, 180)), sometimes a random one
+/// of up to 20 characters, past the 18 a location is encoded to; in either
+/// case, sometimes in upper case
+fn geohash(u: &mut Unstructured<'_>) -> Result<String> {
+    const ALPHABET: &[u8] = b"0123456789bcdefghjkmnpqrstuvwxyz";
+    let hash = if u.ratio(2, 3)? {
+        u.choose(&[
+            "s", "s0", "s000", "7zzz", "kp", "eb", "zzzz", "0000", "bpbp", "pbpb", "u10h", "rcrf",
+            "k124", "9q8y", "x", "8",
+        ])?
+        .to_string()
+    } else {
+        (0..u.int_in_range(1..=20)?)
+            .map(|_| u.choose(ALPHABET).map(|&b| char::from(b)))
+            .collect::<Result<_>>()?
+    };
+    Ok(if u.ratio(1, 8)? {
+        hash.to_ascii_uppercase()
+    } else {
+        hash
+    })
+}
+
 /// A value for claim `key`: for claims whose shape random values rarely hit,
 /// mostly that shape
 fn claim_value(u: &mut Unstructured<'_>, key: i32) -> Result<CborValue> {
@@ -291,6 +316,18 @@ fn claim_value(u: &mut Unstructured<'_>, key: i32) -> Result<CborValue> {
                 .map(|_| number_value(u))
                 .collect::<Result<_>>()?,
         ),
+        // geohash: tstr / [ * tstr ]
+        282 => {
+            if u.ratio(1, 4)? {
+                CborValue::Text(geohash(u)?)
+            } else {
+                CborValue::Array(
+                    (0..u.int_in_range(0..=3)?)
+                        .map(|_| geohash(u).map(CborValue::Text))
+                        .collect::<Result<_>>()?,
+                )
+            }
+        }
         // cattpk: an SPKI
         319 => CborValue::Bytes(spki(u)?),
         // catnetprint: { 0: type, 1: value }, sometimes of a type the crate

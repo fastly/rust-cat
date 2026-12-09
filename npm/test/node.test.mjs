@@ -1742,6 +1742,31 @@ test("catalpn, catgeoiso3166 and geohash are checked only when their context is 
   verify(precise, { clientGeohash: "9q8yyk", allowUnencryptedPreciseGeohash: true });
 });
 
+test("geohash is checked against clientLocation without clientGeohash", () => {
+  const sign = (claims, extra = {}) => signToken({ alg: "HS256", claims: new Map(claims), ...extra }, HMAC_KEY);
+  const verify = (token, options) => verifyToken(token, "HS256", HMAC_KEY, options);
+  const at = (latitude, longitude, extra = {}) => ({ clientLocation: { latitude, longitude }, ...extra });
+
+  // San Francisco is in 9q8y, Oakland in 9q9p, Paris in u09t
+  const hash = sign([[ClaimKey.Geohash, ["9q8y", "u"]]]);
+  verify(hash, at(37.7749, -122.4194));
+  verify(hash, at(48.8566, 2.3522));
+  throwsCat(() => verify(hash, at(37.8044, -122.2712)), "InvalidGeoClaim");
+  // An explicit clientGeohash wins over the location
+  verify(hash, at(37.8044, -122.2712, { clientGeohash: "9q8yyk" }));
+  throwsCat(() => verify(hash, at(37.7749, -122.4194, { clientGeohash: "9q9p" })), "InvalidGeoClaim");
+  // catgeocoord's opt-out isn't needed for geohash
+  decodeToken(hash).checkWellFormed(at(37.7749, -122.4194));
+
+  // Precise members still need the opt-out, encoded at their length
+  const precise = sign([[ClaimKey.Geohash, ["9q8yyk"]]], { allowUnencryptedPreciseGeohash: true });
+  throwsCat(() => verify(precise, at(37.7749, -122.4194)), "MalformedClaim", "geohash");
+  throwsCat(() => decodeToken(precise).checkWellFormed(at(37.7749, -122.4194)), "MalformedClaim", "geohash");
+  const allow = { allowUnencryptedPreciseGeohash: true };
+  verify(precise, at(37.7749, -122.4194, allow));
+  throwsCat(() => verify(precise, at(37.7849, -122.4094, allow)), "InvalidGeoClaim");
+});
+
 test("catm methods match exactly", () => {
   const token = signToken({ alg: "HS256", claims: new Map([[ClaimKey.Catm, ["GET"]]]) }, HMAC_KEY);
   verifyToken(token, "HS256", HMAC_KEY, { method: "GET" });

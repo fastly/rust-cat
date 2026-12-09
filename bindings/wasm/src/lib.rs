@@ -482,8 +482,9 @@ export interface VerifyOptions {
   /** The client's ISO 3166-2 region within `clientCountry`, without the country (`"CA"`). */
   clientRegion?: string;
   /**
-   * The client's geohash, to check the geohash claim against; ignored
-   * without it. The client matches a geohash in the claim that its own
+   * The client's geohash, to check the geohash claim against; without it,
+   * the geohash of `clientLocation` is used, and without either the claim
+   * is ignored. The client matches a geohash in the claim that its own
    * starts with. A claim geohash longer than 4 characters, or in a
    * coordinate system other than WGS84, makes the token invalid
    * (`MalformedClaim`); a client outside the claim throws `InvalidGeoClaim`.
@@ -497,6 +498,13 @@ export interface VerifyOptions {
    * every token from this library is, throws `MalformedClaim` unless
    * `allowUnencryptedCatgeocoord` is set, as does one in another coordinate
    * system. Out-of-range coordinates throw a `TypeError`.
+   *
+   * Without `clientGeohash`, it checks the geohash claim too, so the two
+   * claims can't disagree about where the client is: the client must be in
+   * the cell of one of the claim's geohashes (a point on an edge between
+   * cells is in the one to its north or east), or the token throws
+   * `InvalidGeoClaim`. `allowUnencryptedCatgeocoord` isn't needed for
+   * that.
    */
   clientLocation?: { latitude: number; longitude: number };
   /**
