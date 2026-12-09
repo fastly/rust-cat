@@ -525,6 +525,33 @@ code. A restrictive claim checked without the request detail it needs
 (`uri`, `method` ...) throws `"UnverifiedClaim"`. Bad arguments throw a
 `TypeError`.
 
+Each `CatError` also has a `category`, for choosing a response without
+listing every code (the `CatErrorCategory` type lists them):
+
+| `category` | Meaning | Typical response |
+| --- | --- | --- |
+| `"Malformed"` | the token or a claim is invalid, whatever the request: the issuer's error | bad token |
+| `"Untrusted"` | not signed with a key and algorithm this recipient accepts (`SignatureVerification`, `InvalidAlgorithm`): forged, or for another key | refuse as unauthorized, but log it apart from a garbled token |
+| `"Unauthorized"` | the token excludes this request or recipient | refuse |
+| `"Expired"` | `exp` is in the past | refuse, or have the client renew |
+| `"NotYetValid"` | `nbf` is in the future | refuse |
+| `"Unverifiable"` | the token may be fine, but this recipient can't check or honour it, such as a claim checked without its context or a proof of possession not confirmed | refuse as unauthorized, but log it apart from a real mismatch |
+| `"Recipient"` | the recipient's own key or configuration, or a bug | internal error, not the client's fault; don't cache it |
+
+A category describes the error, not the token. `"Malformed"` and
+`"Untrusted"` errors mean the token is not valid (CTA-5007-B §4.3.1.2), so a
+`catif` claim (§4.9.1) never applies to it. `"Unauthorized"`, `"Expired"`,
+`"NotYetValid"` and `"Unverifiable"` errors are for a token that is valid
+but unacceptable, if it's valid at all. `"Recipient"` is neither: it's the
+recipient's own configuration or a bug. So the split tells you whether
+`catif` may apply only once you know the token is valid: `verifySignature`
+succeeded, and `checkWellFormed` passed with the same options, including
+their `supportedClaims`. `verifyClaims` alone doesn't check the signature,
+and it reports `exp`, `nbf`, `iss` and `aud` before claim shapes, so an
+`"Expired"` or `"Unauthorized"` from it doesn't by itself show the token is
+well-formed. A new code comes with one of these categories, so a `switch`
+on `category` keeps working when codes are added.
+
 ```js
 // CTA-5007-B §4.6.10: if the token came in the URL, remove it without
 // re-encoding the rest of the URL. TOKEN_PARAM is whatever name your issuers
@@ -543,6 +570,9 @@ try {
   }
   if (e.name === "CatError" && e.code === "MalformedClaim") {
     // the issuer minted a bad token: e.claim names the claim
+  }
+  if (e.name === "CatError" && e.category === "Recipient") {
+    // our own configuration: answer with an internal error
   }
   throw e;
 }

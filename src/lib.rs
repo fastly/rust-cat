@@ -164,7 +164,7 @@ pub use constants::{
     moqt_actions, moqt_keys, moqt_match_types, netprint_params, renewal_params, renewal_types,
     replay_values, uri_components, FingerprintType,
 };
-pub use error::Error;
+pub use error::{Error, ErrorCategory};
 pub use header::{
     Algorithm, AlgorithmClass, CborValue, Header, HeaderMap, KeyId, MapKey, VerifyingKey,
 };
@@ -218,6 +218,8 @@ mod tests_cnf;
 mod tests_cta_vectors;
 #[cfg(test)]
 mod tests_encode_depth;
+#[cfg(test)]
+mod tests_error_category;
 #[cfg(test)]
 mod tests_geo;
 #[cfg(test)]
