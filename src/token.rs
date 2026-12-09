@@ -489,8 +489,28 @@ impl Token {
             }
         }
 
+        // Claims that restrict the request but are checked only with their
+        // context (4.3.1.5), and catpor, which this crate never applies:
+        // refuse_unchecked_claims refuses one that's present and unchecked,
+        // unless the recipient handles it itself or it can't apply here.
+        // Only ever an extra rejection, before the checks below run. Their
+        // shapes were checked above, so a malformed one was reported as
+        // malformed.
+        for claim in options.optional_claims() {
+            if !options.refuses_unchecked(&claim) {
+                continue;
+            }
+            match self.claims.custom.get(&MapKey::from(claim.label)) {
+                Some(value) if claim.restricts(value) => {
+                    return Err(Error::UnverifiedClaim(claim.refusal()));
+                }
+                _ => {}
+            }
+        }
+
         // Claims recipients MAY support: checked when their context is
-        // given, otherwise ignored, as CTA-5007-B 4.3.1.5 allows.
+        // given, otherwise ignored, as CTA-5007-B 4.3.1.5 allows, unless
+        // refuse_unchecked_claims refused them above.
         if let (Some(alpn), Some(claim)) = (
             &options.alpn,
             self.claims.custom.get(&MapKey::from(cat_keys::CATALPN)),
@@ -594,7 +614,11 @@ impl Token {
     /// - `catreplay` with `verify_catreplay`;
     /// - with `verify_moqt`, the `moqt` and `moqt-reval` claims and the MoQ
     ///   single-connection rule (`catreplay` 1 needs `cti` and `exp`);
-    /// - the claims listed in [`VerificationOptions::supported_claims`].
+    /// - the claims listed in [`VerificationOptions::supported_claims`];
+    /// - with [`VerificationOptions::refuse_unchecked_claims`], the claims
+    ///   it would refuse (present, unchecked, and neither not relevant nor
+    ///   supported), as `supported_claims` checks them, and `moqt` and
+    ///   `moqt-reval` as `verify_moqt` reads them.
     ///
     /// It doesn't check `exp`, `nbf`, `iss` or `aud`, which depend on the
     /// time and the recipient, nor claims `verify_claims` doesn't act on and
@@ -689,6 +713,7 @@ impl Token {
             }
         }
         self.check_supported_claims(options)?;
+        self.check_refusable_claims(options)?;
 
         for restrictive in options.restrictive_claims() {
             let read = restrictive.checked
@@ -746,36 +771,65 @@ impl Token {
     /// Check the claims listed in `options.supported_claims` as a recipient
     /// that supports them does (see [`VerificationOptions::supported_claims`])
     fn check_supported_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
-        use crate::constants::cat_keys;
-        // The builders' checks, without the issuer-only catifdata rule.
-        // catgeocoord, catr and geohash are checked below instead.
-        let recipient = crate::claims::ValidateOptions {
-            allow_precise_catnip: options.allow_unencrypted_precise_catnip,
-            catif_response: true,
-            ..Default::default()
-        };
         for &key in &options.supported_claims {
-            let Some(value) = self.claims.custom.get(&MapKey::from(key)) else {
+            if let Some(value) = self.claims.custom.get(&MapKey::from(key)) {
+                self.check_as_supported(key, value, options)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the claim under `key`, one [`SUPPORTABLE_CLAIMS`] lists, as a
+    /// recipient that supports it does
+    fn check_as_supported(
+        &self,
+        key: i32,
+        value: &CborValue,
+        options: &VerificationOptions,
+    ) -> Result<(), Error> {
+        use crate::constants::cat_keys;
+        if key == cat_keys::GEOHASH {
+            // As verifiers check it: a CRS wrapper is refused.
+            crate::cat_claims::geohash::check(value, options.allow_unencrypted_precise_geohash)
+        } else if key == cat_keys::CATR {
+            // Only its format: a catr whose parameters don't suit its
+            // renewal type isn't renewed (4.9.2), but the token stays
+            // valid.
+            crate::cat_claims::catr::check(value)
+        } else if key == cat_keys::CATGEOCOORD {
+            check_catgeocoord_as_recipient(value, options)
+        } else {
+            if key == cat_keys::CATGEOALT {
+                refuse_crs_wrapper(value, "catgeoalt", "4.6.17")?;
+            }
+            // The builders' checks, without the issuer-only catifdata rule
+            let recipient = crate::claims::ValidateOptions {
+                allow_precise_catnip: options.allow_unencrypted_precise_catnip,
+                catif_response: true,
+                ..Default::default()
+            };
+            self.claims.validate_claim(key, value, &recipient)
+        }
+    }
+
+    /// Check the shape of each claim `refuse_unchecked_claims` would refuse,
+    /// so a malformed one is `Error::MalformedClaim`, as for the restrictive
+    /// claims, rather than refused for want of context. Each is checked as
+    /// `supported_claims` checks it; `moqt` and `moqt-reval`, which can't
+    /// be listed there, as `verify_moqt` reads them.
+    fn check_refusable_claims(&self, options: &VerificationOptions) -> Result<(), Error> {
+        use crate::constants::moqt_keys;
+        for claim in options.optional_claims() {
+            if !options.refuses_unchecked(&claim) {
+                continue;
+            }
+            let Some(value) = self.claims.custom.get(&MapKey::from(claim.label)) else {
                 continue;
             };
-            if key == cat_keys::GEOHASH {
-                // As verifiers check it: a CRS wrapper is refused.
-                crate::cat_claims::geohash::check(
-                    value,
-                    options.allow_unencrypted_precise_geohash,
-                )?;
-            } else if key == cat_keys::CATR {
-                // Only its format: a catr whose parameters don't suit its
-                // renewal type isn't renewed (4.9.2), but the token stays
-                // valid.
-                crate::cat_claims::catr::check(value)?;
-            } else if key == cat_keys::CATGEOCOORD {
-                check_catgeocoord_as_recipient(value, options)?;
-            } else {
-                if key == cat_keys::CATGEOALT {
-                    refuse_crs_wrapper(value, "catgeoalt", "4.6.17")?;
-                }
-                self.claims.validate_claim(key, value, &recipient)?;
+            match claim.key {
+                moqt_keys::MOQT => drop(self.moqt_claim_at(claim.label)?),
+                moqt_keys::MOQT_REVAL => drop(self.moqt_reval_at(claim.label)?),
+                key => self.check_as_supported(key, value, options)?,
             }
         }
         Ok(())
@@ -1793,6 +1847,10 @@ pub struct VerificationOptions {
     /// whose format is then checked: see
     /// [`VerificationOptions::supported_claims`]
     pub supported_claims: Vec<i32>,
+    /// Refuse a token carrying a claim that restricts the request but isn't
+    /// checked. **Stricter than CTA-5007-B allows**: see
+    /// [`VerificationOptions::refuse_unchecked_claims`].
+    pub refuse_unchecked_claims: bool,
     /// Verify CAT-specific URI claim (CATU) against provided URI
     pub verify_catu: bool,
     /// Verify the CATNIP claim against `client_ip` and `client_asn`
@@ -1902,7 +1960,7 @@ pub struct VerificationOptions {
     /// This recipient's ability to honor the moqt-reval claim
     pub moqt_revalidation: MoqtRevalidation,
     /// Labels under which the moqt and moqt-reval claims are read; they must
-    /// differ when `verify_moqt` is set
+    /// differ when `verify_moqt` or `refuse_unchecked_claims` is set
     pub moqt_claim_labels: MoqtClaimLabels,
     /// Whether the caller has verified the proof of possession that the
     /// token's `cnf` claim requires. A token with a `cnf` is rejected unless
@@ -1945,9 +2003,12 @@ impl VerificationOptions {
                 "require_exp needs verify_exp, which checks exp".to_string(),
             ));
         }
-        // The labels are read only under verify_moqt. At one label, moqt-reval
-        // would be read from the moqt claim and fail as malformed.
-        if self.verify_moqt && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval {
+        // The labels are read only under verify_moqt, or by
+        // refuse_unchecked_claims without it. At one label, moqt-reval would
+        // be read from the moqt claim and fail as malformed.
+        if (self.verify_moqt || self.refuse_unchecked_claims)
+            && self.moqt_claim_labels.moqt == self.moqt_claim_labels.reval
+        {
             return Err(Error::InvalidOptions(format!(
                 "moqt_claim_labels: moqt and reval must be different labels (both {})",
                 self.moqt_claim_labels.moqt
@@ -1964,18 +2025,62 @@ impl VerificationOptions {
             ));
         }
         let restrictive = self.restrictive_claims();
+        let optional = self.optional_claims();
         for key in &self.not_relevant {
-            let Some(claim) = restrictive.iter().find(|c| c.key == *key) else {
-                return Err(Error::InvalidOptions(format!(
-                    "not_relevant can list only catu, catm, cath, catnip and catnetprint, not claim \
-                     {key} (aud, catv and cnf have their own options)"
-                )));
-            };
-            if claim.checked {
-                return Err(Error::InvalidOptions(format!(
-                    "not_relevant lists {}, but its {} was given",
-                    claim.name, claim.context
-                )));
+            if let Some(claim) = restrictive.iter().find(|c| c.key == *key) {
+                if claim.checked {
+                    return Err(Error::InvalidOptions(format!(
+                        "not_relevant lists {}, but its {} was given",
+                        claim.name, claim.context
+                    )));
+                }
+                continue;
+            }
+            // The claims refuse_unchecked_claims refuses can be listed too,
+            // but only under it: otherwise they're ignored anyway.
+            match optional.iter().find(|c| c.key == *key) {
+                Some(claim) if self.refuse_unchecked_claims => {
+                    if let (true, Some(given)) = (claim.checked, claim.check.given()) {
+                        return Err(Error::InvalidOptions(format!(
+                            "not_relevant lists {}, but {given}",
+                            claim.name
+                        )));
+                    }
+                    // A claim the recipient handles applies to it, so the
+                    // two lists would contradict each other.
+                    if self.supported_claims.contains(key) {
+                        return Err(Error::InvalidOptions(format!(
+                            "not_relevant lists {}, but supported_claims does too; list a \
+                             claim this recipient handles only in supported_claims",
+                            claim.name
+                        )));
+                    }
+                    // verify_moqt reads catreplay without verify_catreplay:
+                    // draft-ietf-moq-c4m-02 §3 makes catreplay 1 a
+                    // single-connection rule. That's the only check that
+                    // reads one of these claims besides its own context and
+                    // supported_claims.
+                    if *key == crate::constants::cat_keys::CATREPLAY && self.verify_moqt {
+                        return Err(Error::InvalidOptions(
+                            "not_relevant lists catreplay, but verify_moqt reads it (under MoQ, \
+                             catreplay 1 restricts the token to one connection); set \
+                             verify_catreplay and token_seen_before instead"
+                                .to_string(),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(Error::InvalidOptions(format!(
+                        "not_relevant can list only catu, catm, cath, catnip and catnetprint, \
+                         and with refuse_unchecked_claims the claims it refuses ({}), not claim \
+                         {key} (aud, catv and cnf have their own options)",
+                        optional
+                            .iter()
+                            .map(|c| c.name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
             }
         }
         match (&self.client_country, &self.client_region) {
@@ -2050,7 +2155,7 @@ impl VerificationOptions {
     }
 
     /// The restrictive CAT claims, and whether each will be checked
-    fn restrictive_claims(&self) -> [RestrictiveClaim; 5] {
+    pub(crate) fn restrictive_claims(&self) -> [RestrictiveClaim; 5] {
         use crate::constants::cat_keys;
         [
             RestrictiveClaim {
@@ -2110,6 +2215,107 @@ impl VerificationOptions {
         ]
     }
 
+    /// The claims that restrict the request but that `verify_claims` checks
+    /// only with their context, or never (`catpor`), and whether each will
+    /// be checked: those [`VerificationOptions::refuse_unchecked_claims`]
+    /// refuses when unchecked
+    pub(crate) fn optional_claims(&self) -> [OptionalClaim; 10] {
+        use crate::constants::{cat_keys, moqt_keys};
+        let moqt = Check::Flag("verify_moqt");
+        [
+            OptionalClaim {
+                key: cat_keys::CATALPN,
+                label: cat_keys::CATALPN,
+                name: const { claim_name(cat_keys::CATALPN) },
+                asserts: "restricts the TLS ALPN",
+                check: Check::Context("tls_alpn, tls_alpn_unknown or not_over_tls"),
+                checked: self.alpn.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::CATTPK,
+                label: cat_keys::CATTPK,
+                name: const { claim_name(cat_keys::CATTPK) },
+                asserts: "restricts the client's TLS certificate",
+                check: Check::Context("client_certificate_keys"),
+                checked: self.client_certificate_keys.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::CATGEOISO3166,
+                label: cat_keys::CATGEOISO3166,
+                name: const { claim_name(cat_keys::CATGEOISO3166) },
+                asserts: "restricts the client's country",
+                check: Check::Context("client_country"),
+                checked: self.client_country.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::GEOHASH,
+                label: cat_keys::GEOHASH,
+                name: const { claim_name(cat_keys::GEOHASH) },
+                asserts: "restricts the client's location",
+                check: Check::Context("client_geohash or client_location"),
+                checked: self.client_geohash.is_some() || self.client_location.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::CATGEOCOORD,
+                label: cat_keys::CATGEOCOORD,
+                name: const { claim_name(cat_keys::CATGEOCOORD) },
+                asserts: "restricts the client's location",
+                check: Check::Context("client_location"),
+                checked: self.client_location.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::CATGEOALT,
+                label: cat_keys::CATGEOALT,
+                name: const { claim_name(cat_keys::CATGEOALT) },
+                asserts: "restricts the client's altitude",
+                check: Check::Context("client_altitude"),
+                checked: self.client_altitude.is_some(),
+            },
+            OptionalClaim {
+                key: cat_keys::CATREPLAY,
+                label: cat_keys::CATREPLAY,
+                name: const { claim_name(cat_keys::CATREPLAY) },
+                asserts: "restricts its reuse",
+                check: Check::Flag("verify_catreplay"),
+                checked: self.verify_catreplay,
+            },
+            OptionalClaim {
+                key: moqt_keys::MOQT,
+                label: self.moqt_claim_labels.moqt,
+                name: const { claim_name(moqt_keys::MOQT) },
+                asserts: "restricts MoQ actions",
+                check: moqt,
+                checked: self.verify_moqt,
+            },
+            OptionalClaim {
+                key: moqt_keys::MOQT_REVAL,
+                label: self.moqt_claim_labels.reval,
+                name: const { claim_name(moqt_keys::MOQT_REVAL) },
+                asserts: "asks to be revalidated",
+                check: moqt,
+                checked: self.verify_moqt,
+            },
+            OptionalClaim {
+                key: cat_keys::CATPOR,
+                label: cat_keys::CATPOR,
+                name: const { claim_name(cat_keys::CATPOR) },
+                asserts: "asks to be rejected at random",
+                check: Check::Never,
+                checked: false,
+            },
+        ]
+    }
+
+    /// Whether `refuse_unchecked_claims` reads `claim`: it's set, the claim
+    /// isn't checked, and the recipient hasn't declared it not relevant or
+    /// supported
+    fn refuses_unchecked(&self, claim: &OptionalClaim) -> bool {
+        self.refuse_unchecked_claims
+            && !claim.checked
+            && !self.not_relevant.contains(&claim.key)
+            && !self.supported_claims.contains(&claim.key)
+    }
+
     /// Create new default verification options: `exp` and `nbf` are checked
     /// when present, and every other check is off
     pub fn new() -> Self {
@@ -2127,6 +2333,7 @@ impl VerificationOptions {
             skip_catv_check: false,
             not_relevant: Vec::new(),
             supported_claims: Vec::new(),
+            refuse_unchecked_claims: false,
             verify_catu: false,
             verify_catnip: false,
             client_ip: None,
@@ -2355,7 +2562,12 @@ impl VerificationOptions {
     ///
     /// Only those five claims can be listed (`aud`, `catv` and `cnf` have
     /// their own options), and a claim can't be listed while its context is
-    /// given: either is rejected with `Error::InvalidOptions`.
+    /// given: either is rejected with `Error::InvalidOptions`. With
+    /// [`VerificationOptions::refuse_unchecked_claims`], the claims it
+    /// refuses (`catalpn`, `catpor` and the others) can be listed too, on
+    /// the same terms, but not one also listed in
+    /// [`VerificationOptions::supported_claims`], nor `catreplay` under
+    /// `verify_moqt`, which reads it.
     pub fn not_relevant(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
         self.not_relevant.extend(claim_keys);
         self
@@ -2400,6 +2612,10 @@ impl VerificationOptions {
     /// Any other claim is rejected with `Error::InvalidOptions`: the others
     /// are checked whenever `verify_claims` reads them, or aren't CAT claims.
     ///
+    /// Under [`VerificationOptions::refuse_unchecked_claims`], a listed
+    /// claim counts as handled by the recipient, so it isn't refused for
+    /// want of context.
+    ///
     /// ```
     /// use common_access_token::{
     ///     cat_keys, Algorithm, CborValue, Error, TokenBuilder, VerificationOptions,
@@ -2423,6 +2639,114 @@ impl VerificationOptions {
     /// ```
     pub fn supported_claims(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
         self.supported_claims.extend(claim_keys);
+        self
+    }
+
+    /// Refuse a token carrying a claim that restricts the request but that
+    /// this verification doesn't check (default `false`)
+    ///
+    /// By default, the claims recipients MAY support are checked when their
+    /// context is given and otherwise ignored, as CTA-5007-B 4.3.1.5 allows,
+    /// and `catpor` (4.6.7), which this crate never applies, is ignored. A
+    /// recipient that must not accept a restriction it can't enforce sets
+    /// this. A token carrying one of these claims, unchecked, then fails
+    /// with `Error::UnverifiedClaim`, naming the claim and the option that
+    /// checks it:
+    ///
+    /// | Claim | Checked with |
+    /// |---|---|
+    /// | `catalpn` (4.6.12) | [`tls_alpn`](VerificationOptions::tls_alpn), `tls_alpn_unknown` or `not_over_tls` |
+    /// | `cattpk` (4.6.18) | [`client_certificate_keys`](VerificationOptions::client_certificate_keys) |
+    /// | `catgeoiso3166` (4.6.14) | [`client_country`](VerificationOptions::client_country) |
+    /// | `geohash` (4.6.16) | [`client_geohash`](VerificationOptions::client_geohash) or [`client_location`](VerificationOptions::client_location) |
+    /// | `catgeocoord` (4.6.15) | [`client_location`](VerificationOptions::client_location) |
+    /// | `catgeoalt` (4.6.17) | [`client_altitude`](VerificationOptions::client_altitude) |
+    /// | `catreplay` (4.6.6) 1 or 2 | [`verify_catreplay`](VerificationOptions::verify_catreplay); `catreplay` 0 permits replay, restricting nothing, so it isn't refused |
+    /// | `moqt`, `moqt-reval` | [`verify_moqt`](VerificationOptions::verify_moqt), read under [`moqt_claim_labels`](VerificationOptions::moqt_claim_labels) |
+    /// | `catpor` (4.6.7) | nothing: this crate doesn't apply it |
+    ///
+    /// Two options exempt a claim, by key:
+    ///
+    /// - [`not_relevant`](VerificationOptions::not_relevant), for a claim
+    ///   that can't apply to this recipient, as for `catu`: it isn't read or
+    ///   refused. Listing one whose context is given is
+    ///   `Error::InvalidOptions`, as is listing one of these claims without
+    ///   this option, which ignores them anyway, and listing `catreplay`
+    ///   under `verify_moqt`, which reads it: under MoQ, `catreplay` 1
+    ///   restricts the token to one connection.
+    /// - [`supported_claims`](VerificationOptions::supported_claims), for a
+    ///   claim the recipient handles itself, such as `catpor`: it isn't
+    ///   refused, and its format is checked. `moqt` and `moqt-reval` can't
+    ///   be listed there.
+    ///
+    /// A claim in both lists is `Error::InvalidOptions`: one the recipient
+    /// handles applies to it.
+    ///
+    /// Without `verify_moqt`, `moqt` and `moqt-reval` are looked for under
+    /// [`moqt_claim_labels`](VerificationOptions::moqt_claim_labels) too, so
+    /// equal labels are `Error::InvalidOptions` under this option, as under
+    /// `verify_moqt`.
+    ///
+    /// These are still ignored, as by default:
+    ///
+    /// - `catr` (4.9.2) and `catifdata` (4.7.3), which carry information for
+    ///   renewing a token or answering a `catif` claim, and restrict nothing;
+    /// - `catif` (4.9.1), which changes only how a rejected token is
+    ///   answered, so ignoring it never lets a request through;
+    /// - `catm` under `verify_moqt`, which doesn't apply to a MoQ action (see
+    ///   [`not_relevant`](VerificationOptions::not_relevant));
+    /// - claim keys this crate doesn't know, such as private or future
+    ///   claims, which a recipient ignores when it doesn't understand them
+    ///   (RFC 8392, CTA-5007-B 4.5). This crate can't tell which of them
+    ///   restrict the request.
+    ///
+    /// Claims with checks of their own (`aud`, `catv`, `cnf`, `exp`, `nbf`)
+    /// keep them, opt-outs included: this doesn't override
+    /// `skip_audience_check` or `verify_exp(false)`, for example.
+    ///
+    /// Before a claim is refused, its shape is checked, as
+    /// `supported_claims` checks it (`moqt` and `moqt-reval` as
+    /// `verify_moqt` reads them), so a malformed one is
+    /// `Error::MalformedClaim` rather than `Error::UnverifiedClaim`, as for
+    /// the restrictive claims. That includes `catreplay` outside 0 to 2, a
+    /// `geohash` longer than 4 characters without
+    /// [`allow_unencrypted_precise_geohash`](VerificationOptions::allow_unencrypted_precise_geohash),
+    /// and any `catgeocoord` without
+    /// [`allow_unencrypted_catgeocoord`](VerificationOptions::allow_unencrypted_catgeocoord),
+    /// since this crate's tokens aren't encrypted (4.6.15).
+    /// [`Token::check_well_formed`] checks the same shapes under this
+    /// option, so it still reports only malformed tokens, and once it
+    /// passes, a refusal here is `Error::UnverifiedClaim`.
+    ///
+    /// **Stricter than CTA-5007-B allows, never looser.** 4.3.1.5 has a
+    /// recipient ignore a claim it doesn't support, and this refuses it
+    /// instead, so conformant tokens may be refused. It never accepts a
+    /// token the default options would refuse: it only adds rejections,
+    /// and changes no other check.
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     cat_keys, catalpn, Algorithm, Error, TokenBuilder, VerificationOptions,
+    /// };
+    ///
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(cat_keys::CATALPN, catalpn::create(["h2"]).unwrap())
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// // Ignored by default without the ALPN, as recipients MAY support it
+    /// token.verify_claims(&VerificationOptions::new()).unwrap();
+    /// // Refused in strict mode, unless the ALPN is given
+    /// let strict = VerificationOptions::new().refuse_unchecked_claims(true);
+    /// assert!(matches!(
+    ///     token.verify_claims(&strict),
+    ///     Err(Error::UnverifiedClaim(m)) if m.starts_with("catalpn")
+    /// ));
+    /// token.verify_claims(&strict.tls_alpn("h2")).unwrap();
+    /// ```
+    pub fn refuse_unchecked_claims(mut self, refuse: bool) -> Self {
+        self.refuse_unchecked_claims = refuse;
         self
     }
 
@@ -2910,8 +3234,10 @@ impl VerificationOptions {
     /// Set the labels under which the moqt and moqt-reval claims are read
     ///
     /// Defaults to the provisional labels -65537 and -65538 (see
-    /// [`MoqtClaimLabels`]). The two must differ: with `verify_moqt` on,
-    /// verification fails with [`Error::InvalidOptions`] if they're equal.
+    /// [`MoqtClaimLabels`]). They're read under `verify_moqt`, and by
+    /// [`VerificationOptions::refuse_unchecked_claims`] without it. The two
+    /// must differ: with either option on, verification fails with
+    /// [`Error::InvalidOptions`] if they're equal.
     pub fn moqt_claim_labels(mut self, labels: MoqtClaimLabels) -> Self {
         self.moqt_claim_labels = labels;
         self
@@ -2984,21 +3310,22 @@ impl VerificationOptions {
     }
 }
 
-/// The name of a [`cat_keys`] constant. Called in const blocks, so a key
-/// without a name fails the build rather than panicking.
+/// The name of a [`cat_keys`] or [`moqt_keys`] constant. Called in const
+/// blocks, so a key without a name fails the build rather than panicking.
 ///
 /// [`cat_keys`]: crate::cat_keys
+/// [`moqt_keys`]: crate::moqt_keys
 const fn claim_name(key: i32) -> &'static str {
-    match crate::cat_keys::name(key) {
+    match crate::constants::claim_name(key) {
         Some(name) => name,
-        None => panic!("a cat_keys constant has no name"),
+        None => panic!("a claim key constant has no name"),
     }
 }
 
 /// A restrictive CAT claim, for the fail-closed check in `verify_claims`
-struct RestrictiveClaim {
+pub(crate) struct RestrictiveClaim {
     /// The claim key that `not_relevant` names it by
-    key: i32,
+    pub(crate) key: i32,
     /// The label it's read under (catnetprint's can be overridden)
     label: i32,
     name: &'static str,
@@ -3042,6 +3369,189 @@ fn match_fingerprint_value(claim_value: &str, fingerprint_value: &str) -> Result
     }
     Ok(())
 }
+
+/// A claim that restricts the request but that `verify_claims` checks only
+/// with its context, or never, for
+/// [`VerificationOptions::refuse_unchecked_claims`]
+pub(crate) struct OptionalClaim {
+    /// The claim key that `not_relevant` and `supported_claims` name it by
+    pub(crate) key: i32,
+    /// The label it's read under (moqt's and moqt-reval's can be overridden)
+    label: i32,
+    name: &'static str,
+    /// What the token asks of the request by carrying it
+    asserts: &'static str,
+    check: Check,
+    /// It will be checked: its context was given, or its flag set
+    checked: bool,
+}
+
+/// What checks an [`OptionalClaim`]
+#[derive(Clone, Copy)]
+enum Check {
+    /// Context the caller passes, by option name
+    Context(&'static str),
+    /// A flag the caller sets, by option name
+    Flag(&'static str),
+    /// Nothing: this crate never applies the claim
+    Never,
+}
+
+impl Check {
+    /// How a `not_relevant` conflict describes the check being on
+    fn given(self) -> Option<String> {
+        match self {
+            Check::Context(context) => Some(format!("its {context} was given")),
+            Check::Flag(flag) => Some(format!("{flag} is set")),
+            Check::Never => None,
+        }
+    }
+}
+
+impl OptionalClaim {
+    /// Whether this claim, holding `value`, restricts the request. Only
+    /// `catreplay` 0 doesn't: it permits replay, and CTA-5007-B 4.6.6 has a
+    /// recipient not reject a token for its reuse. Its shape was checked
+    /// before this is asked, so another value fails closed.
+    fn restricts(&self, value: &CborValue) -> bool {
+        use crate::constants::{cat_keys, replay_values};
+        self.key != cat_keys::CATREPLAY
+            || crate::cat_claims::catreplay::validate(value)
+                .map_or(true, |replay| replay != replay_values::PERMITTED)
+    }
+
+    /// The `Error::UnverifiedClaim` message for this claim, present and
+    /// unchecked under `refuse_unchecked_claims`
+    fn refusal(&self) -> String {
+        let (missing, remedy) = match self.check {
+            Check::Context(context) => (format!("no {context} was given"), Some("pass it")),
+            Check::Flag(flag) => (format!("{flag} isn't set"), Some("set it")),
+            Check::Never => ("this crate never applies it".to_string(), None),
+        };
+        const SUPPORTED: &str = "list the claim in supported_claims if this recipient handles it \
+                                 itself, or in not_relevant if it can't apply to this recipient";
+        const NOT_RELEVANT: &str =
+            "list the claim in not_relevant if it can't apply to this recipient";
+        let remedies = match (remedy, SUPPORTABLE_CLAIMS.contains(&self.key)) {
+            (Some(remedy), true) => format!("{remedy}, {SUPPORTED}"),
+            (Some(remedy), false) => format!("{remedy}, or {NOT_RELEVANT}"),
+            (None, true) => SUPPORTED.to_string(),
+            (None, false) => NOT_RELEVANT.to_string(),
+        };
+        format!(
+            "{}: the token {}, but {missing} (refuse_unchecked_claims); {remedies}",
+            self.name, self.asserts
+        )
+    }
+}
+
+/// What `verify_claims` does with a claim key this crate names, and so
+/// whether [`VerificationOptions::refuse_unchecked_claims`] refuses it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimHandling {
+    /// Restricts the request, and fails closed without its context
+    /// (CTA-5007-B 4.3.1.2): one of
+    /// [`VerificationOptions::restrictive_claims`]
+    Restrictive,
+    /// Restricts the request, but is checked only with its context and
+    /// otherwise ignored (4.3.1.5), or never checked: one of
+    /// [`VerificationOptions::optional_claims`], which
+    /// `refuse_unchecked_claims` refuses when unchecked
+    Optional,
+    /// Checked always, or by an option of its own whose opt-out is the
+    /// caller's explicit choice
+    OwnCheck,
+    /// Doesn't restrict which requests the token is accepted for, so
+    /// ignoring it never lets a request through
+    Ignored,
+}
+
+/// How `verify_claims` handles each claim key in [`cwt_keys`], [`cat_keys`]
+/// and [`moqt_keys`], or `None` for a key this crate doesn't name (which it
+/// ignores, as RFC 8392 and CTA-5007-B 4.5 have recipients ignore claims
+/// they don't understand)
+///
+/// Every named key must be here: the build fails otherwise (see below), so
+/// a new claim can't be added without deciding what
+/// `refuse_unchecked_claims` does with it. COSE header parameters such as
+/// `crit` aren't claims, and `Token::from_bytes` checks them.
+///
+/// [`cwt_keys`]: crate::cwt_keys
+/// [`cat_keys`]: crate::cat_keys
+/// [`moqt_keys`]: crate::moqt_keys
+pub(crate) const fn claim_handling(key: i32) -> Option<ClaimHandling> {
+    use crate::constants::{cat_keys, cwt_keys, moqt_keys};
+    use ClaimHandling::*;
+    Some(match key {
+        // expected_issuer and require_iss. It names the issuer rather than
+        // restricting the request.
+        cwt_keys::ISS => OwnCheck,
+        // Informational: the subject, and when the token was issued
+        cwt_keys::SUB | cwt_keys::IAT => Ignored,
+        // A present aud fails closed without expected audiences (4.6.2),
+        // unless skip_audience_check
+        cwt_keys::AUD => OwnCheck,
+        // verify_exp, require_exp and verify_nbf
+        cwt_keys::EXP | cwt_keys::NBF => OwnCheck,
+        // An identifier, which the caller's replay cache may key on
+        cwt_keys::CTI => Ignored,
+        // Fails closed without dpop_verified (4.8.1)
+        cwt_keys::CNF => OwnCheck,
+        // Fail closed without their context, unless not_relevant
+        cat_keys::CATU
+        | cat_keys::CATM
+        | cat_keys::CATH
+        | cat_keys::CATNIP
+        | cat_keys::CATNETPRINT => Restrictive,
+        // Checked with tls_alpn and the like (4.6.12), client_certificate_keys
+        // (4.6.18), client_country (4.6.14), client_geohash or
+        // client_location (4.6.16), client_location (4.6.15) and
+        // client_altitude (4.6.17)
+        cat_keys::CATALPN
+        | cat_keys::CATTPK
+        | cat_keys::CATGEOISO3166
+        | cat_keys::GEOHASH
+        | cat_keys::CATGEOCOORD
+        | cat_keys::CATGEOALT => Optional,
+        // Checked with verify_catreplay (4.6.6, whose rejection is a MAY)
+        cat_keys::CATREPLAY => Optional,
+        // Checked with verify_moqt
+        moqt_keys::MOQT | moqt_keys::MOQT_REVAL => Optional,
+        // Never applied (4.6.7): a recipient that does lists it in
+        // supported_claims
+        cat_keys::CATPOR => Optional,
+        // Always checked, unless skip_catv_check (4.6.8)
+        cat_keys::CATV => OwnCheck,
+        // Its shape is always checked (4.8.2); the caller applies it with
+        // the proof of possession cnf requires
+        cat_keys::CATDPOP => OwnCheck,
+        // Changes only how a rejected token is answered (4.9.1)
+        cat_keys::CATIF => Ignored,
+        // Data for the token a recipient issues in response to catif (4.7.3)
+        cat_keys::CATIFDATA => Ignored,
+        // Renewal (4.9.2), which a renewal service acts on
+        cat_keys::CATR => Ignored,
+        _ => return None,
+    })
+}
+
+// Every claim key the crate names is classified in claim_handling.
+const _: () = {
+    use crate::constants::{cat_keys, cwt_keys, moqt_keys};
+    let tables = [cwt_keys::NAMES, cat_keys::NAMES, moqt_keys::NAMES];
+    let mut t = 0;
+    while t < tables.len() {
+        let mut i = 0;
+        while i < tables[t].len() {
+            assert!(
+                claim_handling(tables[t][i].0).is_some(),
+                "a named claim key isn't classified in claim_handling"
+            );
+            i += 1;
+        }
+        t += 1;
+    }
+};
 
 /// Refuse a CRS wrapper (tag 279) around a geographic claim or any of its
 /// members. This crate supports only WGS84, which a claim without a wrapper
@@ -3094,7 +3604,7 @@ fn refuse_crs_wrapper(value: &CborValue, claim: &str, section: &str) -> Result<(
 
 /// The claims [`VerificationOptions::supported_claims`] can list: those
 /// `verify_claims` doesn't otherwise check, or checks only with their context
-const SUPPORTABLE_CLAIMS: [i32; 11] = {
+pub(crate) const SUPPORTABLE_CLAIMS: [i32; 11] = {
     use crate::constants::cat_keys;
     [
         cat_keys::CATR,

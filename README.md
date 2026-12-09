@@ -352,7 +352,8 @@ doesn't know the client's IP should still reject a token restricted to some
 networks, which is the default.
 
 Declaring a claim that does apply not relevant isn't CTA-5007-B conformant. Only
-those five claims can be listed, and not while their context is also passed
+those five claims can be listed (and the ones `refuse_unchecked_claims`
+refuses, under it), and not while their context is also passed
 (`InvalidOptions`). Under `verify_moqt`, `catm` is treated as not relevant,
 since a MoQ action has no HTTP method; pass the connection URI for `catu` (for
 WebTransport, the session URL).
@@ -394,6 +395,56 @@ longitude 180 are in the top and rightmost cells. The encoding is exact up to
 `allow_unencrypted_precise_geohash`, matches no location. An explicit
 `client_geohash` wins over the location for `geohash`, and
 `allow_unencrypted_catgeocoord` isn't needed for it.
+
+#### Refusing unchecked claims
+
+A recipient that must not accept a restriction it can't enforce can turn the
+claims above into restrictive ones with `refuse_unchecked_claims(true)`. A token
+carrying one of these claims, when it isn't checked, then fails with
+`UnverifiedClaim`, naming the claim and the option that would check it:
+
+| Claim | Refused unless |
+|---|---|
+| `catalpn`, `catgeoiso3166`, `geohash`, `cattpk`, `catgeocoord`, `catgeoalt` | their context is passed (table above) |
+| `catreplay` (§4.6.6) 1 or 2 | `verify_catreplay(true)`; `catreplay` 0 permits replay, so it restricts nothing and isn't refused |
+| `moqt`, `moqt-reval` | `verify_moqt(true)` |
+| `catpor` (§4.6.7) | always refused: this library doesn't apply it |
+
+```rust
+let options = VerificationOptions::new()
+    .refuse_unchecked_claims(true)
+    .tls_alpn("h2")
+    // This recipient doesn't serve MoQ.
+    .not_relevant([moqt_keys::MOQT, moqt_keys::MOQT_REVAL])
+    // It applies catpor itself.
+    .supported_claims([cat_keys::CATPOR]);
+```
+
+A claim listed in `not_relevant` isn't refused, as for `catu`; these claims can
+be listed there only under `refuse_unchecked_claims`, and not while their
+context is passed (`InvalidOptions`). A claim listed in `supported_claims`
+counts as handled by the recipient, so it isn't refused either, and its format
+is checked. A claim in both lists is `InvalidOptions`, since one the recipient
+handles applies to it, and so is `catreplay` in `not_relevant` under
+`verify_moqt`, which reads it for MoQ's single-connection rule. Without `verify_moqt`, `moqt` and `moqt-reval` are
+looked for under `moqt_claim_labels`, which must then differ, as under
+`verify_moqt`. `catr`, `catifdata` and `catif` are still ignored: they carry
+information for renewing a token or answering a rejection, so ignoring them
+never lets a request through. So are `catm` under `verify_moqt` and claim keys
+this library doesn't know. The claims with checks of their own (`aud`, `catv`,
+`cnf`, `exp`, `nbf`) keep them, opt-outs included.
+
+Before a claim is refused, its shape is checked as `supported_claims` checks it
+(`moqt` and `moqt-reval` as `verify_moqt` reads them), so a malformed one is
+`MalformedClaim`, as for the restrictive claims, rather than `UnverifiedClaim`.
+That includes a `catreplay` outside 0 to 2, a `geohash` longer than 4
+characters, and any `catgeocoord` without `allow_unencrypted_catgeocoord`.
+`check_well_formed` checks the same shapes under the option, so its errors are
+still only `MalformedClaim`, `UnsupportedVersion` or `InvalidOptions`.
+
+This is stricter than CTA-5007-B §4.3.1.5 allows, which has a recipient ignore
+a claim it doesn't support: conformant tokens may be refused. It never accepts
+a token the default would refuse, since it only adds rejections.
 
 #### Audience
 
@@ -592,6 +643,9 @@ recipients have agreed the exception:
 `not_relevant([...])` isn't one of these: declaring a restrictive claim that
 genuinely can't apply to the recipient is conformant (CTA-5007-B §4.3.1.2).
 Only declaring one that does apply isn't ([Restrictive claims](#restrictive-claims)).
+Nor is `refuse_unchecked_claims(true)`, which goes the other way: stricter
+than §4.3.1.5 allows, it may refuse conformant tokens, but never accepts one
+the default would refuse ([Refusing unchecked claims](#refusing-unchecked-claims)).
 
 ### Multiple Token Formats Support
 
@@ -656,7 +710,9 @@ The JavaScript `signToken` always validates.
 "Restrictive" claims reject a token when their context isn't passed, unless
 declared `not_relevant` (see [Restrictive claims](#restrictive-claims)).
 "Opt-in" claims are checked when their context is passed and ignored
-otherwise.
+otherwise. With `refuse_unchecked_claims(true)`, the opt-in claims,
+`catreplay`, `moqt`, `moqt-reval` and `catpor` are refused instead when
+unchecked (see [Refusing unchecked claims](#refusing-unchecked-claims)).
 
 Claims marked "ignored" or "not acted on", and the opt-in claims without
 their context, are ignored as CTA-5007-B §4.5 has recipients ignore claims

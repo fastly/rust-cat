@@ -366,7 +366,8 @@ export interface MoqtClaimLabels {
  * (`UnverifiedClaim`), since its restriction can't be judged; pass
  * every piece of request context you have, and list a claim that genuinely
  * can't apply to you in `notRelevant`. catreplay is checked when you pass
- * `tokenSeenBefore`.
+ * `tokenSeenBefore`. The claims recipients MAY support are ignored without
+ * their context, unless `refuseUncheckedClaims` is set.
  */
 export interface VerifyOptions {
   /** Current time in Unix seconds. Defaults to `Date.now()`. */
@@ -529,9 +530,10 @@ export interface VerifyOptions {
   /**
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
-   * rejected for want of context. Listing one that does apply is **not
-   * CTA-5007-B conformant**. Any other claim, or one whose context you also
-   * pass, throws a `TypeError`. Under `moqt`, catm is treated as not
+   * rejected for want of context. With `refuseUncheckedClaims`, the claims
+   * it refuses can be listed too, but not one also in `supportedClaims`,
+   * nor catreplay with `moqt`, which reads it. Listing one that does apply is **not CTA-5007-B conformant**. Any other
+   * claim, or one whose context you also pass, throws a `TypeError`. Under `moqt`, catm is treated as not
    * relevant; cath isn't (pass the headers of the request that opened a
    * WebTransport session, or list cath over native QUIC).
    */
@@ -546,9 +548,30 @@ export interface VerifyOptions {
    * may be outside a catif claim (a rule for issuers only). A listed
    * catgeocoord throws `MalformedClaim` unless `allowUnencryptedCatgeocoord`
    * is set, as 4.6.15 has recipients reject one that isn't encrypted. Any
-   * other claim throws a `TypeError`.
+   * other claim throws a `TypeError`. Under `refuseUncheckedClaims`, a
+   * listed claim counts as handled by you, so it isn't refused.
    */
   supportedClaims?: ClaimKey[];
+  /**
+   * Refuse a token carrying a claim that restricts the request but isn't
+   * checked (default false): catalpn without `alpn`, cattpk without
+   * `clientCertificateKeys`, catgeoiso3166 without `clientCountry`, geohash
+   * without `clientGeohash` or `clientLocation`, catgeocoord without
+   * `clientLocation`, catgeoalt without `clientAltitude`, catreplay 1 or 2
+   * without `tokenSeenBefore` (0 permits replay, so it restricts nothing),
+   * moqt and moqt-reval without `moqt`, and catpor, which this library
+   * never applies. Such a token throws `UnverifiedClaim`, naming the claim
+   * and the option that checks it, unless the claim is in `notRelevant` or
+   * `supportedClaims`. Its shape is checked first, as `supportedClaims`
+   * checks it, so a malformed one throws `MalformedClaim`, from
+   * `checkWellFormed` too. catr,
+   * catifdata and catif, which restrict nothing, catm under `moqt`, and
+   * claim keys this library doesn't know are still ignored. **Stricter
+   * than CTA-5007-B allows**, whose 4.3.1.5 has a recipient ignore claims it
+   * doesn't support: conformant tokens may be refused, but no token the
+   * default would refuse is accepted.
+   */
+  refuseUncheckedClaims?: boolean;
   /** Whether this token was seen before, for the catreplay claim. */
   tokenSeenBefore?: boolean;
   /**
@@ -587,7 +610,11 @@ export interface VerifyOptions {
    * rejected. Requires `moqt`.
    */
   moqtRevalidation?: number;
-  /** Where to read `moqt` and `moqt-reval`, if not the defaults. Requires `moqt`. */
+  /**
+   * Where to read `moqt` and `moqt-reval`, if not the defaults. Requires
+   * `moqt`, or `refuseUncheckedClaims`, which then refuses the claims at
+   * these labels when `moqt` isn't given.
+   */
   moqtLabels?: MoqtClaimLabels;
   /**
    * Set once you've verified the proof of possession a `cnf`-bound token
@@ -1405,6 +1432,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "allowUnencryptedCatgeocoord",
             "notRelevant",
             "supportedClaims",
+            "refuseUncheckedClaims",
             "dpopVerified",
             "moqt",
             "moqtRevalidation",
@@ -1620,6 +1648,9 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     if !supported.is_undefined() {
         options = options.supported_claims(claim_keys(&supported, "options.supportedClaims")?);
     }
+    if let Some(v) = fields.boolean("refuseUncheckedClaims")? {
+        options = options.refuse_unchecked_claims(v);
+    }
     if let Some(v) = fields.boolean("dpopVerified")? {
         options = options.dpop_verified(v);
     }
@@ -1633,11 +1664,18 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
     let labels = fields.get("moqtLabels")?;
     if request.is_undefined() {
         // These only apply to the moqt check, so without a request they'd be
-        // silently ignored.
-        if revalidation.is_some() || !labels.is_undefined() {
-            return Err(type_error(
-                "options: moqtRevalidation and moqtLabels need options.moqt",
-            ));
+        // silently ignored. The labels also say where refuseUncheckedClaims
+        // looks for the claims it refuses.
+        if revalidation.is_some() {
+            return Err(type_error("options: moqtRevalidation needs options.moqt"));
+        }
+        if !labels.is_undefined() {
+            if !options.refuse_unchecked_claims {
+                return Err(type_error(
+                    "options: moqtLabels needs options.moqt or refuseUncheckedClaims",
+                ));
+            }
+            options = options.moqt_claim_labels(moqt::parse_labels(&labels, "options.moqtLabels")?);
         }
     } else {
         options = options

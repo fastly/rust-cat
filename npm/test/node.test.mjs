@@ -9,6 +9,7 @@ import {
   ClaimKey,
   FingerprintType,
   MatchType,
+  MoqtAction,
   ReplayValue,
   UriComponent,
   base64UrlDecode,
@@ -1740,6 +1741,99 @@ test("catalpn, catgeoiso3166 and geohash are checked only when their context is 
   const precise = sign([[ClaimKey.Geohash, ["9q8yy"]]], { allowUnencryptedPreciseGeohash: true });
   throwsCat(() => verify(precise, { clientGeohash: "9q8yyk" }), "MalformedClaim", "geohash");
   verify(precise, { clientGeohash: "9q8yyk", allowUnencryptedPreciseGeohash: true });
+});
+
+test("refuseUncheckedClaims refuses claims that restrict the request but aren't checked", () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const sign = (claims, extra = {}) => signToken({ alg: "HS256", claims: new Map(claims), ...extra }, HMAC_KEY);
+  const verify = (token, options) => verifyToken(token, "HS256", HMAC_KEY, options);
+  const strict = (extra = {}) => ({ refuseUncheckedClaims: true, ...extra });
+  const unverified = (fn, pattern) =>
+    assert.throws(fn, (e) => {
+      assert.equal(e.code, "UnverifiedClaim", e.message);
+      assert.match(e.message, pattern);
+      return true;
+    });
+
+  const alpn = sign([[ClaimKey.Catalpn, [enc("h2")]]]);
+  verify(alpn); // ignored by default
+  verify(alpn, { refuseUncheckedClaims: false });
+  unverified(
+    () => verify(alpn, strict()),
+    /^Unverified claim: catalpn: .* no alpn was given \(refuseUncheckedClaims\); pass it, list the claim in supportedClaims .* notRelevant/,
+  );
+  verify(alpn, strict({ alpn: "h2" }));
+  throwsCat(() => verify(alpn, strict({ alpn: "h3" })), "InvalidAlpnClaim");
+  verify(alpn, strict({ notRelevant: [ClaimKey.Catalpn] }));
+  verify(alpn, strict({ supportedClaims: [ClaimKey.Catalpn] }));
+  // Listed not relevant without strict mode, or with its context: a mistake
+  assert.throws(() => verify(alpn, { notRelevant: [ClaimKey.Catalpn] }), TypeError);
+  assert.throws(
+    () => verify(alpn, strict({ alpn: "h2", notRelevant: [ClaimKey.Catalpn] })),
+    (e) => e instanceof TypeError && /notRelevant lists catalpn, but its alpn was given/.test(e.message),
+  );
+
+  // catreplay names the JavaScript option that checks it
+  const replay = sign([[ClaimKey.Catreplay, ReplayValue.Prohibited]]);
+  unverified(() => verify(replay, strict()), /^Unverified claim: catreplay: .* no tokenSeenBefore was given .*; pass it/);
+  verify(replay, strict({ tokenSeenBefore: false }));
+  // 0 permits replay, so it restricts nothing; 2 asks for reuse detection
+  verify(sign([[ClaimKey.Catreplay, ReplayValue.Permitted]]), strict());
+  unverified(() => verify(sign([[ClaimKey.Catreplay, ReplayValue.ReuseDetection]]), strict()), /catreplay: /);
+
+  // A malformed claim it would refuse is malformed, from checkWellFormed too
+  const badReplay = macClaims(new Map([[ClaimKey.Catreplay, 3]]));
+  verify(badReplay);
+  throwsCat(() => verify(badReplay, strict()), "MalformedClaim", "catreplay");
+  throwsCat(() => decodeToken(badReplay).checkWellFormed(strict()), "MalformedClaim", "catreplay");
+  verify(badReplay, strict({ notRelevant: [ClaimKey.Catreplay] }));
+
+  // moqt without the moqt option
+  const moqt = signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }] }, HMAC_KEY);
+  unverified(() => verify(moqt, strict()), /^Unverified claim: moqt: .* no moqt was given .*; pass it, or list the claim in notRelevant/);
+  verify(moqt, strict({ moqt: { action: MoqtAction.Setup } }));
+  verify(moqt, strict({ notRelevant: [ClaimKey.Moqt] }));
+  // moqtLabels says where strict mode looks, without a moqt request
+  const moved = signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }], moqtLabels: { moqt: -70001 } }, HMAC_KEY);
+  verify(moved, strict()); // unknown under the default labels
+  unverified(() => verify(moved, strict({ moqtLabels: { moqt: -70001 } })), /^Unverified claim: moqt: /);
+  assert.throws(
+    () => verify(moved, { moqtLabels: { moqt: -70001 } }),
+    (e) => e instanceof TypeError && /moqtLabels needs options.moqt or refuseUncheckedClaims/.test(e.message),
+  );
+  assert.throws(
+    () => verify(moved, strict({ moqtLabels: { moqt: 327, reval: 327 } })),
+    (e) => e instanceof TypeError && /moqt and reval must be different labels/.test(e.message),
+  );
+  assert.throws(
+    () => verify(moved, strict({ moqtRevalidation: 60 })),
+    (e) => e instanceof TypeError && /moqtRevalidation needs options.moqt/.test(e.message),
+  );
+
+  // Supported and not relevant at once is a contradiction
+  assert.throws(
+    () => verify(alpn, strict({ supportedClaims: [ClaimKey.Catalpn], notRelevant: [ClaimKey.Catalpn] })),
+    (e) => e instanceof TypeError && /notRelevant lists catalpn, but supportedClaims does too/.test(e.message),
+  );
+  // So is catreplay not relevant to a MoQ check, which reads it
+  assert.throws(
+    () => verify(moqt, strict({ moqt: { action: MoqtAction.Setup }, notRelevant: [ClaimKey.Catreplay] })),
+    (e) =>
+      e instanceof TypeError &&
+      /^options: notRelevant lists catreplay, but moqt reads it \(.*\); pass tokenSeenBefore instead$/.test(e.message),
+  );
+  verify(replay, strict({ notRelevant: [ClaimKey.Catreplay] }));
+
+  // catpor is never checked here: only notRelevant or supportedClaims exempt it
+  const por = sign([[ClaimKey.Catpor, [0.5, Uint8Array.of(1, 2, 3, 4)]]]);
+  verify(por);
+  unverified(() => verify(por, strict({ alpn: "h2" })), /^Unverified claim: catpor: /);
+  verify(por, strict({ supportedClaims: [ClaimKey.Catpor] }));
+  verify(por, strict({ notRelevant: [ClaimKey.Catpor] }));
+
+  // Claims that restrict nothing, and unknown keys, stay ignored
+  verify(sign([[ClaimKey.Catifdata, "data"], [-70000, 1]], { catifResponse: true }), strict());
+  assert.throws(() => verify(alpn, { refuseUncheckedClaims: 1 }), TypeError);
 });
 
 test("geohash is checked against clientLocation without clientGeohash", () => {

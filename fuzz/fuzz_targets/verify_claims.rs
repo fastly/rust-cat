@@ -10,12 +10,16 @@
 //! - when it passes, `verify_claims` doesn't fail with `MalformedClaim` or
 //!   `UnsupportedVersion`: what's left is the request, the time, the
 //!   recipient's identity or missing context.
+//!
+//! It also checks that `refuse_unchecked_claims` never accepts a token the
+//! same options without it refuse, and that the contract above holds with
+//! it set.
 #![no_main]
 
 use arbitrary::{Arbitrary, Result, Unstructured};
 use common_access_token::{
-    Algorithm, Error, FingerprintType, MoqtAction, MoqtRequest, MoqtRevalidation, Token,
-    TokenBuilder, VerificationOptions,
+    current_timestamp, Algorithm, Error, FingerprintType, MoqtAction, MoqtRequest,
+    MoqtRevalidation, Token, TokenBuilder, VerificationOptions,
 };
 use common_access_token_fuzz::{claims, fingerprint, number, spki, CLAIM_KEYS};
 use libfuzzer_sys::fuzz_target;
@@ -148,6 +152,9 @@ fn options(u: &mut Unstructured<'_>) -> Result<VerificationOptions> {
             o = o.moqt_revalidation(MoqtRevalidation::MinInterval(u.int_in_range(0..=600)?));
         }
     }
+    // Last, so the inputs already in the corpus still build the options
+    // they did
+    o = o.refuse_unchecked_claims(bool::arbitrary(u)?);
     Ok(o)
 }
 
@@ -190,5 +197,31 @@ fuzz_target!(|data: &[u8]| {
             "check_well_formed failed with {e:?}, but verify_claims passed"
         ),
         Err(e) => panic!("check_well_formed failed with an undocumented error: {e:?}"),
+    }
+
+    // Strict mode only adds rejections. Without it, not_relevant can't list
+    // the claims it refuses, so those options are InvalidOptions instead.
+    // Both at one time, so exp and nbf can't tell them apart.
+    let at = options
+        .clone()
+        .now(options.now.unwrap_or_else(current_timestamp));
+    let strict_options = at.clone().refuse_unchecked_claims(true);
+    let strict = token.verify_claims(&strict_options);
+    let lax = token.verify_claims(&at.refuse_unchecked_claims(false));
+    if strict.is_ok() {
+        assert!(
+            matches!(lax, Ok(()) | Err(Error::InvalidOptions(_))),
+            "refuse_unchecked_claims accepted a token the default refused: {lax:?}"
+        );
+    }
+    // Strict mode checks the shape of each claim it would refuse, in
+    // check_well_formed too, so a refusal after it passes isn't
+    // MalformedClaim
+    if token.check_well_formed(&strict_options).is_ok() {
+        assert!(
+            !strict.as_ref().is_err_and(malformed),
+            "check_well_formed passed in strict mode, but verify_claims found the token \
+             malformed: {strict:?}"
+        );
     }
 });
