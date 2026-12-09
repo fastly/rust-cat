@@ -525,6 +525,21 @@ code. A restrictive claim checked without the request detail it needs
 (`uri`, `method` ...) throws `"UnverifiedClaim"`. Bad arguments throw a
 `TypeError`.
 
+Each `CatError` also has a `category`, for choosing a response without
+listing every code (the `CatErrorCategory` type lists them):
+
+| `category` | Meaning | Typical response |
+| --- | --- | --- |
+| `"Malformed"` | the token or a claim is invalid, whatever the request: the issuer's error | bad token |
+| `"Unauthorized"` | a well-formed token that excludes this request or recipient, including a signature that doesn't verify | refuse |
+| `"Expired"` | `exp` is in the past | refuse, or have the client renew |
+| `"NotYetValid"` | `nbf` is in the future | refuse |
+| `"Unverifiable"` | the token may be fine, but this recipient can't check or honour it, such as a claim checked without its context | refuse as unauthorized, but log it apart from a real mismatch |
+| `"Recipient"` | the recipient's own key or configuration, or a bug | internal error, not the client's fault; don't cache it |
+
+A new code comes with one of these categories, so a `switch` on `category`
+keeps working when codes are added.
+
 ```js
 // CTA-5007-B §4.6.10: if the token came in the URL, remove it without
 // re-encoding the rest of the URL. TOKEN_PARAM is whatever name your issuers
@@ -543,6 +558,9 @@ try {
   }
   if (e.name === "CatError" && e.code === "MalformedClaim") {
     // the issuer minted a bad token: e.claim names the claim
+  }
+  if (e.name === "CatError" && e.category === "Recipient") {
+    // our own configuration: answer with an internal error
   }
   throw e;
 }

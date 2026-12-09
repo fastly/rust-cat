@@ -269,6 +269,31 @@ test("verification failures throw CatErrors with codes", () => {
   throwsCat(() => noExp.verifyClaims({ requireExp: true }), "MissingClaim");
 });
 
+test("CatErrors carry a category for choosing a response", () => {
+  const now = currentTimestamp();
+  const bytes = signToken({ alg: "HS256", iss: "issuer", exp: now + 60 }, HMAC_KEY);
+  const otherKey = new TextEncoder().encode("a-different-hmac-key-of-32-bytes!!");
+  const throwsCategory = (fn, code, category) =>
+    assert.throws(fn, (e) => {
+      assert.equal(e.name, "CatError", `expected a CatError, got ${e}`);
+      assert.equal(e.code, code, e.message);
+      assert.equal(e.category, category, e.message);
+      return true;
+    });
+
+  throwsCategory(() => decodeToken(Uint8Array.of(1, 2, 3)), "CborDecode", "Malformed");
+  throwsCategory(() => verifyToken(macClaims({ 310: "1" }), "HS256", HMAC_KEY), "MalformedClaim", "Malformed");
+  throwsCategory(() => verifyToken(bytes, "HS256", otherKey), "SignatureVerification", "Unauthorized");
+  throwsCategory(() => verifyToken(bytes, "HS256", HMAC_KEY, { issuer: "other" }), "InvalidIssuer", "Unauthorized");
+  throwsCategory(() => verifyToken(bytes, "HS256", HMAC_KEY, { now: now + 61 }), "Expired", "Expired");
+  const later = signToken({ alg: "HS256", nbf: now + 100 }, HMAC_KEY);
+  throwsCategory(() => verifyToken(later, "HS256", HMAC_KEY), "NotYetValid", "NotYetValid");
+  // A catu claim checked without the request's URI
+  const catu = signToken({ alg: "HS256", claims: { [ClaimKey.Catu]: { [UriComponent.Host]: { [MatchType.Exact]: "cdn.example.com" } } } }, HMAC_KEY);
+  throwsCategory(() => verifyToken(catu, "HS256", HMAC_KEY), "UnverifiedClaim", "Unverifiable");
+  throwsCategory(() => verifyToken(bytes, "HS256", HMAC_KEY.subarray(0, 31)), "InvalidKey", "Recipient");
+});
+
 test("an expected issuer or audience requires the claim", () => {
   const bare = signToken({ alg: "HS256" }, HMAC_KEY);
   throwsCat(() => verifyToken(bare, "HS256", HMAC_KEY, { issuer: "issuer" }), "MissingClaim");

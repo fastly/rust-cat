@@ -618,12 +618,37 @@ export type CatErrorCode =
   | "Other";
 
 /**
+ * `CatError.category` values: the Rust `ErrorCategory` names, for choosing a
+ * response.
+ *
+ * - `"Malformed"`: the token or a claim is invalid, whatever the request.
+ *   The issuer's error; typically answered as a bad token.
+ * - `"Unauthorized"`: a well-formed token that excludes this request or
+ *   recipient, including a signature that doesn't verify. Refuse it.
+ * - `"Expired"`: `exp` is in the past. Refuse, or have the client renew.
+ * - `"NotYetValid"`: `nbf` is in the future.
+ * - `"Unverifiable"`: the token may be fine, but this recipient can't check
+ *   or honour it, such as a claim checked without its context. Usually
+ *   refused as unauthorized, but worth logging apart from a real mismatch.
+ * - `"Recipient"`: the recipient's own key or configuration, or a bug. An
+ *   internal error, not the client's fault; don't cache the response.
+ */
+export type CatErrorCategory =
+  | "Malformed"
+  | "Unauthorized"
+  | "Expired"
+  | "NotYetValid"
+  | "Unverifiable"
+  | "Recipient";
+
+/**
  * Thrown for a token that fails to decode, sign or verify. Bad arguments
  * throw a plain `TypeError` instead.
  */
 export interface CatError extends Error {
   name: "CatError";
   code: CatErrorCode;
+  category: CatErrorCategory;
   /**
    * For `MalformedClaim`, the malformed claim's name, as `claimName` gives
    * it (`"catu"`, `"cath"`, `"catnip"`, `"moqt"`, `"cnf"` ...); `undefined`

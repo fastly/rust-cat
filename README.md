@@ -494,6 +494,46 @@ is `Expired` even if a claim is also malformed. Each claim is checked for its
 shape before it's compared with the request, or failed closed for missing
 context.
 
+#### Error categories
+
+`Error::category()` sorts every error into an `ErrorCategory`, for mapping
+errors to your protocol's responses without listing every variant.
+CTA-5007-B 4.3.1.2 tells a valid token from an acceptable one, and each
+category is a kind of failure a recipient usually answers differently:
+
+| Category | Meaning | Typical response |
+| --- | --- | --- |
+| `Malformed` | the token or a claim is invalid, whatever the request: the issuer's error (`MalformedClaim`, `CborDecode`, `InvalidFormat` ...) | bad token |
+| `Unauthorized` | a well-formed token that excludes this request or recipient: a signature that doesn't verify, the wrong issuer or audience, a missing required claim, a restrictive claim that doesn't hold | refuse |
+| `Expired` | `exp` is in the past | refuse, or have the client renew |
+| `NotYetValid` | `nbf` is in the future | refuse |
+| `Unverifiable` | the token may be fine, but this recipient can't check or honour it (`UnverifiedClaim`, `MoqtRevalidationUnsupported`, or a request URI that doesn't parse) | refuse as unauthorized, but log it apart from a real mismatch |
+| `Recipient` | the recipient's own configuration or a bug (`InvalidOptions`, `InvalidKey` for a key it supplied, an encoding failure) | internal error, not the client's fault; don't cache it |
+
+`Error` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm,
+where a variant added later would land unnoticed. Every variant has a
+category, so matching on the category, a new variant gets the response its
+kind deserves:
+
+```rust
+use common_access_token::ErrorCategory;
+
+match token.verify_claims(&options) {
+    Ok(()) => { /* serve the request */ }
+    Err(e) => match e.category() {
+        ErrorCategory::Malformed => { /* 400: the issuer minted a bad token */ }
+        ErrorCategory::Recipient => { /* 500: our configuration; don't cache */ }
+        ErrorCategory::Unverifiable => { /* 401, logged apart: context we didn't pass */ }
+        _ => { /* 401 or 403: unauthorized, expired or not yet valid */ }
+    },
+}
+```
+
+`ErrorCategory` is `#[non_exhaustive]` as well, so that match still needs
+its wildcard arm. A token whose signature doesn't verify isn't valid in
+4.3.1.2's sense, so its `catif` claim (4.9.1) doesn't apply, though it's
+`Unauthorized` like a request a valid token excludes.
+
 `check_well_formed` runs the token-only part of `verify_claims`, for checking
 without a request: it checks each claim `verify_claims` would read with those
 options (restrictive claims unless `not_relevant`, the claims recipients MAY

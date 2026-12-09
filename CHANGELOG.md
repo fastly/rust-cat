@@ -47,6 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both claims are ignored without their option, as for the other claims
   recipients MAY support, and claims in a coordinate system other than WGS84
   (a CRS wrapper) are `Error::MalformedClaim`.
+- `Error::category()` returns an `ErrorCategory`: `Malformed`,
+  `Unauthorized`, `Expired`, `NotYetValid`, `Unverifiable` or `Recipient`.
+  CTA-5007-B 4.3.1.2 tells a valid token from an acceptable one, and a
+  recipient mapping errors to its protocol's responses usually answers a
+  malformed token, an excluded request, an expired token and its own
+  misconfiguration differently. A `match` on `Error` needs a wildcard arm,
+  where a variant added later would land unnoticed; matching on its
+  category instead, a new variant comes with the right one. `ErrorCategory`
+  is `#[non_exhaustive]` too.
 
 ## [0.8.2] - 2026-12-07
 

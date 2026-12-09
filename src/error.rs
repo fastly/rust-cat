@@ -7,7 +7,8 @@ use thiserror::Error;
 ///
 /// This enum is marked `#[non_exhaustive]`: new error variants can be added
 /// without it being a breaking change, so downstream `match` expressions must
-/// include a wildcard arm.
+/// include a wildcard arm. [`Error::category`] sorts every variant into an
+/// [`ErrorCategory`], for callers choosing a response.
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -221,7 +222,154 @@ pub enum Error {
     Other(String),
 }
 
+/// What kind of failure an [`Error`](enum@Error) is, for choosing a response
+///
+/// CTA-5007-B 4.3.1.2 tells a valid token (well-formed, with every claim's
+/// syntax met and a valid signature) from an acceptable one, whose claims
+/// all hold for this request or don't concern this recipient. A recipient
+/// that maps errors to its protocol's responses usually answers each kind
+/// differently: a malformed token is the issuer's bug, an excluded request
+/// is refused, an expired token can be renewed, and a recipient's own
+/// misconfiguration is an internal error. [`Error::category`] gives the
+/// kind, so a new [`Error`](enum@Error) variant comes with one rather than
+/// falling into a caller's catch-all arm.
+///
+/// This enum is marked `#[non_exhaustive]`, like [`Error`](enum@Error), so a
+/// `match` on it needs a wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ErrorCategory {
+    /// The token or one of its claims is invalid, whatever the request: it
+    /// doesn't decode, its COSE structure or header is wrong, or a claim is
+    /// malformed or names something this crate doesn't support. A token
+    /// being built or signed that would be invalid is this too.
+    ///
+    /// A recipient typically answers "bad token". It's the issuer's error,
+    /// not the client's, and the same token fails for every request.
+    Malformed,
+
+    /// The token is well-formed, but it excludes this request or this
+    /// recipient: its signature doesn't verify with the recipient's key, its
+    /// issuer or audience isn't this recipient's, a claim the recipient
+    /// requires is missing, or a restrictive claim (`catu`, `cath`, `catnip`,
+    /// `moqt` and so on) doesn't hold for the request.
+    ///
+    /// A recipient typically refuses the request as unauthorized. A token
+    /// whose signature doesn't verify isn't valid in 4.3.1.2's sense, so
+    /// 4.9.1 doesn't let its `catif` claim shape the response.
+    Unauthorized,
+
+    /// The token's `exp` is in the past ([`Error::Expired`])
+    ///
+    /// A recipient typically refuses the request, or has the client renew
+    /// the token.
+    Expired,
+
+    /// The token's `nbf` is in the future ([`Error::NotYetValid`])
+    ///
+    /// A recipient typically refuses the request; the same token may be
+    /// accepted later.
+    NotYetValid,
+
+    /// The token may be fine, but this recipient can't check or honour it:
+    /// a claim the recipient wasn't given the context for
+    /// ([`Error::UnverifiedClaim`]), a `moqt-reval` interval it can't keep,
+    /// or a request URI that doesn't parse ([`Error::InvalidClaimValue`]).
+    /// Part of the request URI can come from the client, so the client can
+    /// cause the last.
+    ///
+    /// A recipient usually refuses the request as unauthorized, since a
+    /// claim it can't check isn't shown to hold (4.3.1.2), but logs it apart
+    /// from a real mismatch: it often means the recipient's integration is
+    /// missing a detail rather than that the client was excluded.
+    Unverifiable,
+
+    /// The recipient's own configuration, or a bug: contradictory
+    /// verification options, an unusable key it supplied, or a failure to
+    /// encode or sign. For an issuer signing a token, this is the issuer's
+    /// own configuration.
+    ///
+    /// A recipient typically treats this as an internal error, not the
+    /// client's fault, and doesn't cache the response.
+    Recipient,
+}
+
 impl Error {
+    /// What kind of failure this is: see [`ErrorCategory`]
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     current_timestamp, Algorithm, ErrorCategory, RegisteredClaims, Token, TokenBuilder,
+    ///     VerificationOptions, VerifyingKey,
+    /// };
+    ///
+    /// let key = b"a-shared-secret-of-at-least-32-bytes";
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .registered_claims(RegisteredClaims::new().with_expiration(current_timestamp() - 60))
+    ///     .sign(key)?;
+    /// let token = Token::from_bytes(&token.to_bytes()?)?;
+    /// token.verify_with_key(VerifyingKey::hmac_sha256(key)?)?;
+    ///
+    /// let error = token
+    ///     .verify_claims(&VerificationOptions::new())
+    ///     .unwrap_err();
+    /// let status = match error.category() {
+    ///     ErrorCategory::Malformed => 400,
+    ///     ErrorCategory::Recipient => 500,
+    ///     // Unauthorized, Expired, NotYetValid, Unverifiable, and any
+    ///     // category added later
+    ///     _ => 401,
+    /// };
+    /// assert_eq!(error.category(), ErrorCategory::Expired);
+    /// assert_eq!(status, 401);
+    /// # Ok::<(), common_access_token::Error>(())
+    /// ```
+    pub fn category(&self) -> ErrorCategory {
+        // Exhaustive, with no wildcard arm, so a new variant doesn't compile
+        // until it's given a category here.
+        match self {
+            Error::CborDecode(_)
+            | Error::InvalidFormat(_)
+            | Error::InvalidAlgorithm(_)
+            | Error::UnsupportedCriticalHeader(_)
+            | Error::StructureTagMismatch { .. }
+            | Error::InvalidRegisteredClaim(_)
+            | Error::MalformedClaim { .. }
+            | Error::UnsupportedVersion(_) => ErrorCategory::Malformed,
+
+            Error::SignatureVerification
+            | Error::InvalidIssuer
+            | Error::InvalidAudience
+            | Error::MissingClaim(_)
+            | Error::InvalidUriClaim(_)
+            | Error::InvalidHeaderClaim(_)
+            | Error::InvalidAlpnClaim(_)
+            | Error::InvalidTlsKeyClaim(_)
+            | Error::InvalidGeoClaim(_)
+            | Error::InvalidMethodClaim(_)
+            | Error::ReplayViolation(_)
+            | Error::InvalidNetworkFingerprintClaim(_)
+            | Error::InvalidNetworkClaim(_)
+            | Error::MoqtNotAuthorized(_)
+            | Error::MoqtDpopRequired(_) => ErrorCategory::Unauthorized,
+
+            Error::Expired => ErrorCategory::Expired,
+
+            Error::NotYetValid => ErrorCategory::NotYetValid,
+
+            Error::UnverifiedClaim(_)
+            | Error::MoqtRevalidationUnsupported(_)
+            | Error::InvalidClaimValue(_) => ErrorCategory::Unverifiable,
+
+            Error::InvalidOptions(_)
+            | Error::InvalidKey(_)
+            | Error::CborEncode(_)
+            | Error::CborEncodeInfallible(_)
+            | Error::Other(_) => ErrorCategory::Recipient,
+        }
+    }
+
     /// The claim an [`Error::MalformedClaim`] names, for tests
     #[cfg(test)]
     pub(crate) fn malformed_claim(&self) -> Option<&str> {

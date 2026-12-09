@@ -1,12 +1,13 @@
 //! Errors thrown to JavaScript.
 //!
 //! Library errors become an `Error` named `"CatError"` with a stable `code`
-//! (the Rust variant name, listed in the `CatErrorCode` TypeScript type) and,
+//! (the Rust variant name, listed in the `CatErrorCode` TypeScript type), a
+//! `category` (the Rust `ErrorCategory`, listed in `CatErrorCategory`) and,
 //! for `MalformedClaim`, a `claim` naming the malformed claim. Bad
 //! arguments, such as a misspelled option or a value CBOR can't hold, are
 //! thrown as a plain `TypeError`.
 
-use common_access_token::Error;
+use common_access_token::{Error, ErrorCategory};
 use js_sys::Reflect;
 use wasm_bindgen::JsValue;
 
@@ -54,6 +55,21 @@ pub fn code(error: &Error) -> &'static str {
     }
 }
 
+/// The `category` for a library error. New categories (the enum is
+/// `#[non_exhaustive]`) map to `"Unauthorized"`, which refuses the request,
+/// until they're added here and to `CatErrorCategory` in lib.rs.
+pub fn category(error: &Error) -> &'static str {
+    match error.category() {
+        ErrorCategory::Malformed => "Malformed",
+        ErrorCategory::Unauthorized => "Unauthorized",
+        ErrorCategory::Expired => "Expired",
+        ErrorCategory::NotYetValid => "NotYetValid",
+        ErrorCategory::Unverifiable => "Unverifiable",
+        ErrorCategory::Recipient => "Recipient",
+        _ => "Unauthorized",
+    }
+}
+
 /// Converts a library error into a JavaScript `CatError`, or a `TypeError`
 /// for contradictory verify options, which are bad arguments rather than a
 /// problem with the token.
@@ -65,6 +81,7 @@ pub fn cat_error(error: Error) -> JsValue {
     js.set_name("CatError");
     // Setting a property on a fresh Error object can't fail.
     let _ = Reflect::set(&js, &"code".into(), &code(&error).into());
+    let _ = Reflect::set(&js, &"category".into(), &category(&error).into());
     if let Error::MalformedClaim { claim, .. } = &error {
         let _ = Reflect::set(&js, &"claim".into(), &claim.into());
     }
