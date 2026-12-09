@@ -92,7 +92,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 24] = [
+    const NAMES: [(&str, &str); 30] = [
         // Longest first, so the combined forms win.
         (
             "VerificationOptions::allow_unencrypted_catgeocoord",
@@ -102,7 +102,18 @@ fn js_names(message: &str) -> String {
             "TokenBuilder::allow_unencrypted_catgeocoord",
             "allowUnencryptedCatgeocoord",
         ),
+        ("tls_alpn, tls_alpn_unknown or not_over_tls", "alpn"),
         ("VerificationOptions::max_regexes", "maxRegexes"),
+        // The flags the refuse_unchecked_claims message names are options
+        // a JavaScript caller passes rather than sets.
+        (
+            "(refuse_unchecked_claims); set it",
+            "(refuseUncheckedClaims); pass it",
+        ),
+        ("refuse_unchecked_claims", "refuseUncheckedClaims"),
+        ("verify_catreplay isn't set", "no tokenSeenBefore was given"),
+        ("verify_moqt isn't set", "no moqt was given"),
+        ("verify_moqt", "moqt"),
         ("DEFAULT_MAX_REGEXES", "the default maxRegexes"),
         ("fingerprint_type and fingerprint_value", "fingerprint"),
         ("client_fingerprints", "clientFingerprints"),
@@ -180,6 +191,31 @@ mod tests {
         assert_eq!(
             js_names("client_location: (91, 0) isn't a latitude from -90 to 90"),
             "clientLocation: (91, 0) isn't a latitude from -90 to 90"
+        );
+        assert_eq!(
+            js_names(
+                "catalpn: the token restricts the TLS ALPN, but no tls_alpn, tls_alpn_unknown or \
+                 not_over_tls was given (refuse_unchecked_claims); pass it, list the claim in \
+                 supported_claims"
+            ),
+            "catalpn: the token restricts the TLS ALPN, but no alpn was given \
+             (refuseUncheckedClaims); pass it, list the claim in supportedClaims"
+        );
+        assert_eq!(
+            js_names(
+                "moqt: the token restricts MoQ actions, but verify_moqt isn't set \
+                 (refuse_unchecked_claims); set it, or list the claim in not_relevant"
+            ),
+            "moqt: the token restricts MoQ actions, but no moqt was given \
+             (refuseUncheckedClaims); pass it, or list the claim in notRelevant"
+        );
+        assert_eq!(
+            js_names("catreplay: the token restricts its reuse, but verify_catreplay isn't set"),
+            "catreplay: the token restricts its reuse, but no tokenSeenBefore was given"
+        );
+        assert_eq!(
+            js_names("not_relevant lists moqt, but verify_moqt is set"),
+            "notRelevant lists moqt, but moqt is set"
         );
         assert_eq!(js_names("no uri was given"), "no uri was given");
     }

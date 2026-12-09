@@ -91,6 +91,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fingerprint_type` or `fingerprint_value`, is `Error::InvalidOptions`.
   `fingerprint_type` and `fingerprint_value` are unchanged: a claim of
   another type is still `InvalidNetworkFingerprintClaim`.
+- `VerificationOptions::refuse_unchecked_claims(true)`, off by default,
+  refuses a token carrying a claim that restricts the request but isn't
+  checked, with `Error::UnverifiedClaim` naming the claim and the option
+  that checks it: `catalpn`, `cattpk`, `catgeoiso3166`, `geohash`,
+  `catgeocoord` and `catgeoalt` without their context, `catreplay` without
+  `verify_catreplay`, `moqt` and `moqt-reval` without `verify_moqt`, and
+  `catpor` (4.6.7), which the crate never applies. A recipient that must
+  not accept a restriction it can't enforce no longer needs its own list of
+  claim keys, which went stale whenever the crate added a claim. A claim in
+  `not_relevant` (which can list these claims under the option) or in
+  `supported_claims` isn't refused. `catr`, `catifdata`, `catif`, `catm`
+  under `verify_moqt` and unknown claim keys are still ignored. It's
+  stricter than CTA-5007-B 4.3.1.5 allows, so conformant tokens may be
+  refused, but it never accepts a token the default would refuse.
+  `check_well_formed` is unchanged. Every claim key the crate names is now
+  classified for this, and the build fails for one that isn't.
 
 ## [0.8.2] - 2026-12-07
 

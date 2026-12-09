@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without `clientGeohash`, `clientLocation` checks the `geohash` claim
   too: the client must be in the cell of one of its geohashes, or the token
   throws `InvalidGeoClaim`. An explicit `clientGeohash` wins.
+- The `refuseUncheckedClaims` verify option, off by default, throws
+  `UnverifiedClaim` for a token carrying a claim that restricts the request
+  but isn't checked: `catalpn`, `cattpk`, `catgeoiso3166`, `geohash`,
+  `catgeocoord` and `catgeoalt` without their option, `catreplay` without
+  `tokenSeenBefore`, `moqt` and `moqt-reval` without `moqt`, and `catpor`.
+  A claim in `notRelevant` or `supportedClaims` isn't refused. Stricter
+  than CTA-5007-B allows: conformant tokens may be refused, but none the
+  default would refuse is accepted.
 
 ## [0.8.2] - 2026-12-07
 

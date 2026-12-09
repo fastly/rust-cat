@@ -185,6 +185,14 @@ verifyToken(bytes, "HS256", key, {
 });
 // @ts-expect-error renamed to dpopVerified
 verifyToken(bytes, "HS256", key, { moqtDpopVerified: true });
+// Strict mode, with its exemptions
+verifyToken(bytes, "HS256", key, {
+  refuseUncheckedClaims: true,
+  notRelevant: [ClaimKey.Catalpn],
+  supportedClaims: [ClaimKey.Catpor],
+});
+// @ts-expect-error a boolean
+verifyToken(bytes, "HS256", key, { refuseUncheckedClaims: "yes" });
 const settings = decodeToken(bytes).dpopSettings();
 if (settings) {
   const jti: "ignore" | "mayDetectReplay" = settings.jti;
