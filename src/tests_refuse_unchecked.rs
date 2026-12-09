@@ -654,3 +654,56 @@ fn moqt_labels_must_differ_in_strict_mode_too() {
     let message = unverified(token.verify_claims(&strict().moqt_claim_labels(labels)));
     assert!(message.starts_with("moqt: "), "{message}");
 }
+
+#[test]
+fn catreplay_is_not_relevant_only_without_moq() {
+    // Single-connection use under MoQ: catreplay 1 with cti and exp
+    let token = decoded(
+        TokenBuilder::new()
+            .registered_claims(
+                crate::RegisteredClaims::new()
+                    .with_cti(vec![1; 8])
+                    .with_expiration(u64::MAX / 2),
+            )
+            .custom_cbor(cat_keys::CATREPLAY, catreplay::prohibited())
+            .moqt(scope()),
+    );
+    // verify_moqt reads catreplay, so it can't be declared not relevant
+    let exempt = moq(strict()).not_relevant([cat_keys::CATREPLAY]);
+    for result in [
+        token.verify_claims(&exempt),
+        token.check_well_formed(&exempt),
+        decoded(TokenBuilder::new()).verify_claims(&exempt),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(Error::InvalidOptions(m))
+                    if m.starts_with("not_relevant lists catreplay, but verify_moqt reads it")
+            ),
+            "{result:?}"
+        );
+    }
+    // The MoQ replay checks are as they were: catreplay 1 needs
+    // verify_catreplay, and then a token seen on another connection is
+    // refused
+    let message = unverified(token.verify_claims(&moq(base())));
+    assert!(message.starts_with("catreplay: under MoQ"), "{message}");
+    unverified(token.verify_claims(&moq(strict())));
+    token
+        .verify_claims(
+            &moq(strict())
+                .verify_catreplay(true)
+                .token_seen_before(false),
+        )
+        .unwrap();
+    assert!(matches!(
+        token.verify_claims(&moq(strict()).verify_catreplay(true).token_seen_before(true)),
+        Err(Error::ReplayViolation(_))
+    ));
+    // Without MoQ nothing else reads it, so it can be
+    let plain = with(cat_keys::CATREPLAY, catreplay::prohibited());
+    plain
+        .verify_claims(&strict().not_relevant([cat_keys::CATREPLAY]))
+        .unwrap();
+}

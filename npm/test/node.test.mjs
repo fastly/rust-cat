@@ -1815,6 +1815,14 @@ test("refuseUncheckedClaims refuses claims that restrict the request but aren't 
     () => verify(alpn, strict({ supportedClaims: [ClaimKey.Catalpn], notRelevant: [ClaimKey.Catalpn] })),
     (e) => e instanceof TypeError && /notRelevant lists catalpn, but supportedClaims does too/.test(e.message),
   );
+  // So is catreplay not relevant to a MoQ check, which reads it
+  assert.throws(
+    () => verify(moqt, strict({ moqt: { action: MoqtAction.Setup }, notRelevant: [ClaimKey.Catreplay] })),
+    (e) =>
+      e instanceof TypeError &&
+      /^options: notRelevant lists catreplay, but moqt reads it \(.*\); pass tokenSeenBefore instead$/.test(e.message),
+  );
+  verify(replay, strict({ notRelevant: [ClaimKey.Catreplay] }));
 
   // catpor is never checked here: only notRelevant or supportedClaims exempt it
   const por = sign([[ClaimKey.Catpor, [0.5, Uint8Array.of(1, 2, 3, 4)]]]);

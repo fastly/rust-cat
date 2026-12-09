@@ -425,7 +425,8 @@ be listed there only under `refuse_unchecked_claims`, and not while their
 context is passed (`InvalidOptions`). A claim listed in `supported_claims`
 counts as handled by the recipient, so it isn't refused either, and its format
 is checked. A claim in both lists is `InvalidOptions`, since one the recipient
-handles applies to it. Without `verify_moqt`, `moqt` and `moqt-reval` are
+handles applies to it, and so is `catreplay` in `not_relevant` under
+`verify_moqt`, which reads it for MoQ's single-connection rule. Without `verify_moqt`, `moqt` and `moqt-reval` are
 looked for under `moqt_claim_labels`, which must then differ, as under
 `verify_moqt`. `catr`, `catifdata` and `catif` are still ignored: they carry
 information for renewing a token or answering a rejection, so ignoring them

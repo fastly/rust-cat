@@ -2055,6 +2055,19 @@ impl VerificationOptions {
                             claim.name
                         )));
                     }
+                    // verify_moqt reads catreplay without verify_catreplay:
+                    // draft-ietf-moq-c4m-02 §3 makes catreplay 1 a
+                    // single-connection rule. That's the only check that
+                    // reads one of these claims besides its own context and
+                    // supported_claims.
+                    if *key == crate::constants::cat_keys::CATREPLAY && self.verify_moqt {
+                        return Err(Error::InvalidOptions(
+                            "not_relevant lists catreplay, but verify_moqt reads it (under MoQ, \
+                             catreplay 1 restricts the token to one connection); set \
+                             verify_catreplay and token_seen_before instead"
+                                .to_string(),
+                        ));
+                    }
                 }
                 _ => {
                     return Err(Error::InvalidOptions(format!(
@@ -2553,7 +2566,8 @@ impl VerificationOptions {
     /// [`VerificationOptions::refuse_unchecked_claims`], the claims it
     /// refuses (`catalpn`, `catpor` and the others) can be listed too, on
     /// the same terms, but not one also listed in
-    /// [`VerificationOptions::supported_claims`].
+    /// [`VerificationOptions::supported_claims`], nor `catreplay` under
+    /// `verify_moqt`, which reads it.
     pub fn not_relevant(mut self, claim_keys: impl IntoIterator<Item = i32>) -> Self {
         self.not_relevant.extend(claim_keys);
         self
@@ -2657,7 +2671,9 @@ impl VerificationOptions {
     ///   that can't apply to this recipient, as for `catu`: it isn't read or
     ///   refused. Listing one whose context is given is
     ///   `Error::InvalidOptions`, as is listing one of these claims without
-    ///   this option, which ignores them anyway.
+    ///   this option, which ignores them anyway, and listing `catreplay`
+    ///   under `verify_moqt`, which reads it: under MoQ, `catreplay` 1
+    ///   restricts the token to one connection.
     /// - [`supported_claims`](VerificationOptions::supported_claims), for a
     ///   claim the recipient handles itself, such as `catpor`: it isn't
     ///   refused, and its format is checked. `moqt` and `moqt-reval` can't

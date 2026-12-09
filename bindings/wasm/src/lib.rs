@@ -531,8 +531,8 @@ export interface VerifyOptions {
    * Restrictive claims that can't apply to this recipient (catu, catm, cath,
    * catnip, catnetprint, by `ClaimKey`), so tokens carrying them aren't
    * rejected for want of context. With `refuseUncheckedClaims`, the claims
-   * it refuses can be listed too, but not one also in `supportedClaims`.
-   * Listing one that does apply is **not CTA-5007-B conformant**. Any other
+   * it refuses can be listed too, but not one also in `supportedClaims`,
+   * nor catreplay with `moqt`, which reads it. Listing one that does apply is **not CTA-5007-B conformant**. Any other
    * claim, or one whose context you also pass, throws a `TypeError`. Under `moqt`, catm is treated as not
    * relevant; cath isn't (pass the headers of the request that opened a
    * WebTransport session, or list cath over native QUIC).

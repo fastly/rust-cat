@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without `tokenSeenBefore`, `moqt` and `moqt-reval` without `moqt`, and
   `catpor`. A claim in `notRelevant` or `supportedClaims` isn't refused,
   and a malformed one throws `MalformedClaim`, from `checkWellFormed` too.
-  A claim in both lists throws a `TypeError`. `moqtLabels` can be given
+  A claim in both lists throws a `TypeError`, as does `Catreplay` in
+  `notRelevant` with `moqt`, which reads it. `moqtLabels` can be given
   with this option and no `moqt`, to say where it looks for the MoQ claims
   (`moqtRevalidation` still needs `moqt`). Stricter than CTA-5007-B
   allows: conformant tokens may be refused, but none the default would

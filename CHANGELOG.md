@@ -102,7 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it can't enforce no longer needs its own list of claim keys, which went
   stale whenever the crate added a claim. A claim in `not_relevant` (which
   can list these claims under the option) or in `supported_claims` isn't
-  refused, and a claim in both is `Error::InvalidOptions`. `moqt` and
+  refused, and a claim in both is `Error::InvalidOptions`, as is
+  `catreplay` in `not_relevant` under `verify_moqt`, which reads it for
+  MoQ's single-connection rule. `moqt` and
   `moqt-reval` are looked for under `moqt_claim_labels`, which must differ
   under the option as under `verify_moqt`. `catr`, `catifdata`, `catif`,
   `catm` under `verify_moqt` and
