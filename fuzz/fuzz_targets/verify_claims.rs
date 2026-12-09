@@ -17,7 +17,7 @@ use common_access_token::{
     Algorithm, Error, FingerprintType, MoqtAction, MoqtRequest, MoqtRevalidation, Token,
     TokenBuilder, VerificationOptions,
 };
-use common_access_token_fuzz::{claims, number, spki, CLAIM_KEYS};
+use common_access_token_fuzz::{claims, fingerprint, number, spki, CLAIM_KEYS};
 use libfuzzer_sys::fuzz_target;
 use std::net::IpAddr;
 
@@ -107,6 +107,14 @@ fn options(u: &mut Unstructured<'_>) -> Result<VerificationOptions> {
             .verify_catnetprint(true)
             .fingerprint_type(*u.choose(&[FingerprintType::JA3, FingerprintType::JA4])?)
             .fingerprint_value(String::arbitrary(u)?);
+    }
+    if bool::arbitrary(u)? {
+        // Sometimes with a type twice, or alongside the pair above, which
+        // are InvalidOptions
+        let fingerprints: Vec<(FingerprintType, String)> = (0..u.int_in_range(0..=3)?)
+            .map(|_| fingerprint(u))
+            .collect::<Result<_>>()?;
+        o = o.client_fingerprints(fingerprints);
     }
     if bool::arbitrary(u)? {
         let keys: Vec<i32> = (0..u.int_in_range(0..=3)?)

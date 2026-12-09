@@ -7,7 +7,8 @@
 //! the CBOR decoder, which `decode_token` covers.
 
 use arbitrary::{Arbitrary, Result, Unstructured};
-use common_access_token::{CborValue, MapKey};
+use common_access_token::{CborValue, FingerprintType, MapKey};
+use std::collections::BTreeMap;
 
 /// Integers the claim parsers give meaning to, as map keys and values
 const INTERESTING_INTS: &[i64] = &[
@@ -226,6 +227,37 @@ fn number_value(u: &mut Unstructured<'_>) -> Result<CborValue> {
     )
 }
 
+/// Fingerprint types and values for `catnetprint` claims and the client's
+/// fingerprints, so the two often meet: a few types, and values that differ
+/// only in case
+const FINGERPRINT_TYPES: &[FingerprintType] = &[
+    FingerprintType::JA3,
+    FingerprintType::JA4,
+    FingerprintType::JA4H,
+];
+const FINGERPRINT_VALUES: &[&str] = &[
+    "t13d1516h2_8daaf6152771_b186095e22b6",
+    "T13D1516H2_8DAAF6152771_B186095E22B6",
+    "e7d705a3286e19ea42f587b344ee6865",
+    "",
+];
+
+/// A fingerprint: mostly one of [`FINGERPRINT_TYPES`] with one of
+/// [`FINGERPRINT_VALUES`], sometimes any type or an arbitrary value
+pub fn fingerprint(u: &mut Unstructured<'_>) -> Result<(FingerprintType, String)> {
+    let kind = if u.ratio(7, 8)? {
+        *u.choose(FINGERPRINT_TYPES)?
+    } else {
+        FingerprintType::from_i64(u.int_in_range(0..=12)?).expect("types 0-12 exist")
+    };
+    let value = if u.ratio(7, 8)? {
+        u.choose(FINGERPRINT_VALUES)?.to_string()
+    } else {
+        String::arbitrary(u)?
+    };
+    Ok((kind, value))
+}
+
 /// A value for claim `key`: for claims whose shape random values rarely hit,
 /// mostly that shape
 fn claim_value(u: &mut Unstructured<'_>, key: i32) -> Result<CborValue> {
@@ -261,6 +293,20 @@ fn claim_value(u: &mut Unstructured<'_>, key: i32) -> Result<CborValue> {
         ),
         // cattpk: an SPKI
         319 => CborValue::Bytes(spki(u)?),
+        // catnetprint: { 0: type, 1: value }, sometimes of a type the crate
+        // doesn't know
+        -66000 => {
+            let (kind, value) = fingerprint(u)?;
+            let kind = if u.ratio(1, 8)? {
+                i64::arbitrary(u)?
+            } else {
+                kind as i64
+            };
+            CborValue::Map(BTreeMap::from([
+                (MapKey::from(0), CborValue::Integer(kind)),
+                (MapKey::from(1), CborValue::Text(value)),
+            ]))
+        }
         _ => value(u, 4)?,
     })
 }

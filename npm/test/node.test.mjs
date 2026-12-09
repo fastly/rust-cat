@@ -1012,6 +1012,49 @@ test("catnetprint uses a provisional key that verifiers can override", () => {
   assert.throws(() => verifyToken(elsewhere, "HS256", HMAC_KEY, { ...other, catnetprintLabel: 4 }), TypeError);
 });
 
+test("catnetprint is checked against the clientFingerprints of its type", () => {
+  const ja3 = "e7d705a3286e19ea42f587b344ee6865";
+  const ja4 = "t13d1516h2_8daaf6152771_b186095e22b6";
+  const sign = (type, value, label = ClaimKey.Catnetprint) =>
+    signToken({ alg: "HS256", claims: new Map([[label, { 0: type, 1: value }]]) }, HMAC_KEY);
+  const verify = (token, options) => verifyToken(token, "HS256", HMAC_KEY, options);
+  const client = { clientFingerprints: { [FingerprintType.JA3]: ja3, [FingerprintType.JA4]: ja4 } };
+
+  verify(sign(FingerprintType.JA4, ja4), client);
+  verify(sign(FingerprintType.JA3, ja3.toUpperCase()), client); // case-insensitive
+  verify(signToken({ alg: "HS256" }, HMAC_KEY), client); // no claim
+  throwsCat(() => verify(sign(FingerprintType.JA3, ja4), client), "InvalidNetworkFingerprintClaim");
+  // A type that wasn't given can't be checked.
+  throwsCat(() => verify(sign(FingerprintType.JA4H, "x"), client), "UnverifiedClaim");
+  assert.throws(
+    () => verify(sign(FingerprintType.JA4H, "x"), client),
+    (e) => /JA4H fingerprint, but none was given in clientFingerprints/.test(e.message),
+  );
+  // {} is the same as leaving it out.
+  throwsCat(() => verify(sign(FingerprintType.JA4, ja4), { clientFingerprints: {} }), "UnverifiedClaim");
+  verify(sign(FingerprintType.JA4, ja4), { clientFingerprints: {}, notRelevant: [ClaimKey.Catnetprint] });
+  // catnetprintLabel applies to it too.
+  const elsewhere = sign(FingerprintType.JA4, ja4, -70000);
+  verify(elsewhere, { ...client, catnetprintLabel: -70000 });
+  throwsCat(
+    () => verify(elsewhere, { clientFingerprints: { [FingerprintType.JA4]: "other" }, catnetprintLabel: -70000 }),
+    "InvalidNetworkFingerprintClaim",
+  );
+
+  const token = sign(FingerprintType.JA4, ja4);
+  assert.throws(
+    () => verify(token, { ...client, fingerprint: { type: FingerprintType.JA4, value: ja4 } }),
+    (e) => e instanceof TypeError && /fingerprint and clientFingerprints can't both be set/.test(e.message),
+  );
+  assert.throws(() => verify(token, { clientFingerprints: { JA4: ja4 } }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: { 99: ja4 } }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: { "02": ja4 } }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: { [FingerprintType.JA4]: 1 } }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: new Map([[FingerprintType.JA4, ja4]]) }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: [ja3, ja4] }), TypeError);
+  assert.throws(() => verify(token, { clientFingerprints: {}, catnetprintLabel: -70000 }), TypeError);
+});
+
 // --- Argument checking
 
 test("misspelled or mistyped options are rejected", () => {

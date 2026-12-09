@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same options, including `supportedClaims`: `verifyClaims` alone doesn't
   check the signature, and reports `exp`, `nbf`, `iss` and `aud` before
   claim shapes.
+- The `clientFingerprints` verify option, an object from `FingerprintType`
+  values to the client's fingerprints
+  (`{ [FingerprintType.JA4]: "t13d..." }`), checks the `catnetprint` claim
+  against the one of the type it names. A claim naming a type that isn't
+  there throws `UnverifiedClaim`. Passing it with `fingerprint` is a
+  `TypeError`.
 
 ## [0.8.2] - 2026-12-07
 
