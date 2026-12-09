@@ -406,7 +406,7 @@ carrying one of these claims, when it isn't checked, then fails with
 | Claim | Refused unless |
 |---|---|
 | `catalpn`, `catgeoiso3166`, `geohash`, `cattpk`, `catgeocoord`, `catgeoalt` | their context is passed (table above) |
-| `catreplay` (§4.6.6) | `verify_catreplay(true)` |
+| `catreplay` (§4.6.6) 1 or 2 | `verify_catreplay(true)`; `catreplay` 0 permits replay, so it restricts nothing and isn't refused |
 | `moqt`, `moqt-reval` | `verify_moqt(true)` |
 | `catpor` (§4.6.7) | always refused: this library doesn't apply it |
 
@@ -430,11 +430,17 @@ never lets a request through. So are `catm` under `verify_moqt` and claim keys
 this library doesn't know. The claims with checks of their own (`aud`, `catv`,
 `cnf`, `exp`, `nbf`) keep them, opt-outs included.
 
+Before a claim is refused, its shape is checked as `supported_claims` checks it
+(`moqt` and `moqt-reval` as `verify_moqt` reads them), so a malformed one is
+`MalformedClaim`, as for the restrictive claims, rather than `UnverifiedClaim`.
+That includes a `catreplay` outside 0 to 2, a `geohash` longer than 4
+characters, and any `catgeocoord` without `allow_unencrypted_catgeocoord`.
+`check_well_formed` checks the same shapes under the option, so its errors are
+still only `MalformedClaim`, `UnsupportedVersion` or `InvalidOptions`.
+
 This is stricter than CTA-5007-B §4.3.1.5 allows, which has a recipient ignore
 a claim it doesn't support: conformant tokens may be refused. It never accepts
-a token the default would refuse, since it only adds a rejection. It doesn't
-change `check_well_formed`: a refused claim lacks its context, which isn't a
-matter of shape.
+a token the default would refuse, since it only adds rejections.
 
 #### Audience
 

@@ -12,7 +12,8 @@
 //!   recipient's identity or missing context.
 //!
 //! It also checks that `refuse_unchecked_claims` never accepts a token the
-//! same options without it refuse.
+//! same options without it refuse, and that the contract above holds with
+//! it set.
 #![no_main]
 
 use arbitrary::{Arbitrary, Result, Unstructured};
@@ -204,12 +205,23 @@ fuzz_target!(|data: &[u8]| {
     let at = options
         .clone()
         .now(options.now.unwrap_or_else(current_timestamp));
-    let strict = token.verify_claims(&at.clone().refuse_unchecked_claims(true));
+    let strict_options = at.clone().refuse_unchecked_claims(true);
+    let strict = token.verify_claims(&strict_options);
     let lax = token.verify_claims(&at.refuse_unchecked_claims(false));
     if strict.is_ok() {
         assert!(
             matches!(lax, Ok(()) | Err(Error::InvalidOptions(_))),
             "refuse_unchecked_claims accepted a token the default refused: {lax:?}"
+        );
+    }
+    // Strict mode checks the shape of each claim it would refuse, in
+    // check_well_formed too, so a refusal after it passes isn't
+    // MalformedClaim
+    if token.check_well_formed(&strict_options).is_ok() {
+        assert!(
+            !strict.as_ref().is_err_and(malformed),
+            "check_well_formed passed in strict mode, but verify_claims found the token \
+             malformed: {strict:?}"
         );
     }
 });

@@ -335,6 +335,117 @@ fn catpor_is_refused_unless_not_relevant_or_supported() {
 }
 
 #[test]
+fn catreplay_is_refused_only_when_it_restricts_reuse() {
+    let replay = |value: i64| with(cat_keys::CATREPLAY, CborValue::Integer(value));
+    // 0 permits replay, and 4.6.6 has a recipient not reject a token for
+    // its reuse, so it restricts nothing
+    replay(0).verify_claims(&strict()).unwrap();
+    replay(0).check_well_formed(&strict()).unwrap();
+    // 1 prohibits replay, and 2 asks for reuse to be detected
+    for value in [1, 2] {
+        let message = unverified(replay(value).verify_claims(&strict()));
+        assert!(message.starts_with("catreplay: "), "{value}: {message}");
+        replay(value)
+            .verify_claims(&strict().verify_catreplay(true))
+            .unwrap();
+    }
+    // Another value isn't defined, so it's malformed, as it is once checked
+    for value in [3, -1] {
+        replay(value).verify_claims(&base()).unwrap();
+        for result in [
+            replay(value).verify_claims(&strict()),
+            replay(value).check_well_formed(&strict()),
+            replay(value).verify_claims(&base().verify_catreplay(true)),
+        ] {
+            Error::malformed_reason(result, "catreplay");
+        }
+    }
+}
+
+/// A malformed value for each covered claim
+fn malformed() -> Vec<(&'static str, i32, CborValue)> {
+    vec![
+        ("catalpn", cat_keys::CATALPN, CborValue::Array(vec![])),
+        ("cattpk", cat_keys::CATTPK, CborValue::Text("key".into())),
+        (
+            "catgeoiso3166",
+            cat_keys::CATGEOISO3166,
+            CborValue::Integer(1),
+        ),
+        // Too precise for an unencrypted token (4.6.16)
+        (
+            "geohash",
+            cat_keys::GEOHASH,
+            CborValue::Text("9q8yy".into()),
+        ),
+        ("catgeocoord", cat_keys::CATGEOCOORD, CborValue::Integer(1)),
+        (
+            "catgeoalt",
+            cat_keys::CATGEOALT,
+            CborValue::Text("high".into()),
+        ),
+        ("catreplay", cat_keys::CATREPLAY, CborValue::Integer(3)),
+        ("moqt", moqt_keys::MOQT, CborValue::Integer(1)),
+        (
+            "moqt-reval",
+            moqt_keys::MOQT_REVAL,
+            CborValue::Text("soon".into()),
+        ),
+        // A probability above 1 (4.6.7)
+        (
+            "catpor",
+            cat_keys::CATPOR,
+            CborValue::Array(vec![CborValue::Float(2.0), CborValue::Bytes(vec![1; 16])]),
+        ),
+    ]
+}
+
+#[test]
+fn a_malformed_unchecked_claim_is_malformed_in_strict_mode() {
+    for (name, key, value) in malformed() {
+        let token = with(key, value);
+        // Ignored by default, shape and all
+        token
+            .verify_claims(&base())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        token
+            .check_well_formed(&base())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        // In strict mode its shape is checked before it's refused, by
+        // check_well_formed too
+        Error::malformed_reason(token.verify_claims(&strict()), name);
+        Error::malformed_reason(token.check_well_formed(&strict()), name);
+        // Not relevant, it isn't read at all
+        token
+            .verify_claims(&strict().not_relevant([key]))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        token
+            .check_well_formed(&strict().not_relevant([key]))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn an_unencrypted_catgeocoord_is_malformed_in_strict_mode_as_when_supported() {
+    let token = with(
+        cat_keys::CATGEOCOORD,
+        catgeocoord::create([catgeocoord::Location::new(37.7749, -122.4194, 50_000)]).unwrap(),
+    );
+    let strict = VerificationOptions::new().refuse_unchecked_claims(true);
+    token.verify_claims(&VerificationOptions::new()).unwrap();
+    for options in [
+        strict.clone(),
+        VerificationOptions::new().supported_claims([cat_keys::CATGEOCOORD]),
+    ] {
+        let reason = Error::malformed_reason(token.verify_claims(&options), "catgeocoord");
+        assert!(reason.contains("allow_unencrypted_catgeocoord"), "{reason}");
+        Error::malformed_reason(token.check_well_formed(&options), "catgeocoord");
+    }
+    // With the opt-out, it's refused for want of a location
+    unverified(token.verify_claims(&strict.allow_unencrypted_catgeocoord(true)));
+}
+
+#[test]
 fn geohash_checked_from_client_location_alone_counts_as_checked() {
     let token = with(cat_keys::GEOHASH, geohash::create(["9q8y"]).unwrap());
     // Central San Francisco is in 9q8y

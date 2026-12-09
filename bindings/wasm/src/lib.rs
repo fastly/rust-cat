@@ -557,11 +557,14 @@ export interface VerifyOptions {
    * checked (default false): catalpn without `alpn`, cattpk without
    * `clientCertificateKeys`, catgeoiso3166 without `clientCountry`, geohash
    * without `clientGeohash` or `clientLocation`, catgeocoord without
-   * `clientLocation`, catgeoalt without `clientAltitude`, catreplay without
-   * `tokenSeenBefore`, moqt and moqt-reval without `moqt`, and catpor,
-   * which this library never applies. Such a token throws
-   * `UnverifiedClaim`, naming the claim and the option that checks it,
-   * unless the claim is in `notRelevant` or `supportedClaims`. catr,
+   * `clientLocation`, catgeoalt without `clientAltitude`, catreplay 1 or 2
+   * without `tokenSeenBefore` (0 permits replay, so it restricts nothing),
+   * moqt and moqt-reval without `moqt`, and catpor, which this library
+   * never applies. Such a token throws `UnverifiedClaim`, naming the claim
+   * and the option that checks it, unless the claim is in `notRelevant` or
+   * `supportedClaims`. Its shape is checked first, as `supportedClaims`
+   * checks it, so a malformed one throws `MalformedClaim`, from
+   * `checkWellFormed` too. catr,
    * catifdata and catif, which restrict nothing, catm under `moqt`, and
    * claim keys this library doesn't know are still ignored. **Stricter
    * than CTA-5007-B allows**, whose 4.3.1.5 has a recipient ignore claims it

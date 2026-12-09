@@ -1777,6 +1777,16 @@ test("refuseUncheckedClaims refuses claims that restrict the request but aren't 
   const replay = sign([[ClaimKey.Catreplay, ReplayValue.Prohibited]]);
   unverified(() => verify(replay, strict()), /^Unverified claim: catreplay: .* no tokenSeenBefore was given .*; pass it/);
   verify(replay, strict({ tokenSeenBefore: false }));
+  // 0 permits replay, so it restricts nothing; 2 asks for reuse detection
+  verify(sign([[ClaimKey.Catreplay, ReplayValue.Permitted]]), strict());
+  unverified(() => verify(sign([[ClaimKey.Catreplay, ReplayValue.ReuseDetection]]), strict()), /catreplay: /);
+
+  // A malformed claim it would refuse is malformed, from checkWellFormed too
+  const badReplay = macClaims(new Map([[ClaimKey.Catreplay, 3]]));
+  verify(badReplay);
+  throwsCat(() => verify(badReplay, strict()), "MalformedClaim", "catreplay");
+  throwsCat(() => decodeToken(badReplay).checkWellFormed(strict()), "MalformedClaim", "catreplay");
+  verify(badReplay, strict({ notRelevant: [ClaimKey.Catreplay] }));
 
   // moqt without the moqt option
   const moqt = signToken({ alg: "HS256", moqt: [{ actions: [MoqtAction.Setup] }] }, HMAC_KEY);

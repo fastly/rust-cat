@@ -13,7 +13,7 @@ cargo +nightly fuzz run verify_claims -- -max_total_time=600
 | Target | What it fuzzes | What it checks besides panics |
 |---|---|---|
 | `decode_token` | `Token::from_bytes` on raw bytes, then `to_bytes` and `verify_claims` | |
-| `verify_claims` | generated claim sets (any shape, under the keys the crate reads) and request contexts | the contract between `check_well_formed` and `verify_claims`: `check_well_formed` fails only with `MalformedClaim`, `UnsupportedVersion` or `InvalidOptions`; when it fails, so does `verify_claims`; when it passes, `verify_claims` doesn't find the token malformed; and `refuse_unchecked_claims` never accepts a token the same options without it refuse |
+| `verify_claims` | generated claim sets (any shape, under the keys the crate reads) and request contexts | the contract between `check_well_formed` and `verify_claims`: `check_well_formed` fails only with `MalformedClaim`, `UnsupportedVersion` or `InvalidOptions`; when it fails, so does `verify_claims`; when it passes, `verify_claims` doesn't find the token malformed; and `refuse_unchecked_claims` never accepts a token the same options without it refuse, and keeps that contract |
 | `catu_uri` | arbitrary request URIs (and `cath` header values) against fixed `catu` claims covering every component and match type | the same URI gets the same result twice |
 | `moqt_claim` | `MoqtClaim::from_cbor` on generated CBOR, then `permits` and `matches_name` | a claim that parses survives `to_cbor` unchanged, and permits the same requests after it |
 
