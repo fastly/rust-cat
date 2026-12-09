@@ -181,3 +181,26 @@ jobs:
     - name: Test the npm package (Node.js 26)
       working-directory: npm
       run: npm run test:node
+
+  fuzz:
+    # Builds every fuzz target (cargo-fuzz needs nightly), so a target that
+    # stops compiling fails the change that broke it. The fuzzing itself runs
+    # daily, in fuzz.yml.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install nightly
+      # A dated nightly, so a nightly regression can't fail unrelated PRs.
+      # Bump it deliberately, here and in fuzz.yml.
+      run: rustup toolchain install nightly-2026-10-15 --profile minimal
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: fuzz
+    - name: Install cargo-fuzz
+      # Restored from the cache after the first run.
+      run: cargo install cargo-fuzz --version 0.13.2 --locked
+    - name: Build the fuzz targets
+      working-directory: fuzz
+      run: cargo +nightly-2026-10-15 fuzz build
