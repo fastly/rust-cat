@@ -68,6 +68,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variant added later would land unnoticed; matching on its category
   instead, a new variant comes with the right one. `ErrorCategory` is
   `#[non_exhaustive]` too.
+- `VerificationOptions::client_fingerprints` checks the `catnetprint` claim
+  against whichever of the client's fingerprints it names, so a recipient
+  that computes several (JA3, JA4, JA4H and so on) passes them all instead of
+  reading the claim to learn which type to pass. The value of that type is
+  compared case-insensitively, as before, and a different value is
+  `Error::InvalidNetworkFingerprintClaim`. A claim naming a type that wasn't
+  given can't be checked, so it fails closed with `Error::UnverifiedClaim`
+  (CTA-5007-B 4.3.1.2). A type given twice, or the option with
+  `fingerprint_type` or `fingerprint_value`, is `Error::InvalidOptions`.
+  `fingerprint_type` and `fingerprint_value` are unchanged: a claim of
+  another type is still `InvalidNetworkFingerprintClaim`.
 
 ## [0.8.2] - 2026-12-07
 

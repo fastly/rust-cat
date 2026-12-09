@@ -92,7 +92,7 @@ pub fn cat_error(error: Error) -> JsValue {
 /// Rewrites the Rust option names that the core's error messages mention to
 /// the names JavaScript callers use, so a message tells them what to pass.
 fn js_names(message: &str) -> String {
-    const NAMES: [(&str, &str); 23] = [
+    const NAMES: [(&str, &str); 24] = [
         // Longest first, so the combined forms win.
         (
             "VerificationOptions::allow_unencrypted_catgeocoord",
@@ -105,6 +105,7 @@ fn js_names(message: &str) -> String {
         ("VerificationOptions::max_regexes", "maxRegexes"),
         ("DEFAULT_MAX_REGEXES", "the default maxRegexes"),
         ("fingerprint_type and fingerprint_value", "fingerprint"),
+        ("client_fingerprints", "clientFingerprints"),
         ("client_ip or client_asn", "clientIp or clientAsn"),
         (
             "skip_audience_check and expected audiences",
@@ -150,6 +151,12 @@ mod tests {
         assert_eq!(
             js_names("no fingerprint_type and fingerprint_value was given"),
             "no fingerprint was given"
+        );
+        assert_eq!(
+            js_names(
+                "no client_fingerprints (or fingerprint_type and fingerprint_value) was given"
+            ),
+            "no clientFingerprints (or fingerprint) was given"
         );
         assert_eq!(
             js_names("cnf: no verified proof of possession (dpop_verified) was given"),

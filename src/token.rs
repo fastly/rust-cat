@@ -1099,7 +1099,8 @@ impl Token {
         }
     }
 
-    /// Verify the CATNETPRINT (Network Fingerprint) claim against the provided fingerprint type and value
+    /// Verify the CATNETPRINT (Network Fingerprint) claim against the
+    /// client's fingerprints, or the provided fingerprint type and value
     fn verify_catnetprint_claim(&self, options: &VerificationOptions) -> Result<(), Error> {
         // Check the whole shape first, so a malformed claim is reported as
         // malformed whatever fingerprint the request has.
@@ -1109,6 +1110,29 @@ impl Token {
             .get(&MapKey::from(options.catnetprint_label));
         if let Some(claim) = catnetprint_claim {
             crate::cat_claims::catnetprint::check(claim)?;
+        }
+
+        if !options.client_fingerprints.is_empty() {
+            let Some(claim) = catnetprint_claim else {
+                return Ok(());
+            };
+            let (claim_type, claim_value) = catnetprint_parts(claim)?;
+            let given = options
+                .client_fingerprints
+                .iter()
+                .find(|(kind, _)| *kind as i64 == claim_type);
+            let Some((_, fingerprint_value)) = given else {
+                // The restriction can't be judged, so it fails closed
+                // (CTA-5007-B 4.3.1.2): this isn't a mismatch.
+                let kind = FingerprintType::from_i64(claim_type)
+                    .map(|kind| kind.as_str().to_string())
+                    .unwrap_or_else(|| format!("type {claim_type}"));
+                return Err(Error::UnverifiedClaim(format!(
+                    "catnetprint: the token restricts the client's {kind} fingerprint, but none \
+                     was given in client_fingerprints"
+                )));
+            };
+            return match_fingerprint_value(claim_value, fingerprint_value);
         }
 
         // Get the Fingerprint type to verify against
@@ -1136,28 +1160,12 @@ impl Token {
             return Ok(());
         };
 
-        // check() confirmed the shape: a map with an integer type and a text
-        // value
-        let (Some(CborValue::Integer(claim_type)), Some(CborValue::Text(claim_value))) =
-            (match catnetprint_claim {
-                CborValue::Map(map) => (
-                    map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE)),
-                    map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE)),
-                ),
-                _ => (None, None),
-            })
-        else {
-            // check() rules this out; fail closed anyway.
-            return Err(Error::malformed(
-                "catnetprint",
-                "Missing or invalid Fingerprint Type or Value in CATNETPRINT claim",
-            ));
-        };
+        let (claim_type, claim_value) = catnetprint_parts(catnetprint_claim)?;
 
         // Check if the provided Fingerprint Type matches
-        if *claim_type != (*fingerprint_type as i64) {
+        if claim_type != (*fingerprint_type as i64) {
             // Convert claim_type (i64) to FingerprintType for human-readable name
-            let claim_type_name = FingerprintType::from_i64(*claim_type)
+            let claim_type_name = FingerprintType::from_i64(claim_type)
                 .map(|ft| ft.as_str())
                 .unwrap_or("<unknown>");
             return Err(Error::InvalidNetworkFingerprintClaim(format!(
@@ -1167,15 +1175,7 @@ impl Token {
             )));
         }
 
-        // Check if the provided Fingerprint Value matches
-        if claim_value.to_lowercase() != fingerprint_value.to_lowercase() {
-            return Err(Error::InvalidNetworkFingerprintClaim(format!(
-                "Network Fingerprint Value '{}' does not match required value '{}'",
-                claim_value, fingerprint_value
-            )));
-        }
-
-        Ok(())
+        match_fingerprint_value(claim_value, fingerprint_value)
     }
 
     // Note: signature_input method removed as we now use mac0_input for HMAC algorithms
@@ -1859,10 +1859,15 @@ pub struct VerificationOptions {
     pub token_seen_before: bool,
     /// Verify CAT-specific Network Fingerprint claim (CATNETPRINT) against provided Fingerprint Type and Value
     pub verify_catnetprint: bool,
-    /// Fingerprint Type to verify against CATNETPRINT claim
+    /// Fingerprint Type to verify against CATNETPRINT claim (see also
+    /// `client_fingerprints`, for several types)
     pub fingerprint_type: Option<FingerprintType>,
     /// Fingerprint Value to verify against CATNETPRINT claim
     pub fingerprint_value: Option<String>,
+    /// The client's fingerprints, one per type, for the CATNETPRINT claim to
+    /// pick from; empty skips them (see
+    /// [`VerificationOptions::client_fingerprints`])
+    pub client_fingerprints: Vec<(FingerprintType, String)>,
     /// Label under which the CATNETPRINT claim is read (default
     /// [`cat_keys::CATNETPRINT`](crate::cat_keys::CATNETPRINT), a provisional
     /// private-use key)
@@ -2009,6 +2014,23 @@ impl VerificationOptions {
                 )));
             }
         }
+        if !self.client_fingerprints.is_empty() {
+            // One or the other: which would the claim be checked against?
+            if self.fingerprint_type.is_some() || self.fingerprint_value.is_some() {
+                return Err(Error::InvalidOptions(
+                    "client_fingerprints and fingerprint_type or fingerprint_value can't both \
+                     be set"
+                        .to_string(),
+                ));
+            }
+            for (i, (kind, _)) in self.client_fingerprints.iter().enumerate() {
+                if self.client_fingerprints[..i].iter().any(|(k, _)| k == kind) {
+                    return Err(Error::InvalidOptions(format!(
+                        "client_fingerprints: {kind} is given more than once"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2064,8 +2086,9 @@ impl VerificationOptions {
                 label: self.catnetprint_label,
                 name: const { claim_name(cat_keys::CATNETPRINT) },
                 restricts: "the client's network fingerprint",
-                context: "fingerprint_type and fingerprint_value",
+                context: "client_fingerprints (or fingerprint_type and fingerprint_value)",
                 checked: self.verify_catnetprint
+                    || !self.client_fingerprints.is_empty()
                     || (self.fingerprint_type.is_some() && self.fingerprint_value.is_some()),
                 exempt: false,
             },
@@ -2113,6 +2136,7 @@ impl VerificationOptions {
             catnetprint_label: crate::constants::cat_keys::CATNETPRINT,
             fingerprint_type: None,
             fingerprint_value: None,
+            client_fingerprints: Vec::new(),
             verify_moqt: false,
             moqt_request: None,
             moqt_revalidation: MoqtRevalidation::Unsupported,
@@ -2300,8 +2324,8 @@ impl VerificationOptions {
     /// By default, a token with a `catu`, `catm`, `cath`, `catnip` or
     /// `catnetprint` claim fails `verify_claims` with `Error::UnverifiedClaim`
     /// unless the context to check it is given (`uri`, `http_method`,
-    /// `request_header`, `client_ip` or `client_asn`, `fingerprint_type` and
-    /// `fingerprint_value`).
+    /// `request_header`, `client_ip` or `client_asn`, `client_fingerprints`
+    /// or `fingerprint_type` and `fingerprint_value`).
     /// CTA-5007-B 4.3.1.2 accepts a claim only if what it asserts is "true or
     /// not relevant to the recipient", and this crate can't see the request.
     /// List a claim here only where it genuinely can't apply, such as `catu`
@@ -2751,14 +2775,82 @@ impl VerificationOptions {
     }
 
     /// Set fingerprint type to verify for the CATNETPRINT claim
+    ///
+    /// With [`VerificationOptions::fingerprint_value`], the claim must name
+    /// this type, or the token is rejected with
+    /// `Error::InvalidNetworkFingerprintClaim`. A recipient that can compute
+    /// several fingerprints for the client passes them all with
+    /// [`VerificationOptions::client_fingerprints`] instead; setting both is
+    /// `Error::InvalidOptions`.
     pub fn fingerprint_type(mut self, fingerprint_type: FingerprintType) -> Self {
         self.fingerprint_type = Some(fingerprint_type);
         self
     }
 
     /// Set fingerprint value to verify for the CATNETPRINT claim
+    ///
+    /// Compared case-insensitively. See
+    /// [`VerificationOptions::fingerprint_type`], and
+    /// [`VerificationOptions::client_fingerprints`] for several types.
     pub fn fingerprint_value<S: Into<String>>(mut self, fingerprint_value: S) -> Self {
         self.fingerprint_value = Some(fingerprint_value.into());
+        self
+    }
+
+    /// Check the CATNETPRINT claim against whichever of the client's
+    /// fingerprints it names, replacing any given before
+    ///
+    /// Give every fingerprint the recipient computed for the client, one per
+    /// type (JA3, JA4, JA4H and so on). The claim's value is compared with
+    /// the one of the type it names, case-insensitively, and a different
+    /// value rejects the token with `Error::InvalidNetworkFingerprintClaim`.
+    /// A claim naming a type that wasn't given can't be checked, so the
+    /// token is rejected with `Error::UnverifiedClaim`, as for any
+    /// restrictive claim whose context is missing (CTA-5007-B 4.3.1.2).
+    ///
+    /// An empty list is the same as not calling this. A type given twice,
+    /// or this with [`VerificationOptions::fingerprint_type`] or
+    /// [`VerificationOptions::fingerprint_value`], is
+    /// `Error::InvalidOptions`.
+    ///
+    /// ```
+    /// use common_access_token::{
+    ///     cat_keys, catnetprint, Algorithm, Error, FingerprintType, TokenBuilder,
+    ///     VerificationOptions,
+    /// };
+    ///
+    /// let token = TokenBuilder::new()
+    ///     .algorithm(Algorithm::HmacSha256)
+    ///     .custom_cbor(
+    ///         cat_keys::CATNETPRINT,
+    ///         catnetprint::create(FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"),
+    ///     )
+    ///     .sign(b"an-hmac-key")
+    ///     .unwrap();
+    ///
+    /// // The recipient computed these for the client; the claim names JA4.
+    /// let options = VerificationOptions::new().client_fingerprints([
+    ///     (FingerprintType::JA3, "e7d705a3286e19ea42f587b344ee6865"),
+    ///     (FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"),
+    /// ]);
+    /// token.verify_claims(&options).unwrap();
+    ///
+    /// // Without a JA4 fingerprint, the claim can't be checked.
+    /// let options = VerificationOptions::new()
+    ///     .client_fingerprints([(FingerprintType::JA3, "e7d705a3286e19ea42f587b344ee6865")]);
+    /// assert!(matches!(
+    ///     token.verify_claims(&options),
+    ///     Err(Error::UnverifiedClaim(_))
+    /// ));
+    /// ```
+    pub fn client_fingerprints<S: Into<String>>(
+        mut self,
+        fingerprints: impl IntoIterator<Item = (FingerprintType, S)>,
+    ) -> Self {
+        self.client_fingerprints = fingerprints
+            .into_iter()
+            .map(|(kind, value)| (kind, value.into()))
+            .collect();
         self
     }
 
@@ -2885,6 +2977,39 @@ struct RestrictiveClaim {
     checked: bool,
     /// It doesn't apply in this verification (catm under MoQ)
     exempt: bool,
+}
+
+/// A `catnetprint` claim's fingerprint type and value, once
+/// `catnetprint::check` has confirmed its shape: a map with an integer type
+/// and a text value
+fn catnetprint_parts(claim: &CborValue) -> Result<(i64, &str), Error> {
+    let parts = match claim {
+        CborValue::Map(map) => (
+            map.get(&MapKey::from(netprint_params::FINGERPRINT_TYPE)),
+            map.get(&MapKey::from(netprint_params::FINGERPRINT_VALUE)),
+        ),
+        _ => (None, None),
+    };
+    match parts {
+        (Some(CborValue::Integer(kind)), Some(CborValue::Text(value))) => Ok((*kind, value)),
+        // check() rules this out; fail closed anyway.
+        _ => Err(Error::malformed(
+            "catnetprint",
+            "Missing or invalid Fingerprint Type or Value in CATNETPRINT claim",
+        )),
+    }
+}
+
+/// Compare a `catnetprint` claim's fingerprint value with the client's,
+/// case-insensitively
+fn match_fingerprint_value(claim_value: &str, fingerprint_value: &str) -> Result<(), Error> {
+    if claim_value.to_lowercase() != fingerprint_value.to_lowercase() {
+        return Err(Error::InvalidNetworkFingerprintClaim(format!(
+            "Network Fingerprint Value '{}' does not match required value '{}'",
+            claim_value, fingerprint_value
+        )));
+    }
+    Ok(())
 }
 
 /// Refuse a CRS wrapper (tag 279) around a geographic claim or any of its

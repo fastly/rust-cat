@@ -119,8 +119,9 @@ Options:
 | `dpopVerified` | set once you've verified the proof of possession a `cnf`-bound token requires (for `jkt`, its DPoP proof) |
 | `maxRegexes` | the most regexes the `catu` and `cath` claims may hold between them, counting `catif` templates when `catif` is in `supportedClaims` (default 32); a token with more throws `MalformedClaim` before any is compiled |
 | `tokenSeenBefore` | whether you've seen this token, checked against `catreplay` |
-| `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint` |
-| `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` |
+| `fingerprint` | `{ type: FingerprintType, value }`, checked against `catnetprint`; a claim of another type throws `InvalidNetworkFingerprintClaim` |
+| `clientFingerprints` | the client's fingerprints by type, `{ [FingerprintType.JA3]: "...", [FingerprintType.JA4]: "..." }`, for `catnetprint` to be checked against the one of its type (case-insensitively). A claim naming a type that isn't there throws `UnverifiedClaim`. Not with `fingerprint` |
+| `catnetprintLabel` | the key to read `catnetprint` under, if not `ClaimKey.Catnetprint` (-66000, a provisional private-use key); needs `fingerprint` or `clientFingerprints` |
 
 `aud` is different: CTA-5007-B requires every recipient to check it, so a
 token that has an `aud` is rejected (`UnverifiedClaim`) unless you pass
@@ -135,7 +136,7 @@ another version with `UnsupportedVersion`, and any other value with
 
 A token that restricts the request (`catu`, `catm`, `cath`, `catnip`,
 `catnetprint`) is checked against the context you pass: `uri`, `method`,
-`headers`, `clientIp` and `clientAsn`, `fingerprint`. If you don't pass it, the token is rejected
+`headers`, `clientIp` and `clientAsn`, `clientFingerprints` or `fingerprint`. If you don't pass it, the token is rejected
 (`UnverifiedClaim`), since CTA-5007-B accepts a claim only if what it asserts
 is true or not relevant to the recipient. Pass every piece of request context
 you have; list a claim that genuinely can't apply to you (such as `catm` for a

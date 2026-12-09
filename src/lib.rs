@@ -130,9 +130,12 @@
 //!     .token_seen_before(false)
 //!     // The token restricts the client's network fingerprint too. Pass
 //!     // every piece of request context: a restrictive claim the verifier
-//!     // can't check is rejected.
-//!     .fingerprint_type(FingerprintType::JA4)
-//!     .fingerprint_value("t13d1516h2_8daaf6152771_b186095e22b6");
+//!     // can't check is rejected. Give each fingerprint computed for the
+//!     // client; the claim is checked against the one of its type.
+//!     .client_fingerprints([
+//!         (FingerprintType::JA3, "e7d705a3286e19ea42f587b344ee6865"),
+//!         (FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"),
+//!     ]);
 //!
 //! decoded_token.verify_claims(&options).expect("Failed to verify all claims");
 //! ```
@@ -212,6 +215,8 @@ mod tests_catv;
 mod tests_cbor_tags;
 #[cfg(test)]
 mod tests_claims_map;
+#[cfg(test)]
+mod tests_client_fingerprints;
 #[cfg(test)]
 mod tests_cnf;
 #[cfg(test)]

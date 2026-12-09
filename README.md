@@ -329,7 +329,7 @@ claim only if what it asserts is "true or not relevant to the recipient".
 | `catm` | `http_method` |
 | `cath` | `request_header` (once per field line) or `request_headers` |
 | `catnip` | `client_ip` and/or `client_asn` |
-| `catnetprint` | `fingerprint_type` and `fingerprint_value` |
+| `catnetprint` | `client_fingerprints`, or `fingerprint_type` and `fingerprint_value` |
 
 If the token travels in the request URI, remove it from the URI before passing
 `uri` (CTA-5007-B §4.6.10).
@@ -633,7 +633,7 @@ keys.
 | `catif` | 322 | `catif::create` | yes | not acted on: a recipient that supports it reads it after rejecting a token |
 | `catr` | 323 | `catr::*` | yes | not acted on: a renewal service reads it |
 | `geohash` | 282 | `geohash::create` | yes; longer than 4 characters only with `allow_unencrypted_precise_geohash` | opt-in: `client_geohash` |
-| `catnetprint` | -66000 (provisional) | `catnetprint::create` | yes, at the default label | restrictive: `fingerprint_type` and `fingerprint_value` |
+| `catnetprint` | -66000 (provisional) | `catnetprint::create` | yes, at the default label | restrictive: `client_fingerprints`, or `fingerprint_type` and `fingerprint_value` |
 | `cnf` | 8 | `custom_cbor` | yes | rejected unless `dpop_verified` (see [Proof of possession](#proof-of-possession-cnf)) |
 | `moqt`, `moqt-reval` | -65537, -65538 (provisional) | `MoqtClaim`, `TokenBuilder::moqt` | yes; `catreplay` 1 needs `cti` and `exp` | with `verify_moqt` (see [Media over QUIC](#media-over-quic-moq-tokens)) |
 | composition (`and`, `or`, ...) | not assigned | none | no | not supported; ignored as unknown claims |
@@ -1042,6 +1042,28 @@ let options = VerificationOptions::new()
 // A deployment that agrees on another key can read the claim there:
 // .catnetprint_label(-66001)
 ```
+
+`fingerprint_type` and `fingerprint_value` check one fingerprint: a claim of
+another type is a mismatch (`InvalidNetworkFingerprintClaim`). A recipient that
+computes several fingerprints for the client passes them all with
+`client_fingerprints`, and the claim is checked against the one of the type it
+names:
+
+```rust
+use common_access_token::{FingerprintType, VerificationOptions};
+
+let options = VerificationOptions::new().client_fingerprints([
+    (FingerprintType::JA3, "e7d705a3286e19ea42f587b344ee6865"),
+    (FingerprintType::JA4, "t13d1516h2_8daaf6152771_b186095e22b6"),
+    (FingerprintType::JA4H, "ge11nn05enus_9ed1ff1f7b03_cd8dafe26982_000000000000"),
+]);
+```
+
+Values are compared case-insensitively, and a different value is
+`InvalidNetworkFingerprintClaim`. A claim naming a type that wasn't given can't
+be checked, so the token is rejected with `UnverifiedClaim` (§4.3.1.2). An
+empty list is the same as none. A type given twice, or `client_fingerprints`
+with `fingerprint_type` or `fingerprint_value`, is `InvalidOptions`.
 
 ## Media over QUIC (MoQ) Tokens
 

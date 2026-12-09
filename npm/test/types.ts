@@ -143,6 +143,11 @@ verifyToken(bytes, "HS256", key, {
   fingerprint: { type: FingerprintType.JA4, value: "x" },
   catnetprintLabel: ClaimKey.Catnetprint,
 });
+verifyToken(bytes, "HS256", key, {
+  clientFingerprints: { [FingerprintType.JA3]: "e7d7", [FingerprintType.JA4]: "t13d" },
+});
+// @ts-expect-error fingerprints are strings
+verifyToken(bytes, "HS256", key, { clientFingerprints: { [FingerprintType.JA4]: 1 } });
 // @ts-expect-error misspelled option
 verifyToken(bytes, "HS256", key, { expectedIssuer: "x" });
 // @ts-expect-error alg is required

@@ -361,8 +361,9 @@ export interface MoqtClaimLabels {
  * Claim checks for `verifyToken` and `Token.verifyClaims`. `exp` and `nbf`
  * are checked when present. A token that restricts the request (catu, catm,
  * cath, catnip, catnetprint) is checked against what you pass: `uri`,
- * `method`, `headers`, `clientIp`/`clientAsn`, `fingerprint`. If you don't pass it, the token is
- * rejected (`UnverifiedClaim`), since its restriction can't be judged; pass
+ * `method`, `headers`, `clientIp`/`clientAsn`, `clientFingerprints` or
+ * `fingerprint`. If you don't pass it, the token is rejected
+ * (`UnverifiedClaim`), since its restriction can't be judged; pass
  * every piece of request context you have, and list a claim that genuinely
  * can't apply to you in `notRelevant`. catreplay is checked when you pass
  * `tokenSeenBefore`.
@@ -542,12 +543,26 @@ export interface VerifyOptions {
   supportedClaims?: ClaimKey[];
   /** Whether this token was seen before, for the catreplay claim. */
   tokenSeenBefore?: boolean;
-  /** Network fingerprint to check the catnetprint claim against. */
+  /**
+   * Network fingerprint to check the catnetprint claim against. A claim of
+   * another type throws `InvalidNetworkFingerprintClaim`; to pass several
+   * types, use `clientFingerprints` instead.
+   */
   fingerprint?: { type: FingerprintType; value: string };
+  /**
+   * The client's network fingerprints, by type, for the catnetprint claim:
+   * `{ [FingerprintType.JA3]: "...", [FingerprintType.JA4]: "..." }`. The
+   * claim's value is compared, case-insensitively, with the one of the type
+   * it names, and a different value throws `InvalidNetworkFingerprintClaim`.
+   * A claim naming a type you didn't pass throws `UnverifiedClaim`, since it
+   * can't be checked. `{}` is the same as leaving it out. Can't be combined
+   * with `fingerprint`.
+   */
+  clientFingerprints?: Partial<Record<FingerprintType, string>>;
   /**
    * Where to read the catnetprint claim, if not `ClaimKey.Catnetprint`, whose
    * private-use key is provisional until the claim is registered. Requires
-   * `fingerprint`.
+   * `fingerprint` or `clientFingerprints`.
    */
   catnetprintLabel?: number;
   /**
@@ -1366,6 +1381,7 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
             "headers",
             "tokenSeenBefore",
             "fingerprint",
+            "clientFingerprints",
             "catnetprintLabel",
             "clientIp",
             "clientAsn",
@@ -1466,11 +1482,26 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
         "options.fingerprint",
         &["type", "value"],
     )?;
-    if fingerprint.is_none() && catnetprint_label.is_some() {
+    let client_fingerprints = parse_client_fingerprints(
+        &fields.get("clientFingerprints")?,
+        "options.clientFingerprints",
+    )?;
+    if fingerprint.is_some() && !client_fingerprints.is_empty() {
+        return Err(type_error(
+            "options: fingerprint and clientFingerprints can't both be set",
+        ));
+    }
+    if fingerprint.is_none() && client_fingerprints.is_empty() && catnetprint_label.is_some() {
         // It only applies to the fingerprint check, so it'd be silently ignored.
         return Err(type_error(
-            "options: catnetprintLabel needs options.fingerprint",
+            "options: catnetprintLabel needs options.fingerprint or options.clientFingerprints",
         ));
+    }
+    if !client_fingerprints.is_empty() {
+        options = options.client_fingerprints(client_fingerprints);
+        if let Some(label) = catnetprint_label {
+            options = options.catnetprint_label(label);
+        }
     }
     if let Some(fp) = fingerprint {
         let kind = fp
@@ -1618,6 +1649,46 @@ fn parse_verify_options(value: &JsValue) -> Result<VerificationOptions> {
 /// its values are decoded as UTF-8. A header with a value that isn't valid
 /// UTF-8 is left out entirely, so a cath member for it fails closed rather
 /// than matching altered text.
+/// `clientFingerprints`: a plain object from `FingerprintType` values to the
+/// client's fingerprint of that type. `undefined` gives none.
+fn parse_client_fingerprints(
+    value: &JsValue,
+    path: &str,
+) -> Result<Vec<(cat::FingerprintType, String)>> {
+    if value.is_undefined() {
+        return Ok(Vec::new());
+    }
+    // Only plain objects: a Map's entries aren't in its keys, so they'd be
+    // silently ignored.
+    if !cbor::is_plain_object(value) {
+        return Err(type_error(&format!(
+            "{path}: must be a plain object from FingerprintType values to strings"
+        )));
+    }
+    let object: &js_sys::Object = value.unchecked_ref();
+    let mut fingerprints = Vec::new();
+    for key in js_sys::Object::keys(object).iter() {
+        let name = key.as_string().unwrap_or_default();
+        // Keys are strings: "2" for FingerprintType.JA4. Only the canonical
+        // spelling, so "02" or "JA4" isn't read as a type.
+        let kind = name
+            .parse::<i64>()
+            .ok()
+            .filter(|n| n.to_string() == name)
+            .and_then(cat::FingerprintType::from_i64)
+            .ok_or_else(|| {
+                type_error(&format!(
+                    "{path}: key {name:?} isn't a FingerprintType value"
+                ))
+            })?;
+        let at = format!("{path}[{name}]");
+        let fingerprint = cbor::js_string(&js_sys::Reflect::get(object, &key)?, &at)?
+            .ok_or_else(|| type_error(&format!("{at}: must be a string")))?;
+        fingerprints.push((kind, fingerprint));
+    }
+    Ok(fingerprints)
+}
+
 fn parse_request_headers(value: &JsValue, path: &str) -> Result<Vec<(String, String)>> {
     let expected = || {
         type_error(&format!(
