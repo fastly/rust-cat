@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-09
+
+Built from `common-access-token` 0.8.3, with ecdsa 0.17.1 (0.17.0 was
+yanked from crates.io).
+
 ### Changed
 
 - A token whose `catu` and `cath` claims hold more than 32 regexes between

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-09
+
+0.8.3 checks more of the claims recipients MAY support: `cattpk` against
+the client's certificate keys, `catgeocoord` and `catgeoalt` against its
+location (which checks `geohash` too), and `catnetprint` against several
+fingerprints at once. An opt-in strict mode refuses those claims when they
+can't be checked, and `Error::category()` sorts errors by the response they
+need. It also limits how many regexes a token's `catu` and `cath` claims may
+hold, 32 by default, so some tokens 0.8.2 accepted are now rejected.
+
 ### Tokens now rejected
 
 - A token whose `catu` and `cath` claims hold more than 32 regexes between
@@ -1389,7 +1399,8 @@ Each of these was accepted by 0.5 and is rejected by `verify_claims` (or
 
 - Updated dependencies.
 
-[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.2...HEAD
+[Unreleased]: https://github.com/fastly/rust-cat/compare/0.8.3...HEAD
+[0.8.3]: https://github.com/fastly/rust-cat/compare/0.8.2...0.8.3
 [0.8.2]: https://github.com/fastly/rust-cat/compare/0.8.1...0.8.2
 [0.8.1]: https://github.com/fastly/rust-cat/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/fastly/rust-cat/compare/0.7.1...0.8.0
