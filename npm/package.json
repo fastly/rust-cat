@@ -52,9 +52,9 @@
   },
   "devDependencies": {
     "binaryen": "132.0.0",
-    "playwright": "1.65.2",
-    "typescript": "7.0.2",
-    "vite": "8.4.1",
-    "webpack": "5.113.0"
+    "playwright": "1.66.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "webpack": "5.114.0"
   }
 }
